@@ -1,0 +1,15 @@
+FROM alpine:3.22
+ARG VERSION
+LABEL org.opencontainers.image.title="VisionNexus" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.source="https://github.com/icedeng/VisionNexus"
+ENV TZ=Asia/Shanghai
+RUN apk add --no-cache ca-certificates ffmpeg tzdata
+WORKDIR /app
+COPY visionnexus ./
+COPY www/ ./www/
+COPY LICENSE NOTICE.md THIRD_PARTY_NOTICES.md ./
+COPY third_party/licenses/*.txt ./third_party/licenses/
+RUN test -x visionnexus && test -f www/index.html && mkdir configs logs
+EXPOSE 15123 15060 15060/udp 15061 3702/udp
+ENTRYPOINT ["./visionnexus"]

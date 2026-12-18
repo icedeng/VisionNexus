@@ -1,0 +1,106 @@
+# 初始化后从独立运行目录加载，避免将运行数据、凭据带入构建上下文。
+x-logging: &logging
+  driver: local
+  options: {max-size: "50m", max-file: "5"}
+services:
+  visionnexus:
+    image: visionnexus-v1-service:${VISIONNEXUS_SERVICE_IMAGE_TAG:?missing service tag}
+    pull_policy: never
+    restart: unless-stopped
+    init: true
+    logging: *logging
+    environment:
+      VISIONNEXUS_ADMIN_USERNAME: ${VISIONNEXUS_ADMIN_USERNAME:-admin}
+      VISIONNEXUS_ADMIN_PASSWORD: ${VISIONNEXUS_ADMIN_PASSWORD:?missing admin password}
+      VISIONNEXUS_JWT_SECRET: ${VISIONNEXUS_JWT_SECRET:?missing JWT secret}
+      VISIONNEXUS_RTMP_SECRET: ${VISIONNEXUS_RTMP_SECRET:?missing RTMP secret}
+      VISIONNEXUS_WEBHOOK_SECRET: ${VISIONNEXUS_WEBHOOK_SECRET:?missing webhook secret}
+      VISIONNEXUS_SIP_PASSWORD: ${VISIONNEXUS_SIP_PASSWORD:?missing SIP password}
+      VISIONNEXUS_MEDIA_SECRET: ${VISIONNEXUS_MEDIA_SECRET:?missing media secret}
+      VISIONNEXUS_DATABASE_DSN: postgres://${VISIONNEXUS_POSTGRES_APP_USER:-visionnexus}:${VISIONNEXUS_POSTGRES_APP_PASSWORD:?missing app password}@postgres:5432/${VISIONNEXUS_POSTGRES_DB:-visionnexus}?sslmode=disable&TimeZone=Asia/Shanghai&default_query_exec_mode=describe_exec
+      VISIONNEXUS_MEDIA_IP: zlm
+      VISIONNEXUS_MEDIA_HTTP_PORT: "8080"
+      VISIONNEXUS_MEDIA_WEBHOOK_IP: ${VISIONNEXUS_MEDIA_SDP_IP:?missing host IP}
+      VISIONNEXUS_MEDIA_SDP_IP: ${VISIONNEXUS_MEDIA_SDP_IP:?missing host IP}
+      VISIONNEXUS_UPGRADER_SOCKET: ${VISIONNEXUS_UPGRADER_SOCKET:-}
+    depends_on:
+      postgres: {condition: service_healthy}
+      zlm: {condition: service_healthy}
+    extra_hosts:
+      - "zlm:host-gateway"
+    ports:
+      - "15123:15123"
+      - "15060:15060"
+      - "15060:15060/udp"
+      - "3702:3702/udp"
+      # 启用 SIP TLS 或附录 O 级联中继时，按实际配置放行。
+      # - "15061:15061"
+      # - "50200-50300:50200-50300"
+    volumes:
+      - ./data/configs:/app/configs
+      - ./data/logs:/app/logs
+      - ./data/recordings:/app/configs/recordings
+      - type: bind
+        source: ./upgrader/socket
+        target: /app/upgrader
+        read_only: true
+        bind: {create_host_path: false}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:15123/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+
+  postgres:
+    image: visionnexus-v1-postgres:${VISIONNEXUS_POSTGRES_IMAGE_TAG:?missing postgres tag}
+    pull_policy: never
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      POSTGRES_USER: postgres
+      # 旧运行目录没有这两项，继续连接原库和原角色。
+      POSTGRES_DB: ${VISIONNEXUS_POSTGRES_DB:-visionnexus}
+      VISIONNEXUS_POSTGRES_APP_USER: ${VISIONNEXUS_POSTGRES_APP_USER:-visionnexus}
+      POSTGRES_PASSWORD: ${VISIONNEXUS_POSTGRES_PASSWORD:?missing postgres password}
+      VISIONNEXUS_POSTGRES_APP_PASSWORD: ${VISIONNEXUS_POSTGRES_APP_PASSWORD:?missing app password}
+      TZ: Asia/Shanghai
+    volumes:
+      - ./data/postgres:/var/lib/postgresql/data
+      - ./postgres-init.sh:/docker-entrypoint-initdb.d/10-visionnexus.sh:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "${VISIONNEXUS_POSTGRES_DB:-visionnexus}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    shm_size: 256m
+
+  zlm:
+    image: visionnexus-v1-zlm:${VISIONNEXUS_ZLM_IMAGE_TAG:?missing ZLM tag}
+    pull_policy: never
+    restart: unless-stopped
+    init: true
+    logging: *logging
+    network_mode: host
+    environment:
+      VISIONNEXUS_MEDIA_SECRET: ${VISIONNEXUS_MEDIA_SECRET:?missing media secret}
+      ZLM_API_DEBUG: "0"
+      ZLM_HTTP_PORT: "8080"
+    volumes:
+      - ./data/zlm-config:/opt/media/conf
+      - ./data/recordings:/app/configs/recordings
+      - ./data/fflogs:/opt/media/bin/fflogs
+    healthcheck:
+      test:
+        - CMD
+        - python3
+        - -c
+        - >-
+          import json, os, sys, urllib.parse, urllib.request;
+          query = urllib.parse.urlencode({'secret': os.environ['VISIONNEXUS_MEDIA_SECRET']});
+          response = urllib.request.urlopen('http://127.0.0.1:8080/index/api/getApiList?' + query, timeout=4);
+          sys.exit(json.load(response).get('code') != 0)
+      interval: 10s
+      timeout: 5s
+      retries: 18
+      start_period: 10s

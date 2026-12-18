@@ -1,0 +1,69 @@
+package onvifserver
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+
+	"github.com/gin-gonic/gin"
+	"github.com/gowvp/onvif/server"
+	"github.com/icedeng/VisionNexus/internal/conf"
+	"github.com/icedeng/VisionNexus/internal/core/ipc"
+	"github.com/icedeng/VisionNexus/internal/core/sms"
+)
+
+// Register 将 ONVIF Device/Media SOAP 服务挂到 Gin，路径前缀 /onvif/，不经过鉴权。
+func Register(g gin.IRouter, ipcCore ipc.Core, smsCore sms.Core, cfg *conf.Bootstrap) {
+	provider := NewStreamProvider(ipcCore, smsCore, cfg)
+	serial := cfg.BuildVersion
+	if serial == "" {
+		serial = "visionnexus"
+	}
+	advHost := advertiseHost(cfg)
+	// 仅注册 SOAP 端点，避免与 /onvif/discover 等 REST 路由冲突。
+	h := gin.WrapH(soapHandler(provider, cfg, serial, advHost))
+	g.Any("/onvif/device_service", h)
+	g.Any("/onvif/media_service", h)
+	g.GET("/onvif/profiles", func(c *gin.Context) {
+		snap := provider.ProfileSnapshot()
+		c.JSON(http.StatusOK, gin.H{"count": len(snap), "profiles": snap})
+	})
+
+	startDiscovery(cfg, serial, advHost)
+}
+
+func soapHandler(provider server.StreamProvider, cfg *conf.Bootstrap, serial, advHost string) http.Handler {
+	// 避免未经过启动初始化的嵌入式调用因空凭据变成匿名 ONVIF 服务。
+	if cfg.Server.ONVIF.Username == "" || cfg.Server.ONVIF.Password == "" {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "ONVIF credentials required", http.StatusUnauthorized)
+		})
+	}
+	return server.New(server.Config{
+		Manufacturer:  "VisionNexus",
+		Model:         "VisionNexus",
+		Version:       cfg.BuildVersion,
+		SerialNumber:  serial,
+		ScopeName:     "VisionNexus",
+		Username:      cfg.Server.ONVIF.Username,
+		Password:      cfg.Server.ONVIF.Password,
+		AdvertiseHost: advHost,
+	}, provider).Handler()
+}
+
+// startDiscovery 启动 WS-Discovery，供 HA 等客户端在局域网自动发现本机 ONVIF 设备。
+func startDiscovery(cfg *conf.Bootstrap, serial, advHost string) {
+	disc, err := server.NewDiscovery(server.DiscoveryConfig{
+		HTTPPort:   cfg.Server.HTTP.Port,
+		Host:       advHost,
+		Name:       "VisionNexus",
+		EndpointID: "uuid:" + serial,
+	})
+	if err != nil {
+		slog.Warn("onvif ws-discovery init failed", "err", err)
+		return
+	}
+	if err := disc.Start(context.Background()); err != nil {
+		slog.Warn("onvif ws-discovery start failed", "err", err)
+	}
+}

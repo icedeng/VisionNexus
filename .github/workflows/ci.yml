@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  repository:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/check-public-files.py
+      - name: Check deployment scripts and Compose configuration
+        run: |
+          for script in deployments/docker/*.sh deployments/scripts/*.sh scripts/*.sh; do
+            bash -n "$script"
+          done
+          for mode in quick standalone; do
+            bash deployments/docker/deploy.sh "$mode" init 192.0.2.20
+            bash deployments/docker/deploy.sh "$mode" check
+          done
+
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go test ./...
+      - run: go vet ./...
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: admin-ui
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: admin-ui/package.json
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
+      - run: pnpm build

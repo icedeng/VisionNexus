@@ -1,0 +1,56 @@
+services:
+  visionnexus:
+    image: ${VISIONNEXUS_IMAGE:-ghcr.io/icedeng/visionnexus:standalone}
+    environment:
+      VISIONNEXUS_MEDIA_SECRET: ${VISIONNEXUS_MEDIA_SECRET:?set VISIONNEXUS_MEDIA_SECRET for the shared VisionNexus and ZLMediaKit API secret}
+      VISIONNEXUS_MEDIA_IP: zlm
+      VISIONNEXUS_MEDIA_HTTP_PORT: "80"
+      VISIONNEXUS_MEDIA_WEBHOOK_IP: visionnexus
+      VISIONNEXUS_MEDIA_SDP_IP: ${VISIONNEXUS_MEDIA_SDP_IP:-}
+    ports:
+      - 15123:15123 # 管理平台 http 端口
+      - 15060:15060 # gb28181 sip tcp 端口
+      - 15060:15060/udp # gb28181 sip udp 端口
+    volumes:
+      # - ./logs:/app/logs # 如果需要持久化日志，请取消注释
+      - ./configs:/app/configs
+    networks:
+      - visionnexus-network
+    depends_on:
+      - zlm
+  zlm:
+    image: ${ZLM_IMAGE:-visionnexus/zlmediakit:2fa539-tcp-rtcp}
+    build:
+      context: .
+      dockerfile: Dockerfile_zlm
+      target: zlm-runtime
+      args:
+        ZLM_COMMIT: 2fa539807370c4bcfca9801bde1dd2fdd95ba113
+    restart: always
+    environment:
+      VISIONNEXUS_MEDIA_SECRET: ${VISIONNEXUS_MEDIA_SECRET:?set VISIONNEXUS_MEDIA_SECRET for the shared VisionNexus and ZLMediaKit API secret}
+    # 推荐 linux 主机使用 host 模式
+    # network_mode: host
+    networks:
+      - visionnexus-network
+    ports:
+      - 1935:1935 # rtmp
+      - 554:554 # rtsp
+      - 8080:80 # api
+      - 8443:443
+      - 10000:10000
+      - 10000:10000/udp
+      - 8000:8000/udp
+      - 9000:9000/udp
+      - 20000-20100:20000-20100
+      - 20000-20100:20000-20100/udp
+    volumes:
+      - zlm-config:/opt/media/conf
+
+# 如果不使用 host 模式，可以使用下面的配置
+networks:
+  visionnexus-network:
+    driver: bridge
+
+volumes:
+  zlm-config:

@@ -1,0 +1,46 @@
+services:
+  visionnexus:
+    # 离线部署请通过 VISIONNEXUS_IMAGE 指定已导入的融合镜像。
+    image: ${VISIONNEXUS_IMAGE:-ghcr.io/icedeng/visionnexus:latest}
+    restart: always
+    extra_hosts:
+      - "host.docker.internal:${VISIONNEXUS_HOST_GATEWAY:-host-gateway}"
+    environment:
+      VISIONNEXUS_DATABASE_DSN: ${VISIONNEXUS_DATABASE_DSN:-}
+      DB_DRIVER: ${DB_DRIVER:-}
+      DB_HOST: ${DB_HOST:-}
+      DB_PORT: ${DB_PORT:-}
+      DB_NAME: ${DB_NAME:-}
+      DB_USER: ${DB_USER:-}
+      DB_PASSWORD_FILE: ${DB_PASSWORD_FILE:-}
+      DB_TIMEZONE: ${DB_TIMEZONE:-}
+      DB_MAX_OPEN_CONNS: ${DB_MAX_OPEN_CONNS:-}
+      DB_MAX_IDLE_CONNS: ${DB_MAX_IDLE_CONNS:-}
+      VISIONNEXUS_ADMIN_USERNAME: ${VISIONNEXUS_ADMIN_USERNAME:-admin}
+      VISIONNEXUS_ADMIN_PASSWORD: ${VISIONNEXUS_ADMIN_PASSWORD:-}
+      VISIONNEXUS_JWT_SECRET: ${VISIONNEXUS_JWT_SECRET:-}
+      VISIONNEXUS_RTMP_SECRET: ${VISIONNEXUS_RTMP_SECRET:-}
+      VISIONNEXUS_MEDIA_SECRET: ${VISIONNEXUS_MEDIA_SECRET:-}
+      VISIONNEXUS_WEBHOOK_SECRET: ${VISIONNEXUS_WEBHOOK_SECRET:-}
+      VISIONNEXUS_SIP_PASSWORD: ${VISIONNEXUS_SIP_PASSWORD:-}
+    # linux 解开下行注释，并将 ports 全部注释
+    # network_mode: host
+    ports:
+      # gb28181
+      - 15123:15123 # HTTP：Web 管理 + ONVIF SOAP 服务端
+      - 3702:3702/udp # ONVIF WS-Discovery (能够被其它内网 onvif 发现本平台）
+      - 15060:15060 # gb28181 sip tcp 端口
+      - 15060:15060/udp # gb28181 sip udp 端口
+      # zlm
+      - 1935:1935 # rtmp
+      - 554:554 # rtsp
+      # - 8080:80 # http
+      # - 8443:443 # https
+      # - 10000:10000 # rtp 单端口收流
+      - 20000-20100:20000-20100 # gb28181 收流端口
+      - 20000-20100:20000-20100/udp # gb28181 收流端口udp
+    logging:
+      options:
+        max-size: "100M"
+    volumes:
+      - ./data:${VISIONNEXUS_CONFIG_DIR:-/opt/media/bin/configs}

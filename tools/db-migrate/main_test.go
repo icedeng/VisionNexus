@@ -1,0 +1,369 @@
+package main
+
+import (
+	"context"
+	"io"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/glebarez/sqlite"
+	driver "github.com/go-sql-driver/mysql"
+	"github.com/icedeng/VisionNexus/internal/core/event"
+	"github.com/icedeng/VisionNexus/internal/core/event/store/eventdb"
+	"github.com/icedeng/VisionNexus/internal/core/ipc"
+	op "github.com/icedeng/VisionNexus/internal/core/openplatform"
+	"github.com/icedeng/VisionNexus/internal/core/sms/store/smsdb"
+	"github.com/icedeng/VisionNexus/internal/data"
+	"github.com/ixugo/goddd/domain/version"
+	"github.com/ixugo/goddd/pkg/orm"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
+)
+
+// 使用独立临时 schema，不连接生产库；真实验证 JSONB、时间、布尔值、序列和原子回滚。
+func TestPostgresMigration(t *testing.T) {
+	dsn := os.Getenv("VISIONNEXUS_TEST_POSTGRES_DSN")
+	if dsn == "" {
+		t.Skip("需要独立测试 PostgreSQL 的 VISIONNEXUS_TEST_POSTGRES_DSN")
+	}
+	options := &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)}
+	db, err := gorm.Open(postgres.Open(dsn), options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, _ := db.DB()
+	defer sqlDB.Close()
+	schema := "migration_test_" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	if err := db.Exec("CREATE SCHEMA " + quote(schema)).Error; err != nil {
+		t.Fatal(err)
+	}
+	defer db.Exec("DROP SCHEMA " + quote(schema) + " CASCADE")
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// GORM 的 TimeZone 检测使用原始 URL，不对斜杠做额外百分号编码。
+	originalQuery := u.RawQuery
+	u.RawQuery = originalQuery + "&search_path=" + url.QueryEscape(schema)
+	target := u.String()
+	snapshot := filepath.Join(t.TempDir(), "snapshot.db")
+	src, err := gorm.Open(sqlite.Open(snapshot), options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sourceDB, _ := src.DB()
+	defer sourceDB.Close()
+	if err := src.AutoMigrate(new(ipc.Device), new(ipc.DeviceHistoryRecord)); err != nil {
+		t.Fatal(err)
+	}
+	confirmed := false
+	device := ipc.Device{ID: "test-device", DeviceID: "50010700001110000001", IsOnline: true,
+		Ext: ipc.DeviceExt{GBRegisterCallID: "private-register-state", GBRegistrationClosed: &confirmed}}
+	if err := src.Create(&device).Error; err != nil {
+		t.Fatal(err)
+	}
+	record := ipc.DeviceHistoryRecord{ID: 41, DeviceID: device.DeviceID, Kind: ipc.DeviceHistoryHeartbeat,
+		RecordedAt: orm.Time{Time: time.Now()}, Address: "udp://127.0.0.1:5060", Status: "OK"}
+	if err := src.Create(&record).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := migrate(context.Background(), snapshot, target, false, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrate(context.Background(), snapshot, target, true, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrate(context.Background(), snapshot, target, false, io.Discard); err == nil || !strings.Contains(err.Error(), "已有表") {
+		t.Fatalf("重复迁移未拒绝: %v", err)
+	}
+	dst, err := gorm.Open(postgres.Open(target), options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targetDB, _ := dst.DB()
+	defer targetDB.Close()
+	var actual ipc.Device
+	if err := dst.First(&actual, "id=?", device.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !actual.IsOnline || actual.Ext.GBRegisterCallID != device.Ext.GBRegisterCallID {
+		t.Fatal("注册私有状态或布尔字段丢失")
+	}
+	record.ID = 0
+	if err := dst.Create(&record).Error; err != nil {
+		t.Fatal(err)
+	}
+	if record.ID <= 41 {
+		t.Fatal("序列未推进")
+	}
+	// 在另一个空 schema 中注入坏时间，确认表结构和已插入数据一起回滚。
+	broken := schema + "_broken"
+	if err := db.Exec("CREATE SCHEMA " + quote(broken)).Error; err != nil {
+		t.Fatal(err)
+	}
+	defer db.Exec("DROP SCHEMA " + quote(broken) + " CASCADE")
+	u.RawQuery = originalQuery + "&search_path=" + url.QueryEscape(broken)
+	if err := src.Exec("UPDATE device_history_records SET recorded_at='invalid-time'").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := migrate(context.Background(), snapshot, u.String(), false, io.Discard); err == nil {
+		t.Fatal("坏时间未拒绝")
+	}
+	var count int64
+	db.Raw("SELECT count(*) FROM pg_tables WHERE schemaname=?", broken).Scan(&count)
+	if count != 0 {
+		t.Fatal("失败迁移留下了部分表")
+	}
+}
+
+func quote(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` }
+func migrate(ctx context.Context, source, dsn string, check bool, out io.Writer) error {
+	d, e := data.SourceDialector(dsn)
+	if e != nil {
+		return e
+	}
+	return run(ctx, source, "", d, check, out)
+}
+
+func testTarget(t *testing.T, kind string) (string, gorm.Dialector) {
+	t.Helper()
+	dsn := os.Getenv("VISIONNEXUS_TEST_" + strings.ToUpper(kind) + "_DSN")
+	if kind == "sqlite" {
+		dsn = filepath.Join(t.TempDir(), "visionnexus.db")
+	} else if dsn == "" {
+		t.Skip("需要隔离测试库")
+	}
+	openAdmin := func(raw string) *gorm.DB {
+		t.Helper()
+		d, e := data.SourceDialector(raw)
+		if e != nil || d.Name() != kind {
+			t.Fatal("invalid test driver")
+		}
+		db, close, e := open(context.Background(), d)
+		if e != nil {
+			t.Fatal(e)
+		}
+		t.Cleanup(close)
+		return db
+	}
+	name := "visionnexus_schema_" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	if kind != "sqlite" {
+		admin := openAdmin(dsn)
+		if kind == "postgres" {
+			if e := admin.Exec("CREATE SCHEMA " + name).Error; e != nil {
+				t.Fatal(e)
+			}
+			t.Cleanup(func() { admin.Exec("DROP SCHEMA " + name + " CASCADE") })
+			u, _ := url.Parse(dsn)
+			q := u.Query()
+			q.Set("search_path", name)
+			u.RawQuery = q.Encode()
+			dsn = u.String()
+		} else {
+			if e := admin.Exec("CREATE DATABASE " + name).Error; e != nil {
+				t.Fatal(e)
+			}
+			t.Cleanup(func() { admin.Exec("DROP DATABASE " + name) })
+			raw, _ := data.NormalizeMySQLDSN(dsn)
+			c, _ := driver.ParseDSN(raw)
+			c.DBName = name
+			dsn = "mysql:" + c.FormatDSN()
+		}
+	}
+	if kind == "sqlite" {
+		return dsn, sqlite.Open(dsn)
+	}
+	d, e := data.SourceDialector(dsn)
+	if e != nil {
+		t.Fatal(e)
+	}
+	return dsn, d
+}
+func TestSchema(t *testing.T) {
+	for _, kind := range []string{"sqlite", "postgres", "mysql"} {
+		t.Run(kind, func(t *testing.T) {
+			_, d := testTarget(t, kind)
+			db, close, e := open(t.Context(), d)
+			if e != nil {
+				t.Fatal(e)
+			}
+			defer close()
+			for i := 0; i < 2; i++ {
+				if _, err := data.NewVersionCore(db); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var n int64
+			if err := db.Model(&version.Version{}).Count(&n).Error; err != nil || n != 1 {
+				t.Fatal("version was not recorded exactly once", err)
+			}
+			if err := db.Model(&version.Version{}).Where("version = ?", data.SchemaVersion).Update("version", "0.0.36").Error; err != nil {
+				t.Fatal(err)
+			}
+			if _, err := data.NewVersionCore(db); err != nil {
+				t.Fatal("upgrade", err)
+			}
+			checkBusinessQueries(t, db)
+			if err := db.Create(&version.Version{Version: "99.0.0"}).Error; err != nil {
+				t.Fatal(err)
+			}
+			if _, err := data.NewVersionCore(db); err == nil {
+				t.Fatal("downgrade accepted")
+			}
+		})
+	}
+}
+
+func TestRoundTrip(t *testing.T) {
+	for _, chain := range [][]string{{"mysql", "postgres", "sqlite"}, {"postgres", "mysql", "sqlite"}} {
+		t.Run(strings.Join(chain, "_"), func(t *testing.T) {
+			path, d := testTarget(t, "sqlite")
+			db, close, err := open(t.Context(), d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer close()
+			if _, err := data.NewVersionCore(db); err != nil {
+				t.Fatal(err)
+			}
+			when := time.Date(2026, 12, 18, 8, 7, 6, 123456000, time.FixedZone("CST", 8*3600))
+			device := ipc.Device{ID: "caseA", DeviceID: "50010700001110000001", Name: "入口摄像机", IsOnline: true, Ext: ipc.DeviceExt{GBRegisterCallID: "private-state"}}
+			if err := db.Create(&device).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Create(&event.Event{ID: 41, DID: device.ID, StartedAt: orm.Time{Time: when}, Score: 0.85}).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Create(&event.Action{EventID: 41, Note: "关联记录"}).Error; err != nil {
+				t.Fatal(err)
+			}
+			close()
+			source := ""
+			for _, kind := range chain {
+				dsn, target := testTarget(t, kind)
+				for _, check := range []bool{false, true} {
+					if err := run(t.Context(), path, source, target, check, io.Discard); err != nil {
+						t.Fatalf("target %s check=%v: %v", kind, check, err)
+					}
+				}
+				dst, closeDst, err := open(t.Context(), target)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer closeDst()
+				var actual ipc.Device
+				var ev event.Event
+				if err := dst.First(&actual, "id=?", device.ID).Error; err != nil || actual.Name != device.Name || !actual.IsOnline || actual.Ext.GBRegisterCallID != device.Ext.GBRegisterCallID {
+					t.Fatalf("%s device mismatch: %v", kind, err)
+				}
+				if err := dst.First(&ev, 41).Error; err != nil || !ev.StartedAt.Equal(when) || ev.Score != 0.85 {
+					t.Fatalf("%s event mismatch: %v", kind, err)
+				}
+				next := event.Event{DID: device.ID}
+				if err := dst.Create(&next).Error; err != nil || next.ID <= 41 {
+					t.Fatalf("%s auto ID: %v", kind, err)
+				}
+				closeDst()
+				path = ""
+				source = dsn
+			}
+		})
+	}
+}
+
+func checkBusinessQueries(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	dev := ipc.Device{ID: "a", Name: "入口", DeviceID: "device-a"}
+	if e := db.Create(&dev).Error; e != nil {
+		t.Fatal(e)
+	}
+	ev := event.Event{DID: dev.ID}
+	if e := db.Create(&ev).Error; e != nil {
+		t.Fatal(e)
+	}
+	items, n, err := event.NewCore(eventdb.NewDB(db), nil).ListEvents(t.Context(), &event.FindEventInput{Key: "入口"})
+	if err != nil || n != 1 || len(items) != 1 {
+		t.Fatalf("event search: %v count %d", err, n)
+	}
+	if err := event.NewWorkflow(db).FillNames(t.Context(), items); err != nil || items[0].DeviceName != "入口" {
+		t.Fatal("event names", err)
+	}
+	if err := db.Create(&ipc.Channel{ID: "ch", Config: ipc.StreamConfig{MediaServerID: "zlm"}}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if n, _, err := smsdb.NewMediaServer(db).MediaServerUsage(t.Context(), "zlm"); err != nil || n != 1 {
+		t.Fatal("media server", n, err)
+	}
+	s := op.Service{DB: db}
+	p := op.Principal{App: op.App{ID: "example"}}
+	if _, err := s.Begin(p, "read", "test", "fingerprint"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Finish(p, "read", "test", "example-id"); err != nil {
+		t.Fatal(err)
+	}
+	if id, err := s.Begin(p, "read", "test", "fingerprint"); err != nil || id != "example-id" {
+		t.Fatal("idempotency", id, err)
+	}
+}
+
+func TestFailedImport(t *testing.T) {
+	for _, kind := range []string{"sqlite", "mysql"} {
+		t.Run(kind, func(t *testing.T) {
+			sourceKind := "sqlite"
+			if kind == "sqlite" {
+				sourceKind = "postgres"
+			}
+			raw, d := testTarget(t, sourceKind)
+			src, close, err := open(t.Context(), d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer close()
+			if err := src.AutoMigrate(&ipc.Device{}, &ipc.Channel{}); err != nil {
+				t.Fatal(err)
+			}
+			if err := src.Create(&ipc.Device{ID: "a", DeviceID: "a"}).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := src.Exec("ALTER TABLE channels ADD COLUMN unknown_field TEXT").Error; err != nil {
+				t.Fatal(err)
+			}
+			path, dsn := "", raw
+			if sourceKind == "sqlite" {
+				path, dsn = raw, ""
+			}
+			_, target := testTarget(t, kind)
+			if err := run(t.Context(), path, dsn, target, false, io.Discard); err == nil || !strings.Contains(err.Error(), "unknown_field") {
+				t.Fatalf("missing field: %v", err)
+			}
+			dst, stop, err := open(t.Context(), target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stop()
+			if kind == "sqlite" {
+				if tables, err := tableNames(dst); err != nil || len(tables) != 0 {
+					t.Fatal("SQLite DDL rollback", err)
+				}
+			} else {
+				var count int64
+				if err := dst.Model(&ipc.Device{}).Count(&count).Error; err != nil || count != 0 {
+					t.Fatal("MySQL rollback", err)
+				}
+			}
+			if err := src.Exec("CREATE TABLE unregistered (id integer)").Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := run(t.Context(), path, dsn, target, false, io.Discard); err == nil || !strings.Contains(err.Error(), "unregistered") {
+				t.Fatal("unknown table", err)
+			}
+		})
+	}
+}

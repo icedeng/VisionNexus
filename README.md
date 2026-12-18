@@ -1,0 +1,63 @@
+**English** | [简体中文](./README_CN.md)
+
+<img src="./admin-ui/src/assets/brand-mark.svg" alt="VisionNexus" width="64" />
+
+# VisionNexus · Video Integration and Open Platform
+
+VisionNexus is a Go and Vue 3 platform for video monitoring, device management and application integration. An independent SightCore service provides video analytics.
+
+[Getting started](docs/guides/getting-started.md) · [Feature map](docs/features.md) · [Documentation](docs/README.md) · [v1.0.0 release notes](CHANGELOG.md)
+
+**Existing installations** should review the [upgrade guide](docs/guides/getting-started.md#升级与数据保护) and [SightCore transition](docs/guides/sightcore.md). This version retires the embedded inference service, its APIs and its restore action. Update clients and sign in again after switching.
+
+## Deployment options for v1.0.0
+
+| Mode | Best suited to | Components |
+| --- | --- | --- |
+| [Quick deployment](docs/deployment/docker.md#快速部署) | Single-host trials | A combined VisionNexus and ZLM image with SQLite |
+| [Standalone three-service deployment](docs/deployment/docker.md#独立三服务部署) | Independent service maintenance | Separate VisionNexus, ZLM and PostgreSQL containers |
+| [Production operations](docs/deployment/docker.md#生产运维部署) | Long-running installations | The same three services with scheduled backups, monitoring, log rotation and optional signed upgrades on Linux amd64 |
+
+See the [deployment commands](deployments/README.md), [database migration](docs/deployment/database.md), [recording storage](docs/deployment/multi-zlm-recording.md), [backup and recovery](docs/deployment/backup-restore.md) and [signed upgrades](docs/deployment/upgrade.md). The deployment guides are in Chinese.
+
+## Features
+
+| Module | Implemented capabilities |
+| --- | --- |
+| Live monitoring | Overview dashboard, resource tree, multiple video panes, channel details, main/substream selection, playback URL copying, and player settings |
+| Device integration | GB/T 28181, ONVIF client and virtual device server, RTSP pulling, RTMP publishing, device/channel management, and heartbeat/registration history |
+| GB/T 28181 | Registration authentication, version negotiation, catalog and information queries, live streaming, device recording search/playback/download, PTZ, voice broadcast and intercom, platform cascading, and protocol diagnostics |
+| Platform recordings | Manual recording per channel, date search, calendar and continuous playback, downloads, retention policies, and disk usage cleanup |
+| Snapshots | Device uploads or FFmpeg frame extraction, background tasks, schedules, image preview/download/rename/delete, global history, and capture settings |
+| Media nodes | ZLMediaKit / Lalmax node creation, editing, enable/disable/delete, runtime inspection, channel binding, and per-node callback isolation |
+| Third-party applications | Application management, independent AK/SK credentials, API scopes, device grants, source restrictions and quotas, live playback, device/platform recordings, snapshots, PTZ, and event subscriptions |
+| Operations and security | Account settings, encrypted login compatible with HTTP/HTTPS, login protection, monitoring, playback credential checks, and signed upgrades/rollback with a companion host service |
+| AI and events | SightCore models, Workers, channel bindings, previews, task publishing, image synchronization and incident handling |
+
+[Protocol profiles](docs/protocols/standards/README.md) cover `1.0=2011`, `1.1=the 2011 amendment (2014)`, `2.0=2016`, and `3.0=2022`. Features follow each profile's capabilities. Optional SIP-TLS, certificate authentication, and Annex G / O functionality require additional configuration. Implementation and automated checks do not establish interoperability with every vendor, standard requirement, or network. See the [completion audit](./docs/testing/gb28181-completion-audit.md) and [interoperability runbook](./docs/testing/gb28181-interoperability-runbook.md).
+
+Media outputs include HTTP-FLV, WS-FLV, HLS, WebRTC, RTSP, and RTMP. Availability, codec decoding, and browser compatibility depend on the media driver, source encoding, and player. Multiple media nodes do not provide automatic load balancing or failover. The admin UI is primarily in Chinese.
+
+## Local source build
+
+```sh
+make build/local
+```
+
+The build creates `build/<GOOS>_<GOARCH>/visionnexus` and a sibling `www/` directory. Copy both to a separate runtime directory. Copy [the sample configuration](configs/config.example.toml) to `configs/config.toml` there, replace the example addresses, set `VISIONNEXUS_ADMIN_PASSWORD` in the process environment and start `./visionnexus` from that directory. The default UI address is `http://127.0.0.1:15123/web/`.
+
+Playback requires a media server. The [Linux Docker guide](docs/guides/getting-started.md) covers building a combined ZLMediaKit image for the root Compose file. SQLite, PostgreSQL and MySQL are supported. Back up and migrate existing data before switching databases.
+
+## Integration and development
+
+- Third-party backends use signed calls under `/openapi/v1/` and obtain short-lived media tickets for `/openmedia/v1/`. Keep application credentials on the server. The [application platform](docs/open-platform/README.md) requires explicit configuration and supports a single instance.
+- Read the [signing protocol](docs/open-platform/signing-v1.md) and [OpenAPI contract](docs/open-platform/openapi.yaml). The public guide is available at `/web/#/open-platform/docs`. The management API reference is at `/swagger/index.html`.
+- Review the [contribution guide](CONTRIBUTING.md), [security reporting process](SECURITY.md), [GB/T 28181 feature coverage](docs/testing/gb28181-completion-audit.md) and [release checklist](docs/testing/gb28181-release-validation.md).
+- See the [admin UI](admin-ui/README.md), [code layout](docs/features.md#代码目录) and [access gateway](extensions/accessgateway/README.md). Run `go run ./tools/openplatform-docs` after changing the integration contract, guide or examples.
+- The project uses AI-assisted development. Validate device interoperability and playback in the target environment. Most detailed guides are in Chinese.
+
+## Copyright and license
+
+Copyright © 2026 VisionNexus Contributors
+
+VisionNexus is distributed under the [GNU GPL v3.0](LICENSE), without warranty. See the [copyright notice](NOTICE.md) and [third-party notices](THIRD_PARTY_NOTICES.md) for attribution and licensing details.

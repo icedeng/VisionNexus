@@ -1,0 +1,5838 @@
+basePath: /
+definitions:
+  api.UpgradeStatus: {"type": "object", "properties": {"available": {"type": "boolean"}, "source": {"type": "string"}, "max_upload_bytes": {"type": "integer", "format": "int64"}, "releases": {"type": "array", "items": {"$ref": "#/definitions/api.UpgradeRelease"}}, "task": {"$ref": "#/definitions/upgrader.Task"}}}
+  upgrader.Task: {"type": "object", "properties": {"id": {"type": "string"}, "package_id": {"type": "string"}, "version": {"type": "string"}, "previous_version": {"type": "string"}, "previous_image": {"type": "string"}, "target_image": {"type": "string"}, "phase": {"type": "string"}, "message": {"type": "string"}, "started_at": {"type": "string"}, "updated_at": {"type": "string"}, "backup": {"type": "string"}, "events": {"type": "array", "items": {"$ref": "#/definitions/upgrader.TaskEvent"}}}}
+  upgrader.TaskEvent: {"type": "object", "properties": {"time": {"type": "string"}, "phase": {"type": "string"}, "message": {"type": "string"}}}
+  api.UpgradeRelease: {"type": "object", "properties": {"id": {"type": "string"}, "product": {"type": "string"}, "version": {"type": "string"}, "architecture": {"type": "string"}, "os": {"type": "string"}, "image": {"type": "string"}, "image_id": {"type": "string"}, "image_sha256": {"type": "string"}, "notes": {"type": "string"}, "format": {"type": "integer"}, "image_size": {"type": "integer", "format": "int64"}, "from_versions": {"type": "array", "items": {"type": "string"}}, "migration": {"type": "boolean"}, "replaces_version": {"type": "string", "description": "版本编号调整时唯一指定的来源版本，普通升级为空"}}}
+  api.Data:
+    properties:
+      Buffer:
+        type: integer
+      BufferLikeString:
+        type: integer
+      BufferList:
+        type: integer
+      BufferRaw:
+        type: integer
+      Frame:
+        type: integer
+      FrameImp:
+        type: integer
+      MediaSource:
+        type: integer
+      MultiMediaSourceMuxer:
+        type: integer
+      RtmpPacket:
+        type: integer
+      RtpPacket:
+        type: integer
+      Socket:
+        type: integer
+      TcpClient:
+        type: integer
+      TcpServer:
+        type: integer
+      TcpSession:
+        type: integer
+      UdpServer:
+        type: integer
+      UdpSession:
+        type: integer
+    type: object
+  api.DefaultOutput:
+    properties:
+      code:
+        description: 错误代码，0 代表允许
+        example: 0
+        type: integer
+      msg:
+        description: 结果说明
+        example: success
+        type: string
+    type: object
+  api.KV:
+    properties:
+      key:
+        type: string
+      value:
+        format: int64
+        type: integer
+    type: object
+  api.OriginSock:
+    properties:
+      identifier:
+        description: 连接标识
+        example: 000001C257D35E40
+        type: string
+      local_ip:
+        description: 本地 IP
+        example: 172.26.20.112
+        type: string
+      local_port:
+        description: 本地端口
+        example: 50166
+        type: integer
+      peer_ip:
+        description: 对端 IP
+        example: 172.26.20.112
+        type: string
+      peer_port:
+        description: 对端端口
+        example: 50155
+        type: integer
+    type: object
+  api.SIPAccessInfo:
+    properties:
+      domain:
+        type: string
+      id:
+        type: string
+      password:
+        type: string
+      port:
+        type: integer
+      server_ip:
+        type: string
+    type: object
+  api.SIPPeerSecretStatus:
+    properties:
+      password_configured:
+        type: boolean
+      signal_digest_seed_configured:
+        type: boolean
+    type: object
+  api.SIPSecretClearInput:
+    properties:
+      annex_g_passwords:
+        items:
+          type: string
+        type: array
+      annex_g_signal_digest_seeds:
+        items:
+          type: string
+        type: array
+      signal_digest_seed:
+        type: boolean
+      upstream_passwords:
+        items:
+          type: string
+        type: array
+      upstream_signal_digest_seeds:
+        items:
+          type: string
+        type: array
+    type: object
+  api.SIPSecretStatus:
+    properties:
+      annex_g_systems:
+        additionalProperties:
+          $ref: '#/definitions/api.SIPPeerSecretStatus'
+        type: object
+      signal_digest_seed_configured:
+        type: boolean
+      upstreams:
+        additionalProperties:
+          $ref: '#/definitions/api.SIPPeerSecretStatus'
+        type: object
+    type: object
+  api.SwaggerCascadeStatusesResponse:
+    properties:
+      items:
+        items:
+          $ref: '#/definitions/gbs.CascadePlatformStatus'
+        type: array
+    type: object
+  api.SwaggerChannelsResponse:
+    properties:
+      items:
+        items:
+          $ref: '#/definitions/api.channelStreamStatus'
+        type: array
+      total:
+        type: integer
+    type: object
+  api.SwaggerConfigInfoOutput:
+    properties:
+      access_info:
+        allOf:
+        - $ref: '#/definitions/api.SIPAccessInfo'
+        description: 设备接入所需的精简地址信息
+      media:
+        allOf:
+        - $ref: '#/definitions/api.mediaPlaybackConfig'
+        description: 播放和无人观看断流配置，不含媒体密钥
+      sip:
+        allOf:
+        - $ref: '#/definitions/api.SwaggerSIPConfig'
+        description: 当前系统使用的 SIP 配置；对端密码和摘要 seed 已脱敏
+      sip_secrets:
+        allOf:
+        - $ref: '#/definitions/api.SIPSecretStatus'
+        description: 已脱敏密钥的“是否配置”状态
+      snapshot:
+        $ref: '#/definitions/api.snapshotConfig'
+    type: object
+  api.SwaggerDeviceHistoryConfig:
+    properties:
+      max_days:
+        example: 30
+        type: integer
+      max_records:
+        example: 1000
+        type: integer
+    type: object
+  api.SwaggerDevicesResponse:
+    properties:
+      items:
+        items:
+          $ref: '#/definitions/ipc.Device'
+        type: array
+      total:
+        type: integer
+    type: object
+  api.SwaggerDirectTCPDownloadConfig:
+    properties:
+      allow_address_mismatch:
+        example: false
+        type: boolean
+      allowed_address_cidrs:
+        items:
+          type: string
+        type: array
+      cascade_relay_enabled:
+        example: false
+        type: boolean
+      device_allowlist:
+        items:
+          type: string
+        type: array
+      device_concurrency:
+        example: 1
+        type: integer
+      dial_timeout:
+        description: 纳秒
+        example: 5000000000
+        type: integer
+      enabled:
+        example: false
+        type: boolean
+      first_byte_timeout:
+        description: 纳秒
+        example: 15000000000
+        type: integer
+      global_concurrency:
+        example: 4
+        type: integer
+      idle_timeout:
+        description: 纳秒
+        example: 30000000000
+        type: integer
+      max_file_size:
+        example: 10737418240
+        type: integer
+      offer_port:
+        example: 9
+        type: integer
+      relay_advertise_ip:
+        example: 192.0.2.10
+        type: string
+      relay_listen_ip:
+        example: 0.0.0.0
+        type: string
+      relay_port_end:
+        example: 30300
+        type: integer
+      relay_port_start:
+        example: 30200
+        type: integer
+      retain_days:
+        example: 7
+        type: integer
+      storage_dir:
+        example: ./configs/downloads/gb28181
+        type: string
+      total_timeout:
+        description: 纳秒
+        example: 7200000000000
+        type: integer
+    type: object
+  api.SwaggerDirectTCPDownloadState:
+    properties:
+      channel_id:
+        example: "34020000001320000002"
+        type: string
+      completed_at:
+        type: string
+      device_id:
+        example: "34020000001320000001"
+        type: string
+      end_reason:
+        example: size_reached
+        type: string
+      error:
+        type: string
+      file_size:
+        example: 2097152
+        type: integer
+      file_size_known:
+        example: true
+        type: boolean
+      output:
+        type: string
+      received:
+        example: 1048576
+        type: integer
+      session_id:
+        example: call-id@example
+        type: string
+      sha256:
+        type: string
+      size_verified:
+        example: false
+        type: boolean
+      started_at:
+        example: "2026-08-10T19:30:00+08:00"
+        type: string
+      status:
+        example: receiving
+        type: string
+      updated_at:
+        example: "2026-08-10T19:30:05+08:00"
+        type: string
+    type: object
+  api.SwaggerErrorResponse:
+    properties:
+      msg:
+        description: 错误信息
+        example: 参数错误
+        type: string
+    type: object
+  api.SwaggerGBAppendixA4Output:
+    properties:
+      cmd_type:
+        description: 来源命令类型
+        example: Alarm
+        type: string
+      fields:
+        additionalProperties:
+          type: string
+        description: 结构化键值对
+        type: object
+      path:
+        description: 在 XML 中的路径
+        example: /Response/Info/AlarmInfo
+        type: string
+      raw_xml:
+        description: 原始 XML 片段
+        type: string
+      type:
+        description: 附录 A.4 扩展对象类型名称
+        example: alarmType
+        type: string
+      updated_at:
+        description: 最近更新时间
+        example: 1710931200
+        type: integer
+    type: object
+  api.SwaggerGBAppendixA4SnapshotOutput:
+    properties:
+      device_id:
+        description: 当前设备国标编码
+        example: 340200...
+        type: string
+      filter:
+        description: 生效的过滤条件
+        example: Alarm,DeviceStatus
+        type: string
+      items:
+        description: 快照列表
+        items:
+          $ref: '#/definitions/api.SwaggerGBAppendixA4Output'
+        type: array
+      total:
+        description: 本次返回条数
+        example: 2
+        type: integer
+    type: object
+  api.SwaggerGBAudioParamConfigInput:
+    properties:
+      items:
+        items:
+          $ref: '#/definitions/api.SwaggerGBAudioParamItemInput'
+        type: array
+    type: object
+  api.SwaggerGBAudioParamItemInput:
+    properties:
+      audio_bit_rate:
+        example: "64"
+        type: string
+      audio_format:
+        example: G.711
+        type: string
+      sampling_rate:
+        example: "8"
+        type: string
+      stream_name:
+        example: Stream1
+        type: string
+    type: object
+  api.SwaggerGBBasicParamInput:
+    properties:
+      expiration:
+        example: 3600
+        type: integer
+      heartbeat_count:
+        example: 3
+        type: integer
+      heartbeat_interval:
+        example: 60
+        type: integer
+      name:
+        example: IPC
+        type: string
+    type: object
+  api.SwaggerGBDeviceConfigInput:
+    properties:
+      alarm_report:
+        $ref: '#/definitions/api.SwaggerGBXMLConfigInput'
+      audio_param_config:
+        $ref: '#/definitions/api.SwaggerGBAudioParamConfigInput'
+      basic_param:
+        $ref: '#/definitions/api.SwaggerGBBasicParamInput'
+      extra_info:
+        description: 2022 扩展信息，每项最长 1024 字符
+        items:
+          type: string
+        type: array
+      frame_mirror:
+        $ref: '#/definitions/api.SwaggerGBXMLConfigInput'
+      osd_config:
+        $ref: '#/definitions/api.SwaggerGBXMLConfigInput'
+      picture_mask:
+        $ref: '#/definitions/api.SwaggerGBXMLConfigInput'
+      snapshot_config:
+        $ref: '#/definitions/api.SwaggerGBSnapshotConfigInput'
+      svac_decode_config:
+        $ref: '#/definitions/api.SwaggerGBXMLConfigInput'
+      svac_encode_config:
+        $ref: '#/definitions/api.SwaggerGBXMLConfigInput'
+      target_id:
+        example: "34020000001320000001"
+        type: string
+      timeout:
+        example: 8
+        type: integer
+      video_alarm_record:
+        $ref: '#/definitions/api.SwaggerGBXMLConfigInput'
+      video_param_attribute:
+        $ref: '#/definitions/api.SwaggerGBXMLConfigInput'
+      video_param_config:
+        $ref: '#/definitions/api.SwaggerGBVideoParamConfigInput'
+      video_record_plan:
+        $ref: '#/definitions/api.SwaggerGBXMLConfigInput'
+    type: object
+  api.SwaggerGBDeviceConfigOutput:
+    properties:
+      cmd_type:
+        example: DeviceConfig
+        type: string
+      device_id:
+        example: "34020000001320000001"
+        type: string
+      raw_xml:
+        type: string
+      result:
+        example: OK
+        type: string
+      sn:
+        example: 12
+        type: integer
+    type: object
+  api.SwaggerGBDeviceControlInput:
+    properties:
+      action:
+        description: GB 统一控制动作名
+        example: ptz_cmd
+        type: string
+      alarm_method:
+        description: 报警复位方式
+        example: "2"
+        type: string
+      alarm_type:
+        description: 报警类型
+        example: "1"
+        type: string
+      control_priority:
+        description: 2011/2014 PTZ 控制优先级
+        example: 5
+        type: integer
+      drag_zoom:
+        allOf:
+        - $ref: '#/definitions/api.SwaggerGBDragZoomInput'
+        description: 拉框放大/缩小参数
+      extra_info:
+        description: 设备控制普通文本扩展；旧版编码为 Info，2022 编码为 ExtraInfo
+        items:
+          type: string
+        type: array
+      home_position:
+        allOf:
+        - $ref: '#/definitions/api.SwaggerGBHomePositionInput'
+        description: 看守位控制参数
+      ptz_aux:
+        description: 辅助开关编号
+        example: 1
+        type: integer
+      ptz_cmd:
+        description: PTZ 动作名或 16 位原始 PTZCmd
+        example: preset_call
+        type: string
+      ptz_cmd_param:
+        allOf:
+        - $ref: '#/definitions/api.SwaggerGBPTZCmdParamInput'
+        description: PTZCmd 扩展参数
+      ptz_group:
+        description: 巡航或扫描组编号
+        example: 1
+        type: integer
+      ptz_precise:
+        allOf:
+        - $ref: '#/definitions/api.SwaggerGBPTZPreciseInput'
+        description: 精确 PTZ 参数
+      ptz_preset:
+        description: 预置位编号
+        example: 1
+        type: integer
+      ptz_speed:
+        description: PTZ 速度
+        example: 40
+        type: integer
+      ptz_value:
+        description: 巡航、扫描或辅助控制值
+        example: 40
+        type: integer
+      sdcard_id:
+        description: SD 卡编号
+        example: 1
+        type: integer
+      stream_number:
+        description: 2022 录像控制码流编号：0 主码流（缺省省略），1/2/... 子码流
+        example: 1
+        type: integer
+      target_id:
+        description: 目标设备或通道国标编码；为空时默认当前设备
+        example: "34020000001320000001"
+        type: string
+      target_track:
+        allOf:
+        - $ref: '#/definitions/api.SwaggerGBTargetTrackInput'
+        description: 2022 目标跟踪参数
+      timeout:
+        description: 等待设备响应超时时间，单位秒
+        example: 5
+        type: integer
+    type: object
+  api.SwaggerGBDeviceQueryInput:
+    properties:
+      action:
+        description: GB 统一查询动作名
+        example: device_status
+        type: string
+      address:
+        description: RecordInfo 录像地址过滤条件
+        example: front-gate
+        type: string
+      alarm_method:
+        description: 2022 报警方式过滤条件
+        example: "5"
+        type: string
+      alarm_type:
+        description: 2022 报警类型过滤条件
+        example: "2"
+        type: string
+      config_type:
+        description: 配置查询时的配置类型
+        example: basic_param
+        type: string
+      end:
+        description: Catalog、RecordInfo 结束时间，Unix 秒
+        example: 1710950400
+        type: integer
+      end_alarm_priority:
+        description: Alarm 查询终止级别，0 为全部
+        example: "4"
+        type: string
+      end_alarm_time:
+        description: Alarm 查询终止时间
+        example: 2026-08-25T09:00:00
+        type: string
+      file_path:
+        description: RecordInfo 文件路径过滤条件
+        example: /record/front-gate.ps
+        type: string
+      indistinct_query:
+        description: 2014+ 录像模糊查询：0 按 To URI 选位置，1 同时检索中心和前端
+        example: 0
+        type: integer
+      interval:
+        description: 订阅或统计类查询的时间间隔
+        example: 60
+        type: integer
+      number:
+        description: 巡航轨迹编号（0 或 1）
+        example: 0
+        type: integer
+      recorder_id:
+        description: RecordInfo 录像触发者标识字符串
+        example: recorder-main
+        type: string
+      secrecy:
+        description: RecordInfo 涉密属性：0 不涉密，1 涉密
+        example: 0
+        type: integer
+      start:
+        description: Catalog、RecordInfo 开始时间，Unix 秒
+        example: 1710864000
+        type: integer
+      start_alarm_priority:
+        description: Alarm 查询起始级别，0 为全部
+        example: "1"
+        type: string
+      start_alarm_time:
+        description: Alarm 查询起始时间
+        example: 2026-08-25T08:00:00
+        type: string
+      stream_number:
+        description: 2022 码流编号：0 主码流，1/2/... 子码流
+        example: 0
+        type: integer
+      target_id:
+        description: 目标设备或通道国标编码；为空时默认当前设备
+        example: "34020000001320000001"
+        type: string
+      timeout:
+        description: 等待查询应答超时时间，单位秒
+        example: 5
+        type: integer
+      type:
+        description: RecordInfo 录像类型：time、alarm、manual、all；空值默认 time
+        example: all
+        type: string
+    type: object
+  api.SwaggerGBDeviceQueryOutput:
+    properties:
+      appendix_a4:
+        description: 附录 A.4 扩展对象结构化结果
+        items:
+          $ref: '#/definitions/api.SwaggerGBAppendixA4Output'
+        type: array
+      cmd_type:
+        description: 应答中的命令类型
+        example: DeviceStatus
+        type: string
+      data:
+        description: 协议解析后的主体数据
+      device_id:
+        description: 返回结果对应的设备编码
+        example: 340200...
+        type: string
+      incomplete:
+        allOf:
+        - $ref: '#/definitions/api.SwaggerGBIncompleteOutput'
+        description: 多响应查询未收齐时的完成度
+      result:
+        description: 设备处理结果
+        example: OK
+        type: string
+      sn:
+        description: 本次查询的命令序列号
+        example: 12
+        type: integer
+      xml:
+        description: 原始 XML 应答全文
+        type: string
+    type: object
+  api.SwaggerGBDragZoomInput:
+    properties:
+      length:
+        description: 图像总长度
+        example: 1920
+        type: integer
+      length_x:
+        description: 拉框宽度
+        example: 400
+        type: integer
+      length_y:
+        description: 拉框高度
+        example: 300
+        type: integer
+      mid_point_x:
+        description: 拉框中心点 X 坐标
+        example: 960
+        type: integer
+      mid_point_y:
+        description: 拉框中心点 Y 坐标
+        example: 540
+        type: integer
+      width:
+        description: 图像总宽度
+        example: 1080
+        type: integer
+    type: object
+  api.SwaggerGBHomePositionInput:
+    properties:
+      enabled:
+        description: 是否启用看守位，1 启用，0 关闭
+        example: 1
+        type: integer
+      preset_index:
+        description: 看守位使用的预置位编号
+        example: 1
+        type: integer
+      reset_time:
+        description: 空闲多久后回到看守位，单位秒
+        example: 60
+        type: integer
+    type: object
+  api.SwaggerGBIncompleteOutput:
+    properties:
+      expected_count:
+        example: 2
+        type: integer
+      kind:
+        example: record_info
+        type: string
+      message:
+        example: 'RecordInfo response incomplete: received 1 of 2'
+        type: string
+      missing_config:
+        example:
+        - VideoParamOpt
+        items:
+          type: string
+        type: array
+      received_config:
+        example:
+        - BasicParam
+        items:
+          type: string
+        type: array
+      received_count:
+        example: 1
+        type: integer
+    type: object
+  api.SwaggerGBMetricsSnapshot:
+    properties:
+      annex_g_business_failures:
+        type: integer
+      annex_g_inbound_accepted:
+        type: integer
+      annex_g_inbound_rate_limited:
+        type: integer
+      annex_g_inbound_rejected:
+        type: integer
+      annex_g_inbound_requests:
+        type: integer
+      annex_g_pending:
+        type: integer
+      catalog_partial:
+        type: integer
+      catalog_requests:
+        type: integer
+      catalog_success:
+        type: integer
+      catalog_timeouts:
+        type: integer
+      direct_tcp_bytes:
+        type: integer
+      direct_tcp_cancelled:
+        type: integer
+      direct_tcp_completed:
+        type: integer
+      direct_tcp_failed:
+        type: integer
+      direct_tcp_started:
+        type: integer
+      media_disconnects:
+        type: integer
+      media_failures:
+        type: integer
+      media_requests:
+        type: integer
+      media_success:
+        type: integer
+      register_failures:
+        type: integer
+      register_requests:
+        type: integer
+      register_success:
+        type: integer
+    type: object
+  api.SwaggerGBPTZCmdParamInput:
+    properties:
+      cruise_track_name:
+        description: 巡航路线名称
+        example: 白天巡航
+        type: string
+      preset_name:
+        description: 预置位名称
+        example: 大门
+        type: string
+    type: object
+  api.SwaggerGBPTZPreciseInput:
+    properties:
+      pan:
+        description: 精确水平角度
+        example: 10.5
+        type: number
+      tilt:
+        description: 精确垂直角度
+        example: 5.2
+        type: number
+      zoom:
+        description: 精确变倍值
+        example: 2
+        type: number
+    type: object
+  api.SwaggerGBSnapshotConfigInput:
+    properties:
+      interval:
+        example: 1
+        type: integer
+      session_id:
+        example: snapshot-session-0000000000000001
+        type: string
+      snap_num:
+        example: 1
+        type: integer
+      upload_url:
+        example: https://example.com/gb28181/snapshot
+        type: string
+    type: object
+  api.SwaggerGBTargetTrackInput:
+    properties:
+      device_id2:
+        example: "34020000001320000002"
+        type: string
+      mode:
+        example: Manual
+        type: string
+      target_area:
+        $ref: '#/definitions/api.SwaggerGBDragZoomInput'
+    type: object
+  api.SwaggerGBVideoParamConfigInput:
+    properties:
+      items:
+        items:
+          $ref: '#/definitions/api.SwaggerGBVideoParamItemInput'
+        type: array
+    type: object
+  api.SwaggerGBVideoParamItemInput:
+    properties:
+      bit_rate_type:
+        example: "1"
+        type: string
+      frame_rate:
+        example: "25"
+        type: string
+      resolution:
+        example: 1920x1080
+        type: string
+      stream_name:
+        example: Stream1
+        type: string
+      video_bit_rate:
+        example: "4096"
+        type: string
+      video_format:
+        example: H.264
+        type: string
+    type: object
+  api.SwaggerGBXMLConfigInput:
+    properties:
+      inner_xml:
+        example: <SVCParam><SVCFlag>1</SVCFlag></SVCParam>
+        type: string
+    type: object
+  api.SwaggerHistoryDownloadState:
+    properties:
+      approximate:
+        example: true
+        type: boolean
+      bytes_speed:
+        example: 524288
+        type: integer
+      channel_id:
+        example: "34020000001320000002"
+        type: string
+      completed_at:
+        type: string
+      device_id:
+        example: "34020000001320000001"
+        type: string
+      end_reason:
+        example: size_reached
+        type: string
+      error:
+        type: string
+      file_size:
+        example: 2097152
+        type: integer
+      file_size_known:
+        example: true
+        type: boolean
+      output:
+        type: string
+      progress_known:
+        example: true
+        type: boolean
+      progress_percent:
+        example: 50
+        type: number
+      received:
+        example: 1048576
+        type: integer
+      session_id:
+        example: call-id@example
+        type: string
+      sha256:
+        type: string
+      size_verified:
+        example: false
+        type: boolean
+      started_at:
+        example: "2026-08-10T19:30:00+08:00"
+        type: string
+      status:
+        example: receiving
+        type: string
+      transport:
+        example: rtp
+        type: string
+      updated_at:
+        example: "2026-08-10T19:30:05+08:00"
+        type: string
+    type: object
+  api.SwaggerMessageResponse:
+    properties:
+      msg:
+        description: 处理结果说明
+        example: ok
+        type: string
+    type: object
+  api.SwaggerPTZBatchProbeOutput:
+    properties:
+      device_id:
+        description: 设备 ID
+        example: GB_34020000002000000001
+        type: string
+      failed_count:
+        description: 探测失败数
+        example: 1
+        type: integer
+      items:
+        description: 每个通道的探测结果
+        items:
+          $ref: '#/definitions/api.SwaggerPTZProbeOutput'
+        type: array
+      success_count:
+        description: 探测成功数
+        example: 3
+        type: integer
+      total:
+        description: 总通道数
+        example: 4
+        type: integer
+    type: object
+  api.SwaggerPTZControlInput:
+    properties:
+      action:
+        description: PTZ 动作名，如 left/right/up/down/zoom_in/preset_call
+        example: left
+        type: string
+      aux:
+        description: 辅助开关编号
+        example: 1
+        type: integer
+      group:
+        description: 巡航组编号
+        example: 1
+        type: integer
+      preset:
+        description: 预置位编号，用于预置位相关动作
+        example: 1
+        type: integer
+      speed:
+        description: 速度值，具体范围由协议适配器决定
+        example: 30
+        type: integer
+      timeout:
+        description: 动作持续时间，单位秒；部分动作可忽略
+        example: 5
+        type: integer
+      value:
+        description: 通用附加值，用于聚焦/光圈/扫描等扩展动作
+        example: 50
+        type: integer
+    type: object
+  api.SwaggerPTZProbeInput:
+    properties:
+      action:
+        description: 探测动作，默认使用 stop
+        example: stop
+        type: string
+      speed:
+        description: 速度值
+        example: 30
+        type: integer
+      timeout:
+        description: 等待设备应答超时时间，单位秒
+        example: 5
+        type: integer
+    type: object
+  api.SwaggerPTZProbeOutput:
+    properties:
+      channel_id:
+        description: 通道 ID
+        example: GB_34020000001320000001
+        type: string
+      message:
+        description: 探测结果说明
+        example: 设备已接受停止信令，实际云台能力仍需观察画面确认
+        type: string
+      ptz_capable:
+        description: 设备声明的 PTZ 能力，未知时为 false
+        example: false
+        type: boolean
+      ptz_verified:
+        description: 兼容旧字段，信令应答不能验证实际运动
+        example: false
+        type: boolean
+      signaling_ok:
+        description: 本次设备是否接受停止信令
+        example: true
+        type: boolean
+      verified_now:
+        description: 兼容旧字段，始终为 false
+        example: false
+        type: boolean
+    type: object
+  api.SwaggerRecordModeOutput:
+    properties:
+      id:
+        description: 通道 ID
+        type: string
+      record_mode:
+        description: 当前生效录像模式
+        example: always
+        type: string
+    type: object
+  api.SwaggerRecordQueryOutput:
+    properties:
+      daynum:
+        description: 有录像的日期数量
+        example: 2
+        type: integer
+      incomplete:
+        allOf:
+        - $ref: '#/definitions/api.SwaggerGBIncompleteOutput'
+        description: 设备只返回部分分包时的完成度
+      list:
+        description: 按日期归类的录像片段
+        items:
+          $ref: '#/definitions/ipc.RecordDate'
+        type: array
+      timenum:
+        description: 录像时间片段总数
+        example: 6
+        type: integer
+    type: object
+  api.SwaggerSIPAlarmReceiver:
+    properties:
+      device_id:
+        example: "34020000002000000011"
+        type: string
+      enabled:
+        example: false
+        type: boolean
+      name:
+        example: dispatch-center
+        type: string
+      source_ids:
+        example:
+        - "34020000001320000001"
+        items:
+          type: string
+        type: array
+    type: object
+  api.SwaggerSIPAnnexG:
+    properties:
+      enabled:
+        example: false
+        type: boolean
+      inbound_burst:
+        example: 100
+        type: integer
+      inbound_rate:
+        example: 50
+        type: integer
+      max_pending:
+        example: 4096
+        type: integer
+      max_send_records:
+        example: 100
+        type: integer
+      pending_ttl:
+        description: 纳秒
+        example: 86400000000000
+        type: integer
+      systems:
+        items:
+          $ref: '#/definitions/api.SwaggerSIPAnnexGSystem'
+        type: array
+    type: object
+  api.SwaggerSIPAnnexGSystem:
+    properties:
+      address:
+        example: ecs.example:5061
+        type: string
+      allow_insecure_transport:
+        example: false
+        type: boolean
+      id:
+        example: "34030000002000000001"
+        type: string
+      password:
+        description: GET 时脱敏；PUT 非空替换
+        example: ""
+        type: string
+      realm:
+        example: "3403000000"
+        type: string
+      role:
+        example: emergency_command_system
+        type: string
+      signal_digest_seed:
+        description: GET 时脱敏；PUT 非空替换
+        example: ""
+        type: string
+      source_cidrs:
+        example:
+        - 192.0.2.0/24
+        items:
+          type: string
+        type: array
+      tls_ca:
+        example: configs/certs/ecs-ca.crt
+        type: string
+      tls_cert:
+        example: configs/certs/annex-g-client.crt
+        type: string
+      tls_crl:
+        example: configs/certs/ecs.crl
+        type: string
+      tls_key:
+        example: configs/certs/annex-g-client.key
+        type: string
+      tls_server_name:
+        example: ecs.example
+        type: string
+      transport:
+        example: tls
+        type: string
+      version:
+        example: "1.0"
+        type: string
+    type: object
+  api.SwaggerSIPConfig:
+    properties:
+      alarm_receivers:
+        description: 9.4 本域已注册接警 SIP 客户端；默认关闭
+        items:
+          $ref: '#/definitions/api.SwaggerSIPAlarmReceiver'
+        type: array
+      annex_g:
+        allOf:
+        - $ref: '#/definitions/api.SwaggerSIPAnnexG'
+        description: 2011/2014/2016 附录 G 外部系统接入配置
+      device_history:
+        allOf:
+        - $ref: '#/definitions/api.SwaggerDeviceHistoryConfig'
+        description: 设备注册与心跳历史保留策略
+      direct_tcp_download:
+        allOf:
+        - $ref: '#/definitions/api.SwaggerDirectTCPDownloadConfig'
+        description: 2014 附录 O 裸 TCP 下载配置
+      domain:
+        description: SIP 域
+        example: "3402000000"
+        type: string
+      enable_tls:
+        description: 是否启用 SIP-TLS
+        example: false
+        type: boolean
+      host:
+        description: 对设备和上级宣告的 SIP 地址
+        example: 192.0.2.20
+        type: string
+      id:
+        description: 平台 20 位国标编码
+        example: "34020000002000000001"
+        type: string
+      log:
+        allOf:
+        - $ref: '#/definitions/api.SwaggerSIPLog'
+        description: SIP 报文日志配置；更新时可省略以保留当前值
+      password:
+        description: 注册鉴权密码
+        example: "123456"
+        type: string
+      port:
+        description: SIP TCP/UDP 监听端口
+        example: 5060
+        type: integer
+      ptz_weak_confirm:
+        description: 是否启用级联有应答控制弱确认
+        example: false
+        type: boolean
+      register_certificate_auth:
+        allOf:
+        - $ref: '#/definitions/api.SwaggerSIPRegisterCertificateAuth'
+        description: Capability/Asymmetric 数字证书 REGISTER 认证
+      register_redirect:
+        description: 2022 REGISTER 重定向目标；为空表示不重定向
+        example: sip:34020000002000000001@192.0.2.30:5060
+        type: string
+      require_message_auth:
+        description: 是否要求 MESSAGE/NOTIFY 做 Digest 鉴权
+        example: false
+        type: boolean
+      secret_clears:
+        allOf:
+        - $ref: '#/definitions/api.SIPSecretClearInput'
+        description: 显式清除已脱敏密钥；空密钥字段默认保留原值
+      signal_digest:
+        allOf:
+        - $ref: '#/definitions/api.SwaggerSIPSignalDigest'
+        description: Date+Note 信令数字摘要配置
+      strict_source_check:
+        description: 是否严格校验源 IP
+        example: true
+        type: boolean
+      tls_cert:
+        description: TLS 证书路径
+        example: configs/certs/sip.crt
+        type: string
+      tls_client_ca:
+        description: TLS 客户端 CA 路径
+        example: configs/certs/client-ca.crt
+        type: string
+      tls_key:
+        description: TLS 私钥路径
+        example: configs/certs/sip.key
+        type: string
+      tls_port:
+        description: SIP-TLS 监听端口
+        example: 5061
+        type: integer
+      tls_require_client_cert:
+        description: 是否强制校验客户端证书
+        example: false
+        type: boolean
+      upstreams:
+        description: 上级 GB/T 28181 平台配置
+        items:
+          $ref: '#/definitions/api.SwaggerSIPUpstream'
+        type: array
+    type: object
+  api.SwaggerSIPLog:
+    properties:
+      dir:
+        example: ./logs/sip
+        type: string
+      enabled:
+        example: false
+        type: boolean
+      max_age:
+        description: 纳秒
+        example: 604800000000000
+        type: integer
+      rotation_size:
+        example: 50
+        type: integer
+      rotation_time:
+        description: 纳秒
+        example: 43200000000000
+        type: integer
+    type: object
+  api.SwaggerSIPMonitorUserIdentity:
+    properties:
+      allowed_categories:
+        items:
+          type: string
+        type: array
+      allowed_organizations:
+        items:
+          type: string
+        type: array
+      allowed_ranks:
+        items:
+          type: string
+        type: array
+      allowed_user_ids:
+        items:
+          type: string
+        type: array
+      enabled:
+        example: false
+        type: boolean
+      local_category:
+        example: operator
+        type: string
+      local_gateway_id:
+        example: "34020000002110000001"
+        type: string
+      local_organization:
+        example: "340200"
+        type: string
+      local_rank:
+        example: level1
+        type: string
+      local_user_id:
+        example: "34020000003000000001"
+        type: string
+      max_hops:
+        example: 8
+        type: integer
+      remote_gateway_id:
+        example: "34030000002110000001"
+        type: string
+      required:
+        example: false
+        type: boolean
+      trusted_gateway_ids:
+        items:
+          type: string
+        type: array
+    type: object
+  api.SwaggerSIPRegisterCertificateAuth:
+    properties:
+      crl:
+        example: configs/certs/gb-device.crl
+        type: string
+      device_ca:
+        example: configs/certs/gb-device-ca.crt
+        type: string
+      device_certificates:
+        additionalProperties:
+          type: string
+        type: object
+      enabled:
+        example: false
+        type: boolean
+      platform_cert:
+        example: configs/certs/gb-platform.crt
+        type: string
+      platform_key:
+        example: configs/certs/gb-platform.key
+        type: string
+      required:
+        example: false
+        type: boolean
+    type: object
+  api.SwaggerSIPSignalDigest:
+    properties:
+      accept_legacy_hex:
+        example: true
+        type: boolean
+      algorithm:
+        description: MD5、SHA-1、SHA-256 或 SM3
+        example: MD5
+        type: string
+      enabled:
+        example: false
+        type: boolean
+      encoding:
+        example: base64
+        type: string
+      required:
+        description: 强制模式；同时启用出站签名并拒绝缺失或验签失败的入站报文
+        example: false
+        type: boolean
+      seed:
+        description: GET 时脱敏为空；PUT 非空替换，空值保留，清除使用 secret_clears
+        example: ""
+        type: string
+      window:
+        description: 纳秒
+        example: 600000000000
+        type: integer
+    type: object
+  api.SwaggerSIPUpstream:
+    properties:
+      alarm_dispatch_enabled:
+        example: false
+        type: boolean
+      channel_id_map:
+        additionalProperties:
+          type: string
+        type: object
+      domain:
+        example: "3402000000"
+        type: string
+      enabled:
+        example: true
+        type: boolean
+      expires:
+        example: 3600
+        type: integer
+      host:
+        example: 192.0.2.30
+        type: string
+      keepalive_interval:
+        description: 纳秒，与配置 API 的 Duration 数值一致
+        example: 60000000000
+        type: integer
+      local_domain:
+        example: "3402000000"
+        type: string
+      local_host:
+        example: 192.0.2.20
+        type: string
+      local_id:
+        example: "34020000002000000002"
+        type: string
+      local_port:
+        example: 5061
+        type: integer
+      media_allowed_cidrs:
+        example:
+        - 198.51.100.0/24
+        items:
+          type: string
+        type: array
+      monitor_user_identity:
+        $ref: '#/definitions/api.SwaggerSIPMonitorUserIdentity'
+      name:
+        example: provincial
+        type: string
+      password:
+        description: GET 时脱敏；PUT 非空替换
+        example: ""
+        type: string
+      port:
+        example: 5060
+        type: integer
+      register_certificate_auth:
+        $ref: '#/definitions/api.SwaggerSIPUpstreamRegisterCertificateAuth'
+      server_id:
+        example: "34020000002000000001"
+        type: string
+      shared_channels:
+        items:
+          type: string
+        type: array
+      signal_digest_seed:
+        description: GET 时脱敏；PUT 非空替换
+        example: ""
+        type: string
+      tls_ca:
+        example: configs/certs/upstream-ca.crt
+        type: string
+      tls_cert:
+        example: configs/certs/cascade-client.crt
+        type: string
+      tls_key:
+        example: configs/certs/cascade-client.key
+        type: string
+      tls_server_name:
+        example: sip.example.com
+        type: string
+      transport:
+        example: tls
+        type: string
+      version:
+        example: "1.1"
+        type: string
+    type: object
+  api.SwaggerSIPUpstreamRegisterCertificateAuth:
+    properties:
+      crl:
+        example: configs/certs/upstream-register.crl
+        type: string
+      enabled:
+        example: false
+        type: boolean
+      local_cert:
+        example: configs/certs/cascade-register.crt
+        type: string
+      local_key:
+        example: configs/certs/cascade-register.key
+        type: string
+      required:
+        example: false
+        type: boolean
+      server_ca:
+        example: configs/certs/upstream-register-ca.crt
+        type: string
+      server_cert:
+        example: configs/certs/upstream-register.crt
+        type: string
+    type: object
+  api.SwaggerSnapshotLinkOutput:
+    properties:
+      attempts:
+        description: 旧版本兼容字段，新抓拍任务不再串行试探回退
+        items:
+          type: string
+        type: array
+      capture_id:
+        description: 永久抓拍记录 ID
+        type: string
+      link:
+        description: 可直接访问的快照地址
+        example: http://127.0.0.1:9900/channels/xxx/snapshot?token=xxx
+        type: string
+      method:
+        description: 本次快照来源：cache/gb28181_device_upload/ffmpeg
+        example: ffmpeg
+        type: string
+      session_id:
+        description: 设备上传抓拍的国标会话 ID
+        type: string
+    type: object
+  api.Tracks:
+    properties:
+      channels:
+        description: 音频通道数
+        example: 1
+        type: integer
+      codec_id:
+        description: 编码 ID
+        example: 0
+        type: integer
+      codec_id_name:
+        description: 编码名称
+        example: CodecH264
+        type: string
+      codec_type:
+        description: 0 视频，1 音频
+        example: 0
+        type: integer
+      fps:
+        description: 帧率
+        example: 25
+        type: number
+      height:
+        description: 视频高度
+        example: 1080
+        type: integer
+      ready:
+        description: 轨道是否就绪
+        example: true
+        type: boolean
+      sample_bit:
+        description: 采样位数
+        example: 16
+        type: integer
+      sample_rate:
+        description: 采样率
+        example: 8000
+        type: integer
+      width:
+        description: 视频宽度
+        example: 1920
+        type: integer
+    type: object
+  api.captureScheduleItem:
+    properties:
+      channel_code:
+        type: string
+      channel_id:
+        type: string
+      channel_name:
+        type: string
+      channel_type:
+        type: string
+      device_code:
+        type: string
+      device_id:
+        type: string
+      device_name:
+        type: string
+      enabled:
+        type: boolean
+      interval_seconds:
+        type: integer
+      is_online:
+        type: boolean
+      last_error:
+        type: string
+      last_run_at:
+        type: string
+      next_run_at:
+        type: string
+      updated_at:
+        type: string
+    type: object
+  api.captureSchedulePage:
+    properties:
+      device_count:
+        type: integer
+      items:
+        items:
+          $ref: '#/definitions/api.captureScheduleItem'
+        type: array
+      standalone_count:
+        type: integer
+      total:
+        type: integer
+    type: object
+  api.capturePage:
+    properties:
+      items:
+        items:
+          $ref: '#/definitions/capture.Record'
+        type: array
+      total:
+        type: integer
+    type: object
+  api.channelStreamStatus:
+    properties:
+      app:
+        description: RTMP/RTSP 流配置字段
+        type: string
+      channel_id:
+        description: 国标编码
+        type: string
+      config:
+        allOf:
+        - $ref: '#/definitions/ipc.StreamConfig'
+        description: 流配置 (RTMP/RTSP)
+      created_at:
+        description: 创建时间
+        type: string
+      device_id:
+        description: 国标编码
+        type: string
+      did:
+        type: string
+      ext:
+        $ref: '#/definitions/ipc.DeviceExt'
+      has_recording:
+        description: 非持久化字段，用于 API 响应
+        type: boolean
+      id:
+        type: string
+      is_online:
+        description: 是否在线
+        type: boolean
+      is_playing:
+        description: 是否播放中
+        type: boolean
+      name:
+        description: 通道名称
+        type: string
+      ptz_capable:
+        description: 是否具备 PTZ 静态能力
+        example: true
+        type: boolean
+      ptz_verified:
+        description: 是否已通过实际命令验证支持 PTZ
+        example: true
+        type: boolean
+      ptztype:
+        description: 云台类型
+        type: integer
+      stream:
+        description: 流 ID (RTMP/RTSP)
+        type: string
+      stream_status:
+        description: 仅 include_stream_status=true 返回；直播推流中、未推流或未知
+        enum:
+        - streaming
+        - idle
+        - unknown
+        type: string
+      type:
+        description: 通道类型，继承父级设备类型
+        type: string
+      updated_at:
+        description: 更新时间
+        type: string
+    type: object
+  api.editChannelMediaServerInput:
+    properties:
+      media_server_id:
+        type: string
+    type: object
+  api.getHealthOutput:
+    properties:
+      git_branch:
+        type: string
+      git_hash:
+        type: string
+      start_at:
+        type: string
+      version:
+        type: string
+    type: object
+  api.getMetricsAPIOutput:
+    properties:
+      goroutine_count:
+        description: 当前运行协程数量
+        type: integer
+      goroutines:
+        description: 协程历史采样
+      num_gc:
+        description: gc 次数
+        type: integer
+      real_time_requests:
+        description: 实时请求数
+        type: integer
+      request_top10:
+        description: 请求TOP10
+        items:
+          $ref: '#/definitions/api.KV'
+        type: array
+      start_at:
+        description: 运行时间
+        type: string
+      status_code_top10:
+        description: 状态码TOP10
+        items:
+          $ref: '#/definitions/api.KV'
+        type: array
+      sys_alloc:
+        description: 内存占用
+        type: integer
+      total_requests:
+        description: 总请求数
+        type: integer
+      total_responses:
+        description: 总响应数
+        type: integer
+    type: object
+  api.historyControlInput:
+    properties:
+      action:
+        description: 结构化动作，如 play/pause/seek/speed
+        example: pause
+        type: string
+      cmd:
+        description: 原始控制命令透传值
+        example: PLAY
+        type: string
+      download_speed:
+        description: 下载整数倍速；仅 mode=download，0 表示默认 1 倍速
+        example: 4
+        type: integer
+      end_at:
+        description: 结束时间，Unix 秒；start 时必填
+        example: 1710950400
+        type: integer
+      mode:
+        description: 会话模式：playback 回放，download 下载
+        example: playback
+        type: string
+      record_type:
+        description: 录像/下载类型：0=all、1=manual、2=alarm、3=time；省略默认 3
+        example: 3
+        type: integer
+      scale:
+        description: 倍速值，Action=speed 时使用；负值表示倒放
+        example: 2
+        type: number
+      seek_at:
+        description: Action=seek 的目标时间；2011 倍速或 2022 负倍速时可作为播放起点
+        example: 1710867600
+        type: integer
+      start_at:
+        description: 开始时间，Unix 秒；start 时必填
+        example: 1710864000
+        type: integer
+      transport:
+        description: rtp 或 direct_tcp；direct_tcp 仅支持 1.1 下载
+        example: rtp
+        type: string
+    type: object
+  api.mediaPlaybackConfig:
+    properties:
+      stream_none_reader_delay_seconds:
+        maximum: 86400
+        minimum: 1
+        type: integer
+    required:
+    - stream_none_reader_delay_seconds
+    type: object
+  api.onPublishInput:
+    properties:
+      app:
+        description: 应用名
+        example: live
+        type: string
+      id:
+        description: TCP 链接唯一 ID
+        example: "1"
+        type: string
+      ip:
+        description: 推流或播放端 IP
+        example: 192.168.1.10
+        type: string
+      mediaServerId:
+        description: 流媒体服务器 ID
+        example: local
+        type: string
+      params:
+        description: URL 参数
+        example: token=abc
+        type: string
+      port:
+        description: 端口号
+        example: 50000
+        type: integer
+      schema:
+        description: 协议，rtsp/rtmp/http 等
+        example: rtsp
+        type: string
+      stream:
+        description: 流 ID
+        example: camera001
+        type: string
+      vhost:
+        description: 虚拟主机
+        example: __defaultVhost__
+        type: string
+    type: object
+  api.onPublishOutput:
+    properties:
+      add_mute_audio:
+        type: boolean
+      auto_close:
+        type: boolean
+      code:
+        description: 错误代码，0 代表允许
+        example: 0
+        type: integer
+      continue_push_ms:
+        type: integer
+      enable_audio:
+        type: boolean
+      enable_fmp4:
+        type: boolean
+      enable_hls:
+        type: boolean
+      enable_hls_fmp4:
+        type: boolean
+      enable_mp4:
+        type: boolean
+      enable_rtmp:
+        type: boolean
+      enable_rtsp:
+        type: boolean
+      enable_ts:
+        type: boolean
+      hls_save_path:
+        type: string
+      modify_stamp:
+        type: boolean
+      mp4_as_player:
+        type: boolean
+      mp4_max_second:
+        type: integer
+      mp4_save_path:
+        type: string
+      msg:
+        description: 结果说明
+        example: success
+        type: string
+      stream_replace:
+        type: string
+    type: object
+  api.onRTPServerTimeoutInput:
+    properties:
+      local_port:
+        description: RTP 本地端口
+        example: 30000
+        type: integer
+      mediaServerId:
+        description: 流媒体服务器 ID
+        example: local
+        type: string
+      re_use_port:
+        description: 是否复用端口
+        example: false
+        type: boolean
+      ssrc:
+        description: SSRC
+        example: 12345678
+        type: integer
+      stream_id:
+        description: 流 ID
+        example: camera001
+        type: string
+      tcp_mode:
+        description: TCP 模式
+        example: 0
+        type: integer
+    type: object
+  api.onRecordMP4Input:
+    properties:
+      app:
+        description: 录制流应用名
+        example: live
+        type: string
+      file_name:
+        description: 文件名
+        example: camera001_20260320.mp4
+        type: string
+      file_path:
+        description: 文件绝对路径
+        example: /data/record/camera001.mp4
+        type: string
+      file_size:
+        description: 文件大小，字节
+        example: 1024000
+        type: integer
+      folder:
+        description: 文件目录
+        example: /data/record
+        type: string
+      mediaServerId:
+        description: 流媒体服务器 ID
+        example: local
+        type: string
+      start_time:
+        description: 开始录制时间戳（秒）
+        example: 1710931200
+        type: integer
+      stream:
+        description: 录制流 ID
+        example: camera001
+        type: string
+      time_len:
+        description: 录制时长，秒
+        example: 60
+        type: number
+      url:
+        description: 点播相对 URL
+        example: /record/live/camera001.mp4
+        type: string
+      vhost:
+        description: 流虚拟主机
+        example: __defaultVhost__
+        type: string
+    type: object
+  api.onServerKeepaliveInput:
+    properties:
+      data:
+        $ref: '#/definitions/api.Data'
+      hook_index:
+        description: Webhook 索引
+        example: 0
+        type: integer
+      mediaServerId:
+        description: 流媒体服务器 ID
+        example: local
+        type: string
+    type: object
+  api.onStreamChangedInput:
+    properties:
+      aliveSecond:
+        description: 存活时长，秒
+        example: 0
+        type: integer
+      app:
+        description: 应用名
+        example: live
+        type: string
+      app_name:
+        description: 以下字段为 lalmax 新增
+        example: live
+        type: string
+      bytesSpeed:
+        description: 当前字节速度
+        example: 0
+        type: integer
+      createStamp:
+        description: 创建时间戳
+        example: 1710931200
+        type: integer
+      mediaServerId:
+        description: 流媒体服务器 ID
+        example: local
+        type: string
+      originSock:
+        $ref: '#/definitions/api.OriginSock'
+      originType:
+        description: 源类型
+        example: 2
+        type: integer
+      originTypeStr:
+        description: 源类型文本
+        example: rtsp_push
+        type: string
+      originUrl:
+        description: 源地址
+        example: ""
+        type: string
+      readerCount:
+        description: 当前协议观看人数
+        example: 0
+        type: integer
+      regist:
+        description: true 表示注册，false 表示注销
+        example: true
+        type: boolean
+      schema:
+        description: 协议
+        example: rtsp
+        type: string
+      stream:
+        description: 流 ID
+        example: test
+        type: string
+      stream_name:
+        description: 流名称
+        example: test
+        type: string
+      totalReaderCount:
+        description: 总观看人数
+        example: 0
+        type: integer
+      tracks:
+        items:
+          $ref: '#/definitions/api.Tracks'
+        type: array
+      vhost:
+        description: 虚拟主机
+        example: __defaultVhost__
+        type: string
+    type: object
+  api.onStreamNoneReaderInput:
+    properties:
+      app:
+        description: 流应用名
+        example: live
+        type: string
+      mediaServerId:
+        description: 流媒体服务器 ID
+        example: local
+        type: string
+      schema:
+        description: 协议
+        example: rtsp
+        type: string
+      stream:
+        description: 流 ID
+        example: camera001
+        type: string
+      vhost:
+        description: 流虚拟主机
+        example: __defaultVhost__
+        type: string
+    type: object
+  api.onStreamNoneReaderOutput:
+    properties:
+      close:
+        description: 是否关闭流
+        example: false
+        type: boolean
+      code:
+        description: 返回码
+        example: 0
+        type: integer
+    type: object
+  api.onStreamNotFoundInput:
+    properties:
+      app:
+        description: 应用名
+        example: live
+        type: string
+      app_name:
+        description: 以下字段为 lalmax 新增
+        example: live
+        type: string
+      id:
+        description: TCP 连接 ID
+        example: "1"
+        type: string
+      ip:
+        description: 播放端 IP
+        example: 192.168.1.20
+        type: string
+      mediaServerId:
+        description: 流媒体服务器 ID
+        example: local
+        type: string
+      params:
+        description: URL 参数
+        example: token=abc
+        type: string
+      port:
+        description: 播放端端口
+        example: 52000
+        type: integer
+      schema:
+        description: 协议
+        example: rtsp
+        type: string
+      stream:
+        description: 流 ID
+        example: camera001
+        type: string
+      stream_name:
+        description: 流名称
+        example: camera001
+        type: string
+      vhost:
+        description: 虚拟主机
+        example: __defaultVhost__
+        type: string
+    type: object
+  api.optionsProbeInput:
+    properties:
+      timeout:
+        description: 探测等待超时，单位秒
+        example: 5
+        type: integer
+    type: object
+  api.playOutput:
+    properties:
+      app:
+        type: string
+      items:
+        items:
+          $ref: '#/definitions/sms.StreamLiveAddr'
+        type: array
+      stream:
+        type: string
+    type: object
+  api.queryRecordsInput:
+    properties:
+      address:
+        description: RecordInfo 录像地址过滤条件
+        example: front-gate
+        type: string
+      alarm_method:
+        description: 2022 报警方式过滤条件
+        example: "5"
+        type: string
+      alarm_type:
+        description: 2022 报警类型过滤条件
+        example: "2"
+        type: string
+      end_at:
+        description: 查询结束时间，Unix 秒
+        example: 1710950400
+        type: integer
+      file_path:
+        description: RecordInfo 文件路径过滤条件
+        example: /record/front-gate.ps
+        type: string
+      indistinct_query:
+        description: 2014+ 录像模糊查询：0 按 To URI 选位置，1 同时检索中心和前端
+        example: 0
+        type: integer
+      recorder_id:
+        description: RecordInfo 录像触发者标识字符串
+        example: recorder-main
+        type: string
+      secrecy:
+        description: RecordInfo 涉密属性：0 不涉密，1 涉密
+        example: 0
+        type: integer
+      start_at:
+        description: 查询开始时间，Unix 秒
+        example: 1710864000
+        type: integer
+      stream_number:
+        description: 2022 码流编号：0 主码流，1/2/... 子码流
+        example: 0
+        type: integer
+      timeout:
+        description: 等待设备应答超时时间，单位秒
+        example: 10
+        type: integer
+      type:
+        description: 录像类型：time、alarm、manual、all；空值默认 time
+        example: all
+        type: string
+    type: object
+  api.refreshSnapshotInput:
+    properties:
+      url:
+        description: 对 RTSP/RTMP/ONVIF 通道，可显式指定抓拍使用的流地址；GB28181 通道通常可留空。
+        example: rtsp://127.0.0.1:554/live/test
+        type: string
+      within_seconds:
+        description: 指定允许复用多少秒内已生成的快照；超过该时间则重新抓拍。
+        example: 30
+        type: integer
+    type: object
+  api.renameCaptureInput:
+    properties:
+      name:
+        type: string
+    type: object
+  api.setRecordModeInput:
+    properties:
+      mode:
+        description: 录像模式：always-一直录制，none-不录制
+        enum:
+        - always
+        - none
+        example: always
+        type: string
+    required:
+    - mode
+    type: object
+  api.snapshotConfig:
+    properties:
+      analyze_duration_ms:
+        type: integer
+      ffmpeg_concurrency:
+        type: integer
+      ffmpeg_mode:
+        type: string
+      ffmpeg_timeout_seconds:
+        type: integer
+      frame_count:
+        type: integer
+      frame_interval_ms:
+        type: integer
+      immediate_dispatch:
+        type: boolean
+      jpeg_quality:
+        type: integer
+      poll_interval_ms:
+        type: integer
+      probe_size_bytes:
+        type: integer
+      probe_timeout_seconds:
+        type: integer
+      rtsp_timeout_seconds:
+        type: integer
+      scan_interval_ms:
+        type: integer
+      skip_frames:
+        type: integer
+      stream_timeout_seconds:
+        type: integer
+      upload_timeout_seconds:
+        type: integer
+    type: object
+  api.subscribeInput:
+    properties:
+      alarm_method:
+        description: Alarm 方式组合，0 为全部
+        example: "25"
+        type: string
+      alarm_type:
+        description: Alarm 类型，仅 2016/2022（2.0/3.0）
+        example: "2"
+        type: string
+      cancel:
+        description: 是否取消已有订阅
+        example: false
+        type: boolean
+      end_alarm_priority:
+        description: Alarm 终止级别，0 为全部
+        example: "4"
+        type: string
+      end_alarm_time:
+        description: Alarm 终止时间
+        example: 2026-08-25T09:00:00
+        type: string
+      end_time:
+        description: Catalog 新增设备终止时间
+        example: 2026-08-25T09:00:00
+        type: string
+      event:
+        description: 订阅事件类型，如 alarm/mobile_position/catalog/device_position/ptz_position
+        example: alarm
+        type: string
+      expires:
+        description: 订阅有效期，单位秒
+        example: 3600
+        type: integer
+      interval:
+        description: MobilePosition 上报间隔，单位秒
+        example: 5
+        type: integer
+      start_alarm_priority:
+        description: Alarm 起始级别，0 为全部
+        example: "1"
+        type: string
+      start_alarm_time:
+        description: Alarm 起始时间
+        example: 2026-08-25T08:00:00
+        type: string
+      start_time:
+        description: Catalog 新增设备起始时间
+        example: 2026-08-25T08:00:00
+        type: string
+      target_id:
+        description: 可选目标通道国标编码；空值订阅设备本身
+        example: "34020000001320000001"
+        type: string
+    type: object
+  api.subscriptionStatesOutput:
+    properties:
+      items:
+        items:
+          $ref: '#/definitions/ipc.SubscriptionState'
+        type: array
+      total:
+        type: integer
+    type: object
+  api.upgradeDeviceInput:
+    properties:
+      file_url:
+        description: 升级文件完整下载地址
+        example: https://example.com/fw.bin
+        type: string
+      firmware:
+        description: 升级固件版本描述
+        example: V1.2.3
+        type: string
+      manufacturer:
+        description: 设备厂商
+        example: Hikvision
+        type: string
+      session_id:
+        description: 升级流程会话 ID；空值由平台生成，长度 32~128
+        example: upgrade-session-0000000000000001
+        type: string
+      timeout:
+        description: 等待设备应答超时时间，单位秒
+        example: 10
+        type: integer
+    type: object
+  api.voiceControlInput:
+    properties:
+      media_server_id:
+        description: 音频源所在媒体服务器；空值使用默认节点
+        example: local
+        type: string
+      mode:
+        description: 语音模式：talk 厂商兼容对讲，talk_standard 标准双流程对讲，broadcast 广播
+        example: talk_standard
+        type: string
+      source_app:
+        description: ZLM 音频源应用名
+        example: live
+        type: string
+      source_id:
+        description: 语音流发送者国标 ID；空值使用本平台 ID
+        example: "34020000002000000001"
+        type: string
+      source_stream:
+        description: ZLM G.711 A-law 音频源流 ID；启动语音时必填
+        example: voice-microphone-1
+        type: string
+      source_vhost:
+        description: ZLM 音频源虚拟主机
+        example: __defaultVhost__
+        type: string
+    type: object
+  capture.Record:
+    properties:
+      captured_at:
+        type: string
+      channel_id:
+        type: string
+      created_at:
+        type: string
+      error:
+        type: string
+      id:
+        type: string
+      method:
+        type: string
+      name:
+        type: string
+      session_id:
+        type: string
+      source:
+        type: string
+      state:
+        type: string
+      updated_at:
+        type: string
+    type: object
+  capture.Schedule:
+    properties:
+      channel_id:
+        type: string
+      enabled:
+        type: boolean
+      interval_seconds:
+        type: integer
+      last_error:
+        type: string
+      last_run_at:
+        type: string
+      next_run_at:
+        type: string
+      updated_at:
+        type: string
+    type: object
+  gbs.CascadePlatformStatus:
+    properties:
+      address:
+        type: string
+      configured_version:
+        type: string
+      expires_at:
+        type: string
+      last_error:
+        type: string
+      last_keepalive_at:
+        type: string
+      last_register_at:
+        type: string
+      name:
+        type: string
+      negotiated_version:
+        type: string
+      registered:
+        type: boolean
+      server_id:
+        type: string
+      state:
+        type: string
+    type: object
+  gbs.RTPDownloadState:
+    properties:
+      approximate:
+        type: boolean
+      bytes_speed:
+        type: integer
+      channel_id:
+        type: string
+      completed_at:
+        type: string
+      device_id:
+        type: string
+      end_reason:
+        type: string
+      file_size:
+        type: integer
+      file_size_known:
+        type: boolean
+      progress_known:
+        type: boolean
+      progress_percent:
+        type: number
+      received:
+        type: integer
+      session_id:
+        type: string
+      started_at:
+        type: string
+      status:
+        type: string
+      updated_at:
+        type: string
+    type: object
+  gbs.SnapshotState:
+    properties:
+      channel_id:
+        type: string
+      cover_key:
+        type: string
+      device_id:
+        type: string
+      expected_count:
+        type: integer
+      file_ids:
+        items:
+          type: string
+        type: array
+      received_count:
+        type: integer
+      session_id:
+        type: string
+      status:
+        type: string
+      updated_at:
+        type: string
+    type: object
+  gbs.UpgradeState:
+    properties:
+      channel_id:
+        type: string
+      device_id:
+        type: string
+      failed_reason:
+        type: string
+      firmware:
+        type: string
+      result:
+        type: string
+      session_id:
+        type: string
+      sn:
+        type: integer
+      status:
+        type: string
+      updated_at:
+        type: string
+    type: object
+  gormstore.AlarmAuditItem:
+    properties:
+      alarm_address:
+        type: string
+      alarm_class:
+        type: string
+      alarm_method:
+        type: string
+      alarm_no:
+        type: string
+      alarm_priority:
+        type: string
+      alarm_time:
+        type: string
+      car_plate:
+        type: string
+      created_at:
+        type: string
+      device_id:
+        type: string
+      id:
+        type: integer
+      kind:
+        type: string
+      payload:
+        type: object
+      plate_type:
+        type: string
+      tollgate_id:
+        type: string
+    type: object
+  gormstore.AlarmAuditPage:
+    properties:
+      items:
+        items:
+          $ref: '#/definitions/gormstore.AlarmAuditItem'
+        type: array
+      page:
+        type: integer
+      page_size:
+        type: integer
+      total:
+        type: integer
+    type: object
+  gormstore.DefenceAuditItem:
+    properties:
+      active:
+        type: boolean
+      car_plate:
+        type: string
+      created_at:
+        type: string
+      defence_time:
+        type: string
+      defence_type:
+        type: string
+      id:
+        type: integer
+      plate_type:
+        type: string
+      tollgate_id:
+        type: string
+    type: object
+  gormstore.DefenceAuditPage:
+    properties:
+      items:
+        items:
+          $ref: '#/definitions/gormstore.DefenceAuditItem'
+        type: array
+      page:
+        type: integer
+      page_size:
+        type: integer
+      total:
+        type: integer
+    type: object
+  gormstore.DefenceStateItem:
+    properties:
+      active:
+        type: boolean
+      car_plate:
+        type: string
+      defence_time:
+        type: string
+      defence_type:
+        type: string
+      id:
+        type: integer
+      plate_type:
+        type: string
+      tollgate_id:
+        type: string
+      updated_at:
+        type: string
+    type: object
+  gormstore.DefenceStatePage:
+    properties:
+      items:
+        items:
+          $ref: '#/definitions/gormstore.DefenceStateItem'
+        type: array
+      page:
+        type: integer
+      page_size:
+        type: integer
+      total:
+        type: integer
+    type: object
+  ipc.AddChannelInput:
+    properties:
+      app:
+        description: RTMP/RTSP 配置
+        type: string
+      config:
+        allOf:
+        - $ref: '#/definitions/ipc.StreamConfig'
+        description: 流配置
+      device_id:
+        description: 可选，关联的父设备 ID
+        type: string
+      device_name:
+        description: 可选，device_id 不存在时用于创建新设备
+        type: string
+      name:
+        description: 通道名称
+        type: string
+      stream:
+        description: 流 ID
+        type: string
+      type:
+        description: 通道类型 (RTMP/RTSP)
+        type: string
+    type: object
+  ipc.AddDeviceInput:
+    properties:
+      device_id:
+        description: 20 位国标编号
+        type: string
+      ip:
+        description: ip
+        type: string
+      name:
+        description: 通用
+        type: string
+      password:
+        description: 注册密码
+        type: string
+      port:
+        description: port
+        type: integer
+      stream_mode:
+        description: 'StreamMode 指定国标设备的 RTP 收流模式（0: UDP，1: TCP 被动，2: TCP 主动）。'
+        type: integer
+      type:
+        description: 设备类型(ONVIF/GB28181)
+        type: string
+      username:
+        description: onvif
+        type: string
+    type: object
+  ipc.Channel:
+    properties:
+      app:
+        description: RTMP/RTSP 流配置字段
+        type: string
+      channel_id:
+        description: 国标编码
+        type: string
+      config:
+        allOf:
+        - $ref: '#/definitions/ipc.StreamConfig'
+        description: 流配置 (RTMP/RTSP)
+      created_at:
+        description: 创建时间
+        type: string
+      device_id:
+        description: 国标编码
+        type: string
+      did:
+        type: string
+      ext:
+        $ref: '#/definitions/ipc.DeviceExt'
+      has_recording:
+        description: 非持久化字段，用于 API 响应
+        type: boolean
+      id:
+        type: string
+      is_online:
+        description: 是否在线
+        type: boolean
+      is_playing:
+        description: 是否播放中
+        type: boolean
+      name:
+        description: 通道名称
+        type: string
+      ptz_capable:
+        description: 是否具备 PTZ 静态能力
+        example: true
+        type: boolean
+      ptz_verified:
+        description: 是否已通过实际命令验证支持 PTZ
+        example: true
+        type: boolean
+      ptztype:
+        description: 云台类型
+        type: integer
+      stream:
+        description: 流 ID (RTMP/RTSP)
+        type: string
+      type:
+        description: 通道类型，继承父级设备类型
+        type: string
+      updated_at:
+        description: 更新时间
+        type: string
+    type: object
+  ipc.Device:
+    properties:
+      address:
+        type: string
+      channels:
+        description: 通道数量
+        type: integer
+      children:
+        items:
+          $ref: '#/definitions/ipc.Channel'
+        type: array
+      created_at:
+        description: 创建时间
+        type: string
+      device_id:
+        description: |-
+          自定义 id 可以简写为 did，国标 device_id 应简写成 gbid，而不是 device_id
+          起这个名义会难以区分，但为了兼容已经部署的旧数据库...保留
+        type: string
+      expires:
+        description: 注册有效期
+        type: integer
+      ext:
+        allOf:
+        - $ref: '#/definitions/ipc.DeviceExt'
+        description: 设备属性
+      id:
+        type: string
+      ip:
+        type: string
+      is_online:
+        type: boolean
+      keepalive_at:
+        description: 心跳时间
+        type: string
+      keepalives:
+        description: 心跳间隔
+        type: integer
+      name:
+        description: 自定义名称
+        type: string
+      port:
+        type: integer
+      ptz_capable:
+        description: 是否具备 PTZ 静态能力（聚合值）
+        example: true
+        type: boolean
+      ptz_verified:
+        description: 是否已通过实际命令验证支持 PTZ（聚合值）
+        example: true
+        type: boolean
+      registered_at:
+        description: 注册时间
+        type: string
+      stream_mode:
+        description: 数据传输模式
+        type: integer
+      transport:
+        description: 传输协议(TCP/UDP)
+        type: string
+      type:
+        description: 设备类型(onvif/gb28181)
+        type: string
+      updated_at:
+        description: 更新时间
+        type: string
+      username:
+        type: string
+    type: object
+  ipc.DeviceExt:
+    properties:
+      firmware:
+        description: 固件版本
+        type: string
+      gb_appendix_a4:
+        description: GBAppendixA4 保存 GB/T 28181-2022 附录 A.4 扩展对象最新快照（结构化落库）。
+        items:
+          $ref: '#/definitions/ipc.GBAppendixA4Object'
+        type: array
+      gb_catalog:
+        allOf:
+        - $ref: '#/definitions/ipc.GBCatalogExt'
+        description: GBCatalog 保存 GB/T 28181 目录项扩展和原始 XML，兼容 2014 及厂商私有字段。
+      gb_declared_version:
+        description: GBDeclaredVersion 是设备通过 X-GB-Ver 声明的版本号。
+        type: string
+      gb_disabled_capabilities:
+        description: GBDisabledCapabilities 按设备关闭已知但设备固件未实现的国标扩展能力。
+        items:
+          type: string
+        type: array
+      gb_effective_version:
+        description: GBEffectiveVersion 是平台下行实际使用的版本号。
+        type: string
+      gb_last_unsupported_command:
+        type: string
+      gb_last_unsupported_updated_at:
+        type: integer
+      gb_last_unsupported_version:
+        type: string
+      gb_manual_version:
+        description: GBManualVersion 非空时覆盖自动协商；值为空表示恢复自动协商。
+        type: string
+      gb_registration_closed:
+        description: |-
+          GBRegistrationClosed 区分 REGISTER 绑定关闭与有效绑定内的 DeviceStatus 离线。
+          指针用于兼容升级前仅有 IsOnline 的历史记录。
+        type: boolean
+      gb_version:
+        description: GB版本（兼容历史年份值）
+        type: string
+      gb_version_capabilities:
+        items:
+          type: string
+        type: array
+      gb_version_source:
+        description: GBVersionSource 记录 effective version 的来源：manual/header/legacy/default。
+        type: string
+      gb_version_updated_at:
+        description: GBVersionUpdatedAt 是最近一次版本协商时间（Unix 秒）。
+        type: integer
+      manufacturer:
+        description: 生产厂商
+        type: string
+      model:
+        description: 型号
+        type: string
+      name:
+        description: 设备名
+        type: string
+      ptz_verified:
+        description: 是否已通过实际命令验证支持 PTZ
+        type: boolean
+      record_mode:
+        description: 空串使用全局默认模式（默认 none）。
+        type: string
+    type: object
+  ipc.EditChannelInput:
+    properties:
+      app:
+        description: RTMP/RTSP 配置
+        type: string
+      config:
+        allOf:
+        - $ref: '#/definitions/ipc.StreamConfig'
+        description: 流配置
+      device_id:
+        description: 国标编码
+        type: string
+      ext:
+        $ref: '#/definitions/ipc.DeviceExt'
+      is_online:
+        description: 是否在线
+        type: boolean
+      name:
+        description: 通道名称
+        type: string
+      ptztype:
+        description: 云台类型
+        type: integer
+      stream:
+        description: 流 ID（RTMP/RTSP 可自定义）
+        type: string
+    type: object
+  ipc.EditDeviceInput:
+    properties:
+      device_id:
+        description: 20 位国标编号
+        type: string
+      gb_disabled_capabilities:
+        description: GBDisabledCapabilities 按设备关闭部分国标能力；nil 表示不修改，空数组表示全部恢复。
+        items:
+          type: string
+        type: array
+      gb_version:
+        description: |-
+          GBVersion 手动指定 GB/T 28181 协议版本；支持 1.0/1.1/2.0/3.0 和历史年份值。
+          nil 表示不修改，空字符串表示清除手动覆盖并恢复自动协商。
+        type: string
+      ip:
+        description: ip
+        type: string
+      name:
+        description: 设备名称
+        type: string
+      password:
+        description: Password 为 nil 时保留当前注册密码；非 nil 时使用传入值，空字符串表示清除设备独立密码。
+        type: string
+      port:
+        description: port
+        type: integer
+      stream_mode:
+        description: 数据传输模式
+        type: integer
+      username:
+        description: 用户名
+        type: string
+    type: object
+  ipc.GBAppendixA4Object:
+    properties:
+      cmd_type:
+        description: 来源命令类型（如 DeviceStatus/Alarm）
+        type: string
+      fields:
+        additionalProperties:
+          type: string
+        description: 首层结构化字段
+        type: object
+      path:
+        description: 在 XML 中的路径
+        type: string
+      raw_xml:
+        description: 原始 XML 片段，便于兼容厂商私有字段
+        type: string
+      type:
+        description: 扩展对象名称（如 doorType、alarmType）
+        type: string
+      updated_at:
+        description: 最近更新时间（unix 秒）
+        type: integer
+    type: object
+  ipc.GBCatalogExt:
+    properties:
+      address:
+        type: string
+      block:
+        type: string
+      business_group_id:
+        type: string
+      capture_position_type:
+        type: string
+      cert_num:
+        type: string
+      certifiable:
+        type: integer
+      civil_code:
+        type: string
+      contact_info:
+        type: string
+      direction_type:
+        type: integer
+      download_speed:
+        type: string
+      encode_type:
+        type: string
+      end_time:
+        type: string
+      err_code:
+        type: integer
+      function_type:
+        type: string
+      grassroots_code:
+        type: string
+      horizontal_field_angle:
+        type: number
+      industrial_classification:
+        type: string
+      info_raw_xml:
+        type: string
+      install_time:
+        type: string
+      ip_address:
+        type: string
+      kind:
+        type: string
+      latitude:
+        type: number
+      longitude:
+        type: number
+      mac:
+        type: string
+      management_unit:
+        type: string
+      max_view_distance:
+        type: number
+      mobile_device_type:
+        type: integer
+      owner:
+        type: string
+      parent_id:
+        type: string
+      parental:
+        type: integer
+      password:
+        type: string
+      photoelectric_imaging_type:
+        type: string
+      point_common_name:
+        type: string
+      point_type:
+        type: integer
+      port:
+        type: integer
+      position_type:
+        type: integer
+      ptz_type:
+        type: integer
+      ptz_type_list:
+        type: string
+      raw_xml:
+        type: string
+      record_save_days:
+        type: integer
+      register_way:
+        type: integer
+      resolution:
+        type: string
+      room_type:
+        type: integer
+      safety_way:
+        type: integer
+      secrecy:
+        type: integer
+      security_level_code:
+        type: string
+      ssvc_ratio_support_list:
+        type: string
+      status:
+        type: string
+      stream_number_list:
+        type: string
+      supply_light_type:
+        type: integer
+      svc_space_support_mode:
+        type: integer
+      svc_time_support_mode:
+        type: integer
+      use_type:
+        type: integer
+      vertical_field_angle:
+        type: number
+    type: object
+  ipc.GBDeviceControlOutput:
+    properties:
+      device_id:
+        type: string
+      result:
+        type: string
+      sn:
+        type: integer
+      target_id:
+        type: string
+    type: object
+  ipc.RecordDate:
+    properties:
+      date:
+        type: string
+      items:
+        items:
+          $ref: '#/definitions/ipc.RecordSegment'
+        type: array
+    type: object
+  ipc.RecordSegment:
+    properties:
+      end:
+        type: integer
+      start:
+        type: integer
+    type: object
+  ipc.StreamConfig:
+    properties:
+      enabled:
+        description: 是否启用
+        type: boolean
+      enabled_audio:
+        description: 是否启用音频
+        type: boolean
+      enabled_disabled_none_reader:
+        description: 无人观看时禁用
+        type: boolean
+      enabled_remove_none_reader:
+        description: 无人观看时删除
+        type: boolean
+      is_auth_disabled:
+        description: RTMP 推流配置
+        type: boolean
+      media_server_id:
+        description: 媒体服务器 ID
+        type: string
+      push_addr:
+        description: 推流地址（动态生成，不持久化）
+        type: string
+      pushed_at:
+        description: 最后推流时间
+        type: string
+      session:
+        description: 推流鉴权参数（由推流客户端携带）
+        type: string
+      source_url:
+        description: RTSP 拉流配置
+        type: string
+      stopped_at:
+        description: 最后停止时间
+        type: string
+      stream_key:
+        description: ZLM 返回的 key
+        type: string
+      timeout_s:
+        description: 超时时间
+        type: integer
+      transport:
+        description: 拉流方式 (0:tcp, 1:udp)
+        type: integer
+    type: object
+  ipc.SubscriptionState:
+    properties:
+      alarm_method:
+        type: string
+      alarm_type:
+        type: string
+      cancel_pending:
+        type: boolean
+      device_id:
+        type: string
+      end_alarm_priority:
+        type: string
+      end_alarm_time:
+        type: string
+      end_time:
+        type: string
+      event:
+        type: string
+      expires:
+        type: integer
+      expires_at:
+        type: string
+      interval:
+        type: integer
+      notify_cseq:
+        type: integer
+      notify_expires_at:
+        type: string
+      refresh_at:
+        type: string
+      refreshing:
+        type: boolean
+      start_alarm_priority:
+        type: string
+      start_alarm_time:
+        type: string
+      start_time:
+        type: string
+      status:
+        type: string
+      target_id:
+        type: string
+    type: object
+  ipc.UpgradeOutput:
+    properties:
+      channel_id:
+        type: string
+      device_id:
+        type: string
+      result:
+        type: string
+      session_id:
+        type: string
+      sn:
+        type: integer
+    type: object
+  sms.StreamLiveAddr:
+    properties:
+      hls:
+        type: string
+      label:
+        type: string
+      rtmp:
+        type: string
+      rtsp:
+        type: string
+      webrtc:
+        type: string
+    type: object
+info:
+  contact: {}
+  description: |-
+    VisionNexus 的 HTTP API 文档，包含设备、通道、GB28181、PTZ、录像与系统接口。
+
+    鉴权方式：
+    大多数管理接口需要在请求头中携带 `Authorization: Bearer <token>`。
+    可先调用 `/login/key` 获取 RSA 公钥，再调用 `/login` 完成登录。
+
+    返回约定：
+    1. 成功时通常返回业务对象，或 `{ "msg": "ok" }`
+    2. 失败时通常返回 `{ "msg": "错误原因" }`
+    3. GB28181 查询类接口通常会同时返回结构化结果与原始 XML
+  title: VisionNexus API
+  version: 1.0.0
+paths:
+  /app/upgrade/install: {"post": {"summary": "创建异步安装任务", "description": "仅本平台管理员。备份配置与数据库后安装兼容镜像，健康检查失败自动回滚。用状态接口轮询，任务在重启后保留。", "tags": ["System"], "produces": ["application/json"], "security": [{"BearerAuth": []}], "responses": {"202": {"description": "OK", "schema": {"$ref": "#/definitions/upgrader.Task"}}, "401": {"description": "需要登录", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}, "403": {"description": "仅本平台管理员", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}, "503": {"description": "升级服务未配置或不可用", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}, "400": {"description": "发布包无效、不兼容或任务冲突", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}, "404": {"description": "发布包无效、不兼容或任务冲突", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}, "409": {"description": "发布包无效、不兼容或任务冲突", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}, "500": {"description": "发布包无效、不兼容或任务冲突", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}}, "parameters": [{"name": "body", "in": "body", "required": true, "schema": {"type": "object", "required": ["package_id"], "properties": {"package_id": {"type": "string"}}}}], "consumes": ["application/json"]}}
+  /app/upgrade/packages: {"post": {"summary": "上传并校验签名发布包", "description": "仅本平台管理员。上传原始 .visionnexus-release.tar.gz，Content-Length 必填，最大2GiB。校验签名、摘要和架构；上传不会触发安装。", "tags": ["System"], "produces": ["application/json"], "security": [{"BearerAuth": []}], "responses": {"201": {"description": "OK", "schema": {"$ref": "#/definitions/api.UpgradeRelease"}}, "401": {"description": "需要登录", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}, "403": {"description": "仅本平台管理员", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}, "503": {"description": "升级服务未配置或不可用", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}, "400": {"description": "上传校验、任务冲突或空间不足", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}, "409": {"description": "上传校验、任务冲突或空间不足", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}, "413": {"description": "上传校验、任务冲突或空间不足", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}, "507": {"description": "上传校验、任务冲突或空间不足", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}}, "parameters": [{"name": "package", "in": "body", "required": true, "schema": {"type": "string", "format": "binary"}}], "consumes": ["application/octet-stream"]}}
+  /app/upgrade/status: {"get": {"summary": "读取签名发布库和最近升级任务", "description": "仅接受本平台管理员 Authorization: Bearer JWT。", "tags": ["System"], "produces": ["application/json"], "security": [{"BearerAuth": []}], "responses": {"200": {"description": "OK", "schema": {"$ref": "#/definitions/api.UpgradeStatus"}}, "401": {"description": "需要登录", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}, "403": {"description": "仅本平台管理员", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}, "503": {"description": "升级服务未配置或不可用", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}}}}
+  /app/metrics/api:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.getMetricsAPIOutput'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      summary: 获取服务指标
+      tags:
+      - System
+  /app/upgrade: {"post": {"summary": "旧升级入口已停用", "description": "旧 SSE 下载入口已停用，请改用签名发布包上传与安装接口。", "tags": ["System"], "produces": ["application/json"], "security": [{"BearerAuth": []}], "responses": {"410": {"description": "OK", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}, "401": {"description": "需要登录", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}, "403": {"description": "仅本平台管理员", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}, "503": {"description": "升级服务未配置或不可用", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}}}}
+  /app/version/check: {"get": {"summary": "兼容入口：读取本平台发布库状态", "description": "仅本平台管理员。与 /app/upgrade/status 返回相同结构，不再查询上游 GitHub。", "tags": ["System"], "produces": ["application/json"], "security": [{"BearerAuth": []}], "responses": {"200": {"description": "OK", "schema": {"$ref": "#/definitions/api.UpgradeStatus"}}, "401": {"description": "需要登录", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}, "403": {"description": "仅本平台管理员", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}, "503": {"description": "升级服务未配置或不可用", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}}}}
+  /capture_schedules:
+    get:
+      parameters:
+      - description: 页码，默认1
+        in: query
+        name: page
+        type: integer
+      - description: 每页数量，默认20，最大100
+        in: query
+        name: size
+        type: integer
+      - description: 设备或通道名称、编码
+        in: query
+        name: key
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.captureSchedulePage'
+      security:
+      - BearerAuth: []
+      summary: 分页查询已开启定时抓拍的设备与通道
+      tags:
+      - Capture
+  /captures:
+    get:
+      parameters:
+      - description: 通道 ID
+        in: query
+        name: channel_id
+        type: string
+      - description: 页码
+        in: query
+        name: page
+        type: integer
+      - description: 每页数量，最大 100
+        in: query
+        name: size
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.capturePage'
+      security:
+      - BearerAuth: []
+      summary: 分页查询永久抓拍记录
+      tags:
+      - Capture
+  /captures/{capture_id}:
+    delete:
+      parameters:
+      - description: 抓拍 ID
+        in: path
+        name: capture_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SwaggerMessageResponse'
+      security:
+      - BearerAuth: []
+      summary: 永久删除抓拍记录和图片文件
+      tags:
+      - Capture
+    get:
+      parameters:
+      - description: 抓拍 ID
+        in: path
+        name: capture_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/capture.Record'
+      security:
+      - BearerAuth: []
+      summary: 查询抓拍任务与图片状态
+      tags:
+      - Capture
+    put:
+      consumes:
+      - application/json
+      parameters:
+      - description: 抓拍 ID
+        in: path
+        name: capture_id
+        required: true
+        type: string
+      - description: JPG 文件名
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.renameCaptureInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/capture.Record'
+      security:
+      - BearerAuth: []
+      summary: 重命名抓拍图片（同时更新磁盘文件）
+      tags:
+      - Capture
+  /captures/{capture_id}/image:
+    get:
+      parameters:
+      - description: 抓拍 ID
+        in: path
+        name: capture_id
+        required: true
+        type: string
+      - description: 下载文件
+        in: query
+        name: download
+        type: boolean
+      produces:
+      - image/jpeg
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: file
+      security:
+      - BearerAuth: []
+      summary: 查看或下载抓拍图片
+      tags:
+      - Capture
+  /channels:
+    get:
+      parameters:
+      - description: 页码
+        in: query
+        name: page
+        type: integer
+      - description: 每页数量
+        in: query
+        name: size
+        type: integer
+      - description: 设备ID
+        in: query
+        name: did
+        type: string
+      - description: 关键字
+        in: query
+        name: key
+        type: string
+      - description: 协议类型
+        in: query
+        name: type
+        type: string
+      - description: 查询媒体节点实际直播推流状态
+        in: query
+        name: include_stream_status
+        type: boolean
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SwaggerChannelsResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 查询通道列表
+      tags:
+      - Channel
+    post:
+      consumes:
+      - application/json
+      description: 仅支持 RTMP/RTSP 类型通道
+      parameters:
+      - description: 通道信息
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/ipc.AddChannelInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/ipc.Channel'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 添加通道
+      tags:
+      - Channel
+  /channels/{id}:
+    delete:
+      description: 仅支持 RTMP/RTSP 类型通道
+      parameters:
+      - description: 通道ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/ipc.Channel'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 删除通道
+      tags:
+      - Channel
+    put:
+      consumes:
+      - application/json
+      parameters:
+      - description: 通道ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 通道更新参数
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/ipc.EditChannelInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/ipc.Channel'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 修改通道
+      tags:
+      - Channel
+  /channels/{id}/capture_schedule:
+    get:
+      parameters:
+      - description: 通道 ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/capture.Schedule'
+      security:
+      - BearerAuth: []
+      summary: 获取通道定时抓拍计划
+      tags:
+      - Capture
+    put:
+      consumes:
+      - application/json
+      parameters:
+      - description: 通道 ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 间隔秒数，最少 10 秒；可选首次执行时间
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/capture.Schedule'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/capture.Schedule'
+      security:
+      - BearerAuth: []
+      summary: 保存通道定时抓拍计划
+      tags:
+      - Capture
+  /channels/{id}/captures:
+    post:
+      parameters:
+      - description: 通道 ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/capture.Record'
+      security:
+      - BearerAuth: []
+      summary: 创建后台抓拍任务
+      tags:
+      - Capture
+  /channels/{id}/history/control:
+    post:
+      consumes:
+      - application/json
+      description: |-
+        对历史回放/下载会话执行暂停、恢复、倍速、跳转等控制。
+        `action` 枚举：`play` 恢复播放、`pause` 暂停、`speed` 调整倍速（负值倒放）、`seek` 跳转到指定时间。
+        调用前置条件：历史会话已经启动。
+        失败场景：1. 会话不存在；2. action 不受支持；3. 跳转时间越界；4. 设备未返回控制应答。
+        暂停示例：`{ "mode":"playback", "action":"pause" }`
+        倍速示例：`{ "mode":"playback", "action":"speed", "scale":2 }`
+        2022 指定位置倒放示例：`{ "mode":"playback", "action":"speed", "scale":-2, "seek_at":1710867600 }`
+        跳转示例：`{ "mode":"playback", "action":"seek", "seek_at":1710867600 }`
+        成功响应示例：`{ "msg": "ok" }`
+      parameters:
+      - description: 通道ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 历史控制参数
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.historyControlInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SwaggerMessageResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 控制历史会话
+      tags:
+      - Channel
+  /channels/{id}/history/start:
+    post:
+      consumes:
+      - application/json
+      description: |-
+        启动历史回放或历史下载会话。
+        `mode` 可选：`playback` 表示回放，`download` 表示下载。
+        `transport=direct_tcp` 仅用于有效版本 1.1 且已加入白名单的附录 O 下载；空值或 `rtp` 保持原链路。
+        调用前置条件：1. 通道必须存在；2. 设备在线；3. 目标时间段内存在可用录像；4. 设备支持历史回放或下载。
+        失败场景：1. 通道不存在；2. 设备离线；3. 无录像可回放；4. 设备返回协议不支持；5. 会话建立超时。
+        请求示例：`{ "mode": "playback", "start_at": 1710864000, "end_at": 1710950400 }`
+        成功响应示例：`{ "msg": "ok" }`
+      parameters:
+      - description: 通道ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 历史会话参数
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.historyControlInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SwaggerMessageResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 启动历史会话
+      tags:
+      - Channel
+  /channels/{id}/history/status:
+    get:
+      description: 返回普通 RTP 或 2014 附录 O 裸 TCP 下载状态，以 transport 区分传输方式；RTP 有文件大小时按字节计算近似进度，无文件大小时按媒体轨道时长计算，媒体服务器不提供时长则
+        progress_known=false。
+      parameters:
+      - description: 通道ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SwaggerHistoryDownloadState'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 查询通道最近一次下载状态
+      tags:
+      - Channel
+  /channels/{id}/history/stop:
+    post:
+      consumes:
+      - application/json
+      description: |-
+        停止已创建的历史回放或历史下载会话。
+        调用前置条件：历史会话已经启动。
+        失败场景：1. 会话不存在；2. 设备已离线；3. 设备拒绝停止命令。
+        请求示例：`{ "mode": "playback" }`
+      parameters:
+      - description: 通道ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 历史会话参数
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.historyControlInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SwaggerMessageResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 停止历史会话
+      tags:
+      - Channel
+  /channels/{id}/media_server:
+    put:
+      consumes:
+      - application/json
+      description: 仅更新通道的媒体节点绑定，避免通用通道编辑覆盖设备目录字段；存在活动媒体会话时需先停止会话。
+      parameters:
+      - description: 通道ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 媒体节点绑定
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.editChannelMediaServerInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/ipc.Channel'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 绑定 GB28181 通道媒体节点
+      tags:
+      - Channel
+  /channels/{id}/play:
+    post:
+      parameters:
+      - description: 通道ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.playOutput'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 开始播放
+      tags:
+      - Channel
+  /channels/{id}/ptz:
+    post:
+      consumes:
+      - application/json
+      description: |-
+        通道级统一 PTZ 接口，同时兼容 GB28181 与 ONVIF。
+        常见动作包括方向移动、停止、变倍、光圈、聚焦、预置位设置/调用/删除。
+        `action` 支持值：
+        1. 基础方向：`stop`、`left`、`right`、`up`、`down`、`left_up`、`left_down`、`right_up`、`right_down`
+        2. 变倍：`zoom_in`、`zoom_out`
+        3. 光圈：`iris_open`、`iris_close`、`iris_add`、`iris_sub`
+        4. 聚焦：`focus_near`、`focus_far`、`focus_add`、`focus_sub`
+        5. 预置位：`preset_set`、`preset_call`、`preset_delete`
+        6. 巡航：`cruise_add`、`cruise_del`、`cruise_speed`、`cruise_stay`、`cruise_start`
+        7. 扫描：`scan_start`、`scan_left`、`scan_right`、`scan_speed`
+        8. 辅助开关：`aux_on`、`aux_off`
+        调用前置条件：1. 通道存在；2. 通道在线；3. 对应协议适配器支持该动作。
+        失败场景：1. 动作不存在；2. ONVIF/GB28181 子能力不一致导致不支持；3. 设备离线；4. 命令下发失败或等待应答超时。
+        请求示例：`{ "action": "left", "speed": 30, "timeout": 5 }`
+        预置位示例：`{ "action": "preset_call", "preset": 1, "speed": 30 }`
+        成功响应示例：`{ "msg": "ok" }`
+      parameters:
+      - description: 通道ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: PTZ 控制参数
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.SwaggerPTZControlInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SwaggerMessageResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: PTZ 控制
+      tags:
+      - PTZ
+  /channels/{id}/ptz_probe:
+    post:
+      consumes:
+      - application/json
+      description: |-
+        对指定通道发送一次停止命令检查控制信令连通性，不能验证实际转动能力。
+        调用前置条件：1. 通道存在；2. 设备已在线；3. 对应协议适配器实现了 PTZ 控制。
+        失败场景：1. 通道不存在；2. 设备离线；3. 协议不支持 PTZ；4. 设备未返回应答。
+        `signaling_ok` 表示设备接受信令；兼容字段 `ptz_verified/verified_now` 始终为 false，不再持久化能力验证标记。
+        请求示例：`{ "action": "stop", "timeout": 5 }`
+        响应示例：`{ "channel_id": "GB_34020000001320000001", "ptz_capable": false, "ptz_verified": false, "verified_now": false, "signaling_ok": true, "message": "设备已接受停止信令，实际云台能力仍需观察画面确认" }`
+      parameters:
+      - description: 通道ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: PTZ 探测参数
+        in: body
+        name: body
+        schema:
+          $ref: '#/definitions/api.SwaggerPTZProbeInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SwaggerPTZProbeOutput'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: PTZ 能力探测
+      tags:
+      - PTZ
+  /channels/{id}/record_mode:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 通道ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 录像模式
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.setRecordModeInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SwaggerRecordModeOutput'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 设置录像模式
+      tags:
+      - Channel
+  /channels/{id}/records/query:
+    post:
+      consumes:
+      - application/json
+      description: |-
+        查询指定 GB28181 通道在一段时间内的录像目录。
+        调用前置条件：1. 通道必须属于 GB28181 设备；2. 设备在线；3. 设备支持录像目录查询。
+        失败场景：1. 通道不存在；2. 设备离线；3. 设备协议版本或厂商实现不支持；4. 查询超时未应答。
+        请求示例：`{ "start_at": 1710864000, "end_at": 1710950400, "timeout": 10 }`
+        响应中 `daynum` 表示有录像的日期数，`timenum` 表示录像片段总数，`list` 按日期归类。
+        设备在超时前只返回部分分包时仍返回已收到的录像，`incomplete` 给出已收/应收数量；零分包仍返回错误。
+        响应示例：`{ "daynum": 2, "timenum": 3, "list": [ { "date": "2024-03-20", "items": [ { "start": 1710864000, "end": 1710867600 } ] } ] }`
+      parameters:
+      - description: 通道ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 录像目录查询参数
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.queryRecordsInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SwaggerRecordQueryOutput'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 查询设备录像目录
+      tags:
+      - Channel
+  /channels/{id}/snapshot:
+    get:
+      parameters:
+      - description: 通道ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - image/jpeg
+      responses:
+        "200":
+          description: JPEG 图片
+          schema:
+            type: file
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      summary: 获取通道快照图片
+      tags:
+      - Channel
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 通道ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 快照参数
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.refreshSnapshotInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SwaggerSnapshotLinkOutput'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 刷新通道快照
+      tags:
+      - Channel
+  /channels/{id}/snapshot/{session_id}/status:
+    get:
+      parameters:
+      - description: 通道ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 抓拍会话ID
+        in: path
+        name: session_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/gbs.SnapshotState'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 查询 GB28181 图像抓拍状态
+      tags:
+      - Channel
+  /channels/{id}/upgrade:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 通道ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 升级参数
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.upgradeDeviceInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/ipc.UpgradeOutput'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 设备升级
+      tags:
+      - Channel
+  /channels/{id}/upgrade/{session_id}:
+    get:
+      description: accepted 仅表示设备已接受升级命令；completed/failed 为设备上报的最终状态。
+      parameters:
+      - description: 通道ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 升级会话ID
+        in: path
+        name: session_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/gbs.UpgradeState'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 查询设备升级状态
+      tags:
+      - Channel
+  /channels/{id}/voice/start:
+    post:
+      consumes:
+      - application/json
+      description: |-
+        启动语音会话；talk_standard 按 GB/T 28181-2016/2022 组合实时点播上行和语音广播下行，talk 保留厂商单 INVITE 兼容模式。
+        调用前置条件：1. 通道存在；2. 设备在线；3. 设备支持语音对讲或广播；4. source_stream 是 ZLMediaKit 中已就绪的 G.711 A-law 音频流。
+        失败场景：1. 设备不支持语音能力；2. 音频源不存在或编码不兼容；3. 会话建立失败；4. 设备离线。
+      parameters:
+      - description: 通道ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 语音参数
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.voiceControlInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SwaggerMessageResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 启动语音会话
+      tags:
+      - Channel
+  /channels/{id}/voice/stop:
+    post:
+      consumes:
+      - application/json
+      description: |-
+        停止已建立的对讲或广播会话；停止 talk_standard 会同时清理实时点播和语音广播两条独立链路。
+        调用前置条件：语音会话已启动。
+        失败场景：1. 会话不存在；2. 设备离线；3. 设备拒绝停止。
+      parameters:
+      - description: 通道ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 语音参数
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.voiceControlInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SwaggerMessageResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 停止语音会话
+      tags:
+      - Channel
+  /channels/gb28181/{device_id}/{channel_id}:
+    put:
+      consumes:
+      - application/json
+      parameters:
+      - description: 设备编号(device_id)
+        in: path
+        name: device_id
+        required: true
+        type: string
+      - description: 通道编号(channel_id)
+        in: path
+        name: channel_id
+        required: true
+        type: string
+      - description: 通道更新参数
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/ipc.EditChannelInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/ipc.Channel'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 修改通道
+      tags:
+      - Channel
+  /channels/gb28181/{device_id}/{channel_id}/history/control:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 设备编号(device_id)
+        in: path
+        name: device_id
+        required: true
+        type: string
+      - description: 通道编号(channel_id)
+        in: path
+        name: channel_id
+        required: true
+        type: string
+      - description: 历史控制参数
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.historyControlInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SwaggerMessageResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 控制历史会话
+      tags:
+      - Channel
+  /channels/gb28181/{device_id}/{channel_id}/history/start:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 设备编号(device_id)
+        in: path
+        name: device_id
+        required: true
+        type: string
+      - description: 通道编号(channel_id)
+        in: path
+        name: channel_id
+        required: true
+        type: string
+      - description: 历史会话参数
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.historyControlInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SwaggerMessageResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 启动历史会话
+      tags:
+      - Channel
+  /channels/gb28181/{device_id}/{channel_id}/history/status:
+    get:
+      parameters:
+      - description: 设备编号(device_id)
+        in: path
+        name: device_id
+        required: true
+        type: string
+      - description: 通道编号(channel_id)
+        in: path
+        name: channel_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/gbs.RTPDownloadState'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 查询普通 RTP 下载状态
+      tags:
+      - Channel
+  /channels/gb28181/{device_id}/{channel_id}/history/stop:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 设备编号(device_id)
+        in: path
+        name: device_id
+        required: true
+        type: string
+      - description: 通道编号(channel_id)
+        in: path
+        name: channel_id
+        required: true
+        type: string
+      - description: 历史会话参数
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.historyControlInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SwaggerMessageResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 停止历史会话
+      tags:
+      - Channel
+  /channels/gb28181/{device_id}/{channel_id}/play:
+    post:
+      parameters:
+      - description: 设备编号(device_id)
+        in: path
+        name: device_id
+        required: true
+        type: string
+      - description: 通道编号(channel_id)
+        in: path
+        name: channel_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.playOutput'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 开始播放
+      tags:
+      - Channel
+  /channels/gb28181/{device_id}/{channel_id}/ptz:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 设备编号(device_id)
+        in: path
+        name: device_id
+        required: true
+        type: string
+      - description: 通道编号(channel_id)
+        in: path
+        name: channel_id
+        required: true
+        type: string
+      - description: PTZ 控制参数
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.SwaggerPTZControlInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SwaggerMessageResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: PTZ 控制
+      tags:
+      - PTZ
+  /channels/gb28181/{device_id}/{channel_id}/ptz_probe:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 设备编号(device_id)
+        in: path
+        name: device_id
+        required: true
+        type: string
+      - description: 通道编号(channel_id)
+        in: path
+        name: channel_id
+        required: true
+        type: string
+      - description: PTZ 探测参数
+        in: body
+        name: body
+        schema:
+          $ref: '#/definitions/api.SwaggerPTZProbeInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SwaggerPTZProbeOutput'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: PTZ 能力探测
+      tags:
+      - PTZ
+  /channels/gb28181/{device_id}/{channel_id}/record_mode:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 设备编号(device_id)
+        in: path
+        name: device_id
+        required: true
+        type: string
+      - description: 通道编号(channel_id)
+        in: path
+        name: channel_id
+        required: true
+        type: string
+      - description: 录像模式
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.setRecordModeInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SwaggerRecordModeOutput'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 设置录像模式
+      tags:
+      - Channel
+  /channels/gb28181/{device_id}/{channel_id}/records/query:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 设备编号(device_id)
+        in: path
+        name: device_id
+        required: true
+        type: string
+      - description: 通道编号(channel_id)
+        in: path
+        name: channel_id
+        required: true
+        type: string
+      - description: 录像目录查询参数
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.queryRecordsInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SwaggerRecordQueryOutput'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 录像目录查询
+      tags:
+      - Channel
+  /channels/gb28181/{device_id}/{channel_id}/snapshot:
+    get:
+      parameters:
+      - description: 设备编号(device_id)
+        in: path
+        name: device_id
+        required: true
+        type: string
+      - description: 通道编号(channel_id)
+        in: path
+        name: channel_id
+        required: true
+        type: string
+      produces:
+      - image/jpeg
+      responses:
+        "200":
+          description: JPEG 图片
+          schema:
+            type: file
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      summary: 获取通道快照图片
+      tags:
+      - Channel
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 设备编号(device_id)
+        in: path
+        name: device_id
+        required: true
+        type: string
+      - description: 通道编号(channel_id)
+        in: path
+        name: channel_id
+        required: true
+        type: string
+      - description: 快照参数
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.refreshSnapshotInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SwaggerSnapshotLinkOutput'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 刷新通道快照
+      tags:
+      - Channel
+  /channels/gb28181/{device_id}/{channel_id}/snapshot/{session_id}/status:
+    get:
+      parameters:
+      - description: 设备编号(device_id)
+        in: path
+        name: device_id
+        required: true
+        type: string
+      - description: 通道编号(channel_id)
+        in: path
+        name: channel_id
+        required: true
+        type: string
+      - description: 抓拍会话ID
+        in: path
+        name: session_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/gbs.SnapshotState'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 查询 GB28181 图像抓拍状态
+      tags:
+      - Channel
+  /channels/gb28181/{device_id}/{channel_id}/upgrade:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 设备编号(device_id)
+        in: path
+        name: device_id
+        required: true
+        type: string
+      - description: 通道编号(channel_id)
+        in: path
+        name: channel_id
+        required: true
+        type: string
+      - description: 升级参数
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.upgradeDeviceInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/ipc.UpgradeOutput'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 设备升级
+      tags:
+      - Channel
+  /channels/gb28181/{device_id}/{channel_id}/upgrade/{session_id}:
+    get:
+      description: accepted 仅表示设备已接受升级命令；completed/failed 为设备上报的最终状态。
+      parameters:
+      - description: 设备编号(device_id)
+        in: path
+        name: device_id
+        required: true
+        type: string
+      - description: 通道编号(channel_id)
+        in: path
+        name: channel_id
+        required: true
+        type: string
+      - description: 升级会话ID
+        in: path
+        name: session_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/gbs.UpgradeState'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 查询设备升级状态
+      tags:
+      - Channel
+  /channels/gb28181/{device_id}/{channel_id}/voice/start:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 设备编号(device_id)
+        in: path
+        name: device_id
+        required: true
+        type: string
+      - description: 通道编号(channel_id)
+        in: path
+        name: channel_id
+        required: true
+        type: string
+      - description: 语音参数
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.voiceControlInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SwaggerMessageResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 启动语音会话
+      tags:
+      - Channel
+  /channels/gb28181/{device_id}/{channel_id}/voice/stop:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 设备编号(device_id)
+        in: path
+        name: device_id
+        required: true
+        type: string
+      - description: 通道编号(channel_id)
+        in: path
+        name: channel_id
+        required: true
+        type: string
+      - description: 语音参数
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.voiceControlInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SwaggerMessageResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 停止语音会话
+      tags:
+      - Channel
+  /configs/info:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SwaggerConfigInfoOutput'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 获取系统配置摘要
+      tags:
+      - Config
+  /configs/info/media:
+    put:
+      consumes:
+      - application/json
+      parameters:
+      - description: 无人观看等待秒数，1–86400，默认180
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.mediaPlaybackConfig'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SwaggerMessageResponse'
+      security:
+      - BearerAuth: []
+      summary: 设置无人观看自动断流等待时间
+      tags:
+      - Config
+  /configs/info/sip:
+    put:
+      consumes:
+      - application/json
+      parameters:
+      - description: SIP 配置
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.SwaggerSIPConfig'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SwaggerMessageResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 修改 SIP 配置
+      tags:
+      - Config
+  /configs/info/snapshot:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.snapshotConfig'
+      security:
+      - BearerAuth: []
+      summary: 获取抓拍设置（不含其他系统配置）
+      tags:
+      - Config
+    put:
+      consumes:
+      - application/json
+      parameters:
+      - description: 省略的字段沿用当前配置
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.snapshotConfig'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.snapshotConfig'
+      security:
+      - BearerAuth: []
+      summary: 设置抓拍调度、取帧与管理端轮询参数
+      tags:
+      - Config
+  /devices:
+    get:
+      parameters:
+      - description: 页码
+        in: query
+        name: page
+        type: integer
+      - description: 每页数量
+        in: query
+        name: size
+        type: integer
+      - description: 关键字
+        in: query
+        name: key
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SwaggerDevicesResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 查询设备列表
+      tags:
+      - Device
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 设备信息
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/ipc.AddDeviceInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/ipc.Device'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 添加设备
+      tags:
+      - Device
+  /devices/{id}:
+    delete:
+      parameters:
+      - description: 设备内部ID或设备编号(device_id)
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/ipc.Device'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 删除设备
+      tags:
+      - Device
+    get:
+      parameters:
+      - description: 设备内部ID或设备编号(device_id)
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/ipc.Device'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 查询设备详情
+      tags:
+      - Device
+    put:
+      consumes:
+      - application/json
+      parameters:
+      - description: 设备内部ID或设备编号(device_id)
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 设备更新参数
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/ipc.EditDeviceInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/ipc.Device'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 修改设备
+      tags:
+      - Device
+  /devices/{id}/catalog:
+    post:
+      parameters:
+      - description: 设备内部ID或设备编号(device_id)
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SwaggerMessageResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 查询设备目录
+      tags:
+      - Device
+  /devices/{id}/gb/a4_snapshot:
+    get:
+      description: 只读查询已落库的 GB/T 28181-2022 附录 A.4 扩展对象快照，支持按 cmd_type 过滤
+      parameters:
+      - description: 设备内部ID或设备编号(device_id)
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 命令类型过滤，支持逗号分隔
+        in: query
+        name: cmd_type
+        type: string
+      - description: 返回数量上限
+        in: query
+        name: limit
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SwaggerGBAppendixA4SnapshotOutput'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 查询附录 A.4 快照
+      tags:
+      - GB28181
+  /devices/{id}/gb/config:
+    post:
+      consumes:
+      - application/json
+      description: |-
+        下发 DeviceConfig；支持 2014 的 BasicParam、VideoParamConfig、AudioParamConfig、SVAC，以及 2022 的视频属性、录像计划、报警录像、遮挡、翻转、报警上报、OSD、抓拍配置和 ExtraInfo。
+        XML 配置的 `inner_xml` 只填写配置节点内部的标准 XML；服务端会校验 XML 完整性并拒绝指令/DOCTYPE。2022 扩展仅允许有效版本 3.0。
+      parameters:
+      - description: 设备内部ID或设备编号(device_id)
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: GB 设备配置参数
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.SwaggerGBDeviceConfigInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SwaggerGBDeviceConfigOutput'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: GB 设备配置
+      tags:
+      - GB28181
+  /devices/{id}/gb/control:
+    post:
+      consumes:
+      - application/json
+      description: |-
+        执行 GB/T 28181 附录 A.2.3 统一设备控制命令。
+        `action` 支持：`ptz_cmd`、`teleboot`、`record_start`、`record_stop`、`guard_set`、`guard_reset`、`alarm_reset`、`iframe_send`、`drag_zoom_in`、`drag_zoom_out`、`home_position`、`ptz_precise`、`format_sdcard`、`target_track`。历史拼写 `ifame_cmd` 继续兼容为 `iframe_send`。
+        `ptz_cmd` 常见值：`stop`、`left`、`right`、`up`、`down`、`left_up`、`left_down`、`right_up`、`right_down`、`zoom_in`、`zoom_out`、`focus_near`、`focus_far`、`iris_open`、`iris_close`、`preset_set`、`preset_call`、`preset_delete`、`cruise_add`、`cruise_del`、`cruise_speed`、`cruise_stay`、`cruise_start`、`scan_start`、`scan_left`、`scan_right`、`scan_speed`、`aux_on`、`aux_off`。
+        `ptz_cmd` 也兼容 16 位十六进制原始 PTZCmd；原始命令必须符合 A.3 的 `A5 0F` 头和校验和。动作名通过 `ptz_speed`、`ptz_preset`、`ptz_group`、`ptz_aux`、`ptz_value` 提供编码参数。2022 `ptz_cmd_param.preset_name` 仅用于设置预置位，`cruise_track_name` 仅用于巡航命令且最长 32 字节。
+        调用前置条件：1. 设备在线；2. 目标设备或通道存在；3. 所选动作受设备能力和协议版本支持。
+        失败场景：1. `action`、`ptz_cmd` 或命令参数非法；2. 协议版本不支持所选能力；3. 设备离线；4. SIP 下发失败或有应答控制等待业务 Response 超时。
+        PTZCmd 示例：`{ "target_id": "34020000001320000001", "action": "ptz_cmd", "ptz_cmd": "preset_call", "ptz_preset": 1, "timeout": 5 }`
+        精确 PTZ 示例：`{ "action": "ptz_precise", "ptz_precise": { "pan": 10.5, "tilt": 5.2, "zoom": 2.0 }, "timeout": 5 }`
+        手动目标跟踪示例：`{ "action": "target_track", "target_track": { "mode": "Manual", "target_area": { "length": 1920, "width": 1080, "mid_point_x": 960, "mid_point_y": 540, "length_x": 300, "length_y": 200 } } }`
+        成功响应示例：`{ "sn": 12, "device_id": "34020000002000000001", "target_id": "34020000001320000001", "result": "OK" }`
+      parameters:
+      - description: 设备内部ID或设备编号(device_id)
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: GB 控制参数
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.SwaggerGBDeviceControlInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/ipc.GBDeviceControlOutput'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: GB 设备控制
+      tags:
+      - GB28181
+  /devices/{id}/gb/query:
+    post:
+      consumes:
+      - application/json
+      description: |-
+        执行 GB/T 28181 附录 A.2.4 统一设备查询命令。
+        常见 `action`：`device_status`、`alarm`、`catalog`、`config_download`、`preset_query`、`record_info`、`mobile_position`、`home_position_query`、`cruise_track_list`、`cruise_track`、`ptz_position`、`sdcard_status`。
+        `alarm` 保留部分厂商接受 `MESSAGE/Query/Alarm` 并返回 `Response/Alarm/Result` 的兼容流程；四版标准中的 A.2.4 Alarm 查询体用于 9.11 SUBSCRIBE 报警订阅，不保证独立主动查询。
+        调用前置条件：1. 设备在线；2. 目标设备或通道存在；3. 查询动作被设备支持。
+        失败场景：1. `action` 不支持；2. 设备离线；3. 查询超时；4. 2016 协议设备不支持 2022 扩展查询。
+        请求示例：`{ "action": "device_status", "target_id": "34020000001320000001", "timeout": 5 }`
+        录像查询示例：`{ "action": "record_info", "target_id": "34020000001320000001", "start": 1710864000, "end": 1710950400, "timeout": 10 }`
+        响应中 `xml` 为原始 XML，`data` 为解析后的主体数据，`appendix_a4` 为 2022 版附录 A.4 扩展对象。
+        Catalog、RecordInfo 或 ConfigDownload 在超时前只收到部分分包时仍返回已收到的数据，`incomplete` 给出完成度；零分包仍返回错误。
+      parameters:
+      - description: 设备内部ID或设备编号(device_id)
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: GB 查询参数
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.SwaggerGBDeviceQueryInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SwaggerGBDeviceQueryOutput'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: GB 设备查询
+      tags:
+      - GB28181
+  /devices/{id}/options_probe:
+    post:
+      consumes:
+      - application/json
+      description: |-
+        主动向设备发送 SIP OPTIONS 探测，通常用于 TCP/TLS 设备在线状态验证。
+        调用前置条件：设备必须已注册。
+        失败场景：1. 设备未注册；2. 设备离线；3. 超时未应答。
+      parameters:
+      - description: 设备内部ID或设备编号(device_id)
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 探测参数
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.optionsProbeInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SwaggerMessageResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 发起 OPTIONS 探测
+      tags:
+      - Device
+  /devices/{id}/ptz_probe:
+    post:
+      consumes:
+      - application/json
+      description: |-
+        对指定设备下的所有通道逐个执行 PTZ 探测，并汇总返回结果。
+        调用前置条件：设备存在，且设备下已存在可探测通道。
+        失败场景：1. 设备不存在；2. 设备下没有通道；3. 单个通道离线或协议不支持时会体现在对应 item.message 中。
+        请求示例：`{ "action": "stop", "timeout": 5 }`
+      parameters:
+      - description: 设备内部ID或设备编号(device_id)
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 批量探测参数
+        in: body
+        name: body
+        schema:
+          $ref: '#/definitions/api.SwaggerPTZProbeInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SwaggerPTZBatchProbeOutput'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 批量 PTZ 能力探测
+      tags:
+      - PTZ
+  /devices/{id}/subscribe:
+    post:
+      consumes:
+      - application/json
+      description: |-
+        对指定设备发起事件订阅。
+        `event` 常见值：`alarm`、`mobile_position`、`catalog`、`device_position`、`ptz_position`。
+        创建或续订要求设备在线，且协议/厂商实现支持订阅；取消已持久化的订阅意图允许设备离线执行。
+        失败场景：1. 创建或续订时设备离线；2. 订阅事件类型不支持；3. 设备未返回 200/OK。
+      parameters:
+      - description: 设备内部ID或设备编号(device_id)
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 订阅参数
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.subscribeInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SwaggerMessageResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 发起事件订阅
+      tags:
+      - Device
+  /devices/{id}/subscriptions:
+    get:
+      parameters:
+      - description: 设备 ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.subscriptionStatesOutput'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      summary: 查询设备事件订阅运行态
+      tags:
+      - Device
+  /devices/{id}/time_sync:
+    post:
+      description: 向设备发送非标准 DeviceControl(Time)；GB/T 28181 标准校时由成功 REGISTER 的 200
+        OK Date 或 NTP 完成
+      parameters:
+      - description: 设备内部ID或设备编号(device_id)
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SwaggerMessageResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 厂商扩展主动校时
+      tags:
+      - Device
+  /devices/channels:
+    get:
+      parameters:
+      - description: 页码
+        in: query
+        name: page
+        type: integer
+      - description: 每页数量
+        in: query
+        name: size
+        type: integer
+      - description: 关键字
+        in: query
+        name: key
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SwaggerDevicesResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 查询设备及其通道列表
+      tags:
+      - Device
+  /gb28181/annex-g/alarms:
+    get:
+      parameters:
+      - description: 报警来源：mp、ecs、tgs
+        in: query
+        name: kind
+        required: true
+        type: string
+      - description: 报警开始时间，RFC3339
+        in: query
+        name: begin_time
+        type: string
+      - description: 报警结束时间，RFC3339
+        in: query
+        name: end_time
+        type: string
+      - description: 页码，默认 1
+        in: query
+        name: page
+        type: integer
+      - description: 每页条数，默认 50，最大 500
+        in: query
+        name: page_size
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/gormstore.AlarmAuditPage'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 查询 GB28181 附录 G 报警审计
+      tags:
+      - Device
+  /gb28181/annex-g/defence-audits:
+    get:
+      parameters:
+      - description: 审计开始时间，RFC3339
+        in: query
+        name: begin_time
+        type: string
+      - description: 审计结束时间，RFC3339
+        in: query
+        name: end_time
+        type: string
+      - description: true 为布控，false 为撤控
+        in: query
+        name: active
+        type: boolean
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/gormstore.DefenceAuditPage'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 查询 GB28181 附录 G 布控历史审计
+      tags:
+      - Device
+  /gb28181/annex-g/defences:
+    get:
+      parameters:
+      - description: 更新时间起点，RFC3339
+        in: query
+        name: begin_time
+        type: string
+      - description: 更新时间终点，RFC3339
+        in: query
+        name: end_time
+        type: string
+      - description: 是否处于布控状态
+        in: query
+        name: active
+        type: boolean
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/gormstore.DefenceStatePage'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 查询 GB28181 附录 G 布控当前状态
+      tags:
+      - Device
+  /gb28181/cascade/status:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SwaggerCascadeStatusesResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 查询 GB28181 上级平台级联注册状态
+      tags:
+      - Device
+  /gb28181/downloads/{session_id}:
+    delete:
+      parameters:
+      - description: SIP Call-ID 下载会话 ID
+        in: path
+        name: session_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SwaggerMessageResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 取消 2014 裸 TCP 下载
+      tags:
+      - Channel
+    get:
+      parameters:
+      - description: SIP Call-ID 下载会话 ID
+        in: path
+        name: session_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SwaggerDirectTCPDownloadState'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 查询 2014 裸 TCP 下载状态
+      tags:
+      - Channel
+  /gb28181/metrics:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SwaggerGBMetricsSnapshot'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 查询 GB28181 灰度指标
+      tags:
+      - Device
+  /gb28181/snapshot:
+    post:
+      consumes:
+      - multipart/form-data
+      - application/octet-stream
+      description: 接收设备按 GB/T 28181 抓拍流程回传的图片数据并写入本地快照目录
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SwaggerMessageResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      summary: GB28181 抓拍图片上传回调
+      tags:
+      - GB28181
+  /gb28181/snapshot/{device_id}/{cover_key}/{session_id}:
+    post:
+      consumes:
+      - multipart/form-data
+      - application/octet-stream
+      description: 接收设备按 GB/T 28181 抓拍流程回传的图片数据并写入本地快照目录
+      parameters:
+      - description: 设备ID
+        in: path
+        name: device_id
+        type: string
+      - description: 快照键
+        in: path
+        name: cover_key
+        type: string
+      - description: 会话ID
+        in: path
+        name: session_id
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SwaggerMessageResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      summary: GB28181 抓拍图片上传回调
+      tags:
+      - GB28181
+  /health:
+    get:
+      description: 返回服务版本、启动时间与构建信息
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.getHealthOutput'
+      summary: 健康检查
+      tags:
+      - System
+  /onvif/discover:
+    get:
+      description: 使用 SSE 持续输出发现到的 ONVIF 设备事件
+      produces:
+      - text/event-stream
+      responses:
+        "200":
+          description: SSE 事件流
+          schema:
+            type: string
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      summary: 发现 ONVIF 设备
+      tags:
+      - ONVIF
+  /proxy/sms/{path}:
+    get:
+      description: 将请求透明转发到配置中的流媒体服务器 HTTP 端口
+      parameters:
+      - description: 代理路径
+        in: path
+        name: path
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 代理响应
+          schema:
+            type: string
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      summary: 反向代理流媒体 HTTP 请求
+      tags:
+      - MediaServer
+  /webhook/on_play:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 播放信息
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.onPublishInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.DefaultOutput'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      summary: ZLM 播放鉴权回调
+      tags:
+      - ZLMWebhook
+  /webhook/on_publish:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 推流信息
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.onPublishInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.onPublishOutput'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      summary: ZLM 推流鉴权回调
+      tags:
+      - ZLMWebhook
+  /webhook/on_record_mp4:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 录像完成信息
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.onRecordMP4Input'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.DefaultOutput'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      summary: ZLM MP4 录像完成回调
+      tags:
+      - ZLMWebhook
+  /webhook/on_rtp_server_timeout:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: RTP 超时信息
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.onRTPServerTimeoutInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.DefaultOutput'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      summary: ZLM RTP 服务器超时回调
+      tags:
+      - ZLMWebhook
+  /webhook/on_server_keepalive:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: ZLM 心跳数据
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.onServerKeepaliveInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.DefaultOutput'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      summary: ZLM 服务心跳回调
+      tags:
+      - ZLMWebhook
+  /webhook/on_server_started:
+    post:
+      consumes:
+      - application/json
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.DefaultOutput'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      summary: ZLM 服务启动回调
+      tags:
+      - ZLMWebhook
+  /webhook/on_stream_changed:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 流变更信息
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.onStreamChangedInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.DefaultOutput'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      summary: ZLM 流注册变更回调
+      tags:
+      - ZLMWebhook
+  /webhook/on_stream_none_reader:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 流信息
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.onStreamNoneReaderInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.onStreamNoneReaderOutput'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      summary: ZLM 无人观看回调
+      tags:
+      - ZLMWebhook
+  /webhook/on_stream_not_found:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 流不存在信息
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.onStreamNotFoundInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.DefaultOutput'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      summary: ZLM 流不存在回调
+      tags:
+      - ZLMWebhook
+securityDefinitions:
+  BearerAuth:
+    in: header
+    name: Authorization
+    type: apiKey
+swagger: "2.0"

@@ -1,0 +1,15 @@
+[Unit]
+Description=VisionNexus backup
+Requires=docker.service
+After=docker.service
+RequiresMountsFor=/srv/visionnexus/data /srv/visionnexus/backups
+
+[Service]
+Type=oneshot
+WorkingDirectory=/srv/visionnexus
+ExecStart=/srv/visionnexus/maintenance.sh backup
+UMask=0077
+Nice=15
+IOSchedulingClass=idle
+NoNewPrivileges=true
+PrivateTmp=true

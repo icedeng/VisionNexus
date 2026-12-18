@@ -1,0 +1,235 @@
+# 复制为运行目录下的 configs/config.toml。请将示例地址 192.0.2.20 换成设备可达的实际地址。
+[Server]
+  Debug = false
+  # rtmp 推流秘钥
+  RTMPSecret = ''
+  # 登录用户名
+  Username = 'admin'
+  # 旧版登录密码：启动时迁移为 PasswordHash 并清空；新部署请设置 VISIONNEXUS_ADMIN_PASSWORD
+  Password = ''
+
+  # 事件保留天数，非正数使用默认 7 天
+  [Server.Event]
+    RetainDays = 7
+
+  # 独立 ONVIF 凭据；首次启动自动生成，客户端需使用此账号重新配置。
+  # 可由 VISIONNEXUS_ONVIF_USERNAME / VISIONNEXUS_ONVIF_PASSWORD 环境变量覆盖。
+  [Server.ONVIF]
+    Username = 'visionnexus-onvif'
+    Password = ''
+
+  # 对外提供的服务，建议由 nginx 代理
+  [Server.HTTP]
+    # http 端口
+    Port = 15123
+    # 请求超时时间
+    Timeout = '1m0s'
+    # jwt 秘钥，空串时，每次启动程序将随机赋值
+    JwtSecret = ''
+    # 第三方认证服务地址，空串则不启用，post 请求返回 200 表示认证通过，填写本服务 /health 表示免鉴权但不安全!
+    AuthURL = ''
+
+    [Server.HTTP.PProf]
+      # 性能诊断接口默认关闭；启用后需要管理员 Bearer 令牌。
+      Enabled = false
+      # 真实 TCP 对端 IP 白名单，不信任转发头；空列表拒绝所有访问。
+      AccessIps = ['::1', '127.0.0.1']
+
+  # 录像配置
+  [Server.Recording]
+    # 是否禁用录制（全局开关，true=禁用）
+    Disabled = false
+    # 通道未设置时的默认录像模式：always/none
+    DefaultMode = 'always'
+    # 录像存储根目录（相对于工作目录）
+    StorageDir = './configs/recordings'
+    # 录像保留天数（超过则清理）
+    RetainDays = 3
+    # 磁盘使用率阈值（百分比），超过则触发循环覆盖
+    DiskUsageThreshold = 95.0
+    # MP4 切片时长（秒）
+    SegmentSeconds = 10
+
+  [Server.Webhook]
+    # 推送目标 URL 数组，secret 内嵌于 URL query 参数（如 http://host/webhook/events?secret=xxx）
+    # 发送时 secret 会从 URL 中提取并放入 Authorization header，URL 本身不携带 secret
+    Targets = []
+    # 最大重试次数，0 = 内置默认 3 次
+    MaxRetry = 3
+    # 每个目标的 channel 缓冲队列大小，0 = 内置默认 64，满队列时新事件被丢弃并记录警告
+    BufferSize = 64
+    # 本节点接收 webhook 事件时校验的密钥，首次启动自动生成并持久化，勿置空
+    RecvSecret = ''
+
+[Data]
+  # 数据库支持 sqlite/postgres/mysql, 使用 sqlite 时 dsn 应当填写文件存储路径
+  [Data.Database]
+    Dsn = './configs/data.db'
+    MaxIdleConns = 10
+    MaxOpenConns = 50
+    ConnMaxLifetime = '6h0m0s'
+    SlowThreshold = '200ms'
+
+[Log]
+  # 日志存储目录，不能使用特殊符号
+  Dir = './logs'
+  # 记录级别 debug/info/warn/error
+  Level = 'debug'
+  # 保留日志多久，超过时间自动删除
+  MaxAge = '744h0m0s'
+  # 多久时间，分割一个新的日志文件
+  RotationTime = '12h0m0s'
+  # 多大文件，分割一个新的日志文件(MB)
+  RotationSize = 50
+
+[Sip]
+  # 对设备宣告的本机地址(可选), 为空时按连接来源自动探测, 探测不可达时回退到 Media.SDPIP
+  Host = '192.0.2.20'
+  # 服务监听的 TCP/UDP 端口号
+  Port = 15060
+  # GB/T 28181 20 位国标 ID
+  ID = '34010000002000000001'
+  # 全局注册密码，每个设备可单独设置，空串则无限制接入
+  Password = ''
+  # 是否启用 SIP-TLS 监听
+  EnableTLS = false
+  # SIP-TLS 监听端口，0 表示与 Port 相同
+  TLSPort = 15061
+  # SIP-TLS 证书文件路径（PEM）
+  TLSCert = ''
+  # SIP-TLS 私钥文件路径（PEM）
+  TLSKey = ''
+  # 是否校验设备上报源IP与注册源IP一致
+  StrictSourceCheck = false
+  # 是否要求 MESSAGE/NOTIFY 携带 Digest 鉴权
+  RequireMessageAuth = false
+  # 是否启用级联有应答控制弱确认；下级已返回 SIP 成功但未返回 DeviceControl 业务应答时按成功处理
+  PTZWeakConfirm = false
+  # GB/T 28181-2022 注册重定向目标 SIP URI；为空不重定向，仅对声明 3.0 的设备生效
+  RegisterRedirect = ''
+
+  # GB/T 28181-2011/2014/2016 Capability/Asymmetric 数字证书 REGISTER 认证。
+  # 与 SIP-TLS 证书用途相互独立；修改后需要重启服务。
+  [Sip.RegisterCertificateAuth]
+    Enabled = false
+    # 强制模式会隐式启用，并拒绝 Digest/免密码降级。
+    Required = false
+    PlatformCert = ''
+    PlatformKey = ''
+    # DeviceCA 为空时按下方设备证书固定信任；配置 CRL 时必须设置 DeviceCA。
+    DeviceCA = ''
+    CRL = ''
+
+    [Sip.RegisterCertificateAuth.DeviceCertificates]
+      # '34020000001320000001' = './configs/certs/device-34020000001320000001.crt'
+
+  # GB/T 28181 附录 H / 2022 版 8.3 Date + Note 信令数字摘要；默认关闭以保持旧设备兼容
+  [Sip.SignalDigest]
+    # 开启后为除 REGISTER 外的出站 SIP 请求和响应添加 Date、Note
+    Enabled = false
+    # 强制模式：同时启用出站签名，并拒绝未携带或校验失败的 Date、Note 入站消息；建议先只开 Enabled 灰度验证
+    Required = false
+    # 设备没有独立密码、或上级没有 SignalDigestSeed 时使用的共享 seed
+    Seed = ''
+    # 当前支持 MD5、SHA-1、SHA-256、SM3；默认 MD5 保持旧设备兼容
+    Algorithm = 'MD5'
+    # 标准文本规定 base64；hex 用于兼容部分厂商示例
+    Encoding = 'base64'
+    AcceptLegacyHex = true
+    # Date 与当前北京时间允许的最大偏差
+    Window = '10m'
+
+  # 设备心跳与注册历史保留策略；两个条件同时生效，0 表示不限制
+  [Sip.DeviceHistory]
+    # 每台设备最多保留的心跳/注册记录条数
+    MaxRecords = 1000
+    # 最多保留天数
+    MaxDays = 30
+
+  [Sip.DirectTCPDownload]
+    # 是否启用 GB/T 28181-2014 附录 O 裸 TCP 文件下载；默认关闭
+    Enabled = false
+    # 启用后仍仅允许以下设备国标 ID
+    DeviceAllowlist = []
+    # 下载文件存储根目录
+    StorageDir = './configs/downloads/gb28181'
+    # 完成文件保留天数
+    RetainDays = 7
+    # INVITE SDP 中的接收端占位端口
+    OfferPort = 9
+    # 单文件最大字节数（10 GiB）
+    MaxFileSize = 10737418240
+    # 全局/单设备最大并发数
+    GlobalConcurrency = 4
+    DeviceConcurrency = 1
+    # 连接、首字节、空闲和总超时
+    DialTimeout = '5s'
+    FirstByteTimeout = '15s'
+    IdleTimeout = '30s'
+    TotalTimeout = '2h0m0s'
+    # 是否允许 SDP IP 与 REGISTER 地址不一致
+    AllowAddressMismatch = false
+    # 地址不一致时必须同时匹配以下 CIDR；空列表保持拒绝
+    AllowedAddressCIDRs = []
+
+  # 9.4 报警 MESSAGE 分发属于具体上级平台；在对应 [[Sip.Upstreams]] 中设置
+  # AlarmDispatchEnabled = true 后，仅分发该上级 SharedChannels 中的报警，默认 false。
+  # 本域接警 SIP 客户端也可作为 9.4 目标，但必须已经向本平台注册且在线，并显式授权报警源。
+  # 以下为默认关闭的配置示例；SourceIDs 支持 10 位中心编码或 20 位设备/通道编码：
+  # [[Sip.AlarmReceivers]]
+  #   Name = 'dispatch-center'
+  #   Enabled = false
+  #   DeviceID = '34020000002000000011'
+  #   SourceIDs = ['34020000001320000001']
+  # 跨域 Monitor-User-Identity 配置属于具体上级平台，不是全局字符串。
+  # 以下为字段示例；请放入对应的 [[Sip.Upstreams]] 表中，默认关闭：
+  # [Sip.Upstreams.MonitorUserIdentity]
+  #   Enabled = false
+  #   Required = false
+  #   # 本地和直接上级网关必须为类型码 211 的 20 位国标编码。
+  #   LocalGatewayID = '34020000002110000001'
+  #   RemoteGatewayID = '34030000002110000001'
+  #   # 本域用户必须为类型码 300-499 的 20 位国标编码。
+  #   LocalUserID = '34020000003000000001'
+  #   LocalOrganization = '340200'
+  #   LocalCategory = 'operator'
+  #   LocalRank = 'level1'
+  #   TrustedGatewayIDs = []
+  #   # 以下白名单为空表示不按对应属性限制；Required 模式建议至少配置一项授权规则。
+  #   AllowedUserIDs = []
+  #   AllowedOrganizations = []
+  #   AllowedCategories = []
+  #   AllowedRanks = []
+  #   MaxHops = 8
+
+  [Sip.Log]
+    # 是否启用 SIP 报文日志落盘
+    Enabled = false
+    # SIP 日志目录
+    Dir = './logs/sip'
+    # SIP 日志保留时长
+    MaxAge = '72h0m0s'
+    # SIP 日志分割时间
+    RotationTime = '8h0m0s'
+    # SIP 日志分割大小(MB)
+    RotationSize = 50
+
+[Media]
+  # 媒体服务器 IP
+  IP = '127.0.0.1'
+  # 媒体服务器 HTTP 端口
+  HTTPPort = 8080
+  # 媒体服务器密钥
+  Secret = ''
+  # 媒体服务器类型 zlm/lalmax
+  Type = 'zlm'
+  # GB28181 抓拍图片回传基础地址，优先于 WebHookIP
+  GBSnapshotBaseURL = ''
+  # GB28181 FFmpeg 抓拍最大并发数，0 表示使用默认值 2
+  GBSnapshotFFmpegConcurrency = 2
+  # 用于流媒体 webhook 回调
+  WebHookIP = '127.0.0.1'
+  # 媒体服务器 RTP 端口范围
+  RTPPortRange = '20000-20100'
+  # 媒体服务器 SDP IP
+  SDPIP = '192.0.2.20'

@@ -1,0 +1,90 @@
+# VisionNexus v1.0.0 部署指南
+
+先按[部署方式对照表](../../deployments/README.md)选一种。以下均从仓库根目录执行，适用于新安装。已有数据库请先阅读[迁移说明](database.md)。
+
+## 环境与镜像
+
+- 运行主机使用 Linux、Bash、OpenSSL、Docker Engine 和支持 `host-gateway`、`up --wait` 的 Docker Compose 插件。生产运维还需要 root、systemd、util-linux、GNU tar 和 logrotate。使用本机 Docker 引擎，避免远程 Docker 上下文挂载到错误主机。
+- 自行构建需要 Make、[Go](../../go.mod)、Node.js 22、[pnpm](../../admin-ui/package.json) 和支持目标平台的 Docker BuildKit。脚本读取 [VERSION](../../VERSION)，构建时会重建 `build/linux_<架构>` 目录，下载并编译带项目补丁的 ZLMediaKit。默认按本机架构选择 amd64 或 arm64，跨架构构建还需相应构建器支持。
+- 下文 `192.0.2.20` 是文档示例，执行前替换为设备和媒体服务可达的宿主机 IPv4。先规划端口和防火墙。三种方式使用相同的默认端口，不能直接在同一台机器同时启动。
+- `build` 和 `init` 相互独立。已在构建机准备同版本、同架构镜像时，在目标机用 `docker load -i` 导入后跳过 `build`。`up` 只使用本地镜像。不要把发布用的签名升级包当作首次安装镜像。
+
+离线传输示例，以下两条 `save` 按需选一条，在构建机完成相应 `build` 后执行。传输并校验归档后，在目标机执行 `docker load -i 对应文件名`。生产启用签名升级时另行传输 `build/linux_amd64/visionnexus-upgrader`，保留相对路径和执行权限。
+
+```sh
+v=$(cat VERSION)
+docker save -o quick.tar "visionnexus:$v"
+docker save -o services.tar "visionnexus-v1-service:$v" "visionnexus-v1-zlm:$v" "visionnexus-v1-postgres:$v"
+```
+
+## 快速部署
+
+融合镜像使用[根 Compose](../../docker-compose.yml)，在 `data/quick/` 内生成独立副本。应用与 ZLM 通过容器内环回地址通信，SQLite 和录像随配置目录持久化。
+
+```sh
+./deployments/docker/deploy.sh quick build
+./deployments/docker/deploy.sh quick init 192.0.2.20
+# 核对 data/quick/.env 和 data/quick/data/config.toml
+./deployments/docker/deploy.sh quick check
+./deployments/docker/deploy.sh quick up
+```
+
+运行目录下的 `data/` 挂载为 `/opt/media/bin/configs`，内含 `config.toml`、`zlm.ini`、`data.db` 和 `recordings/`。融合镜像健康检查只探测应用 HTTP，首个通道仍需验证媒体播放。手动管理根 Compose 的步骤见[本机与手动部署](../guides/getting-started.md#linux-docker-融合镜像)，不要在同一份 `data/` 混放两套运行环境。
+
+## 独立三服务部署
+
+[三服务 Compose](../../deployments/docker/docker-compose.yml) 分别管理应用、ZLM 和 PostgreSQL 17，项目名为 `visionnexus-standalone`。PostgreSQL 只在编排网络内可用。ZLM 使用宿主机网络，应用将 `zlm` 指向宿主机网关，ZLM 通过宿主机地址回调应用。
+
+```sh
+./deployments/docker/deploy.sh standalone build
+./deployments/docker/deploy.sh standalone init 192.0.2.20
+# 核对 data/standalone/.env 和 data/standalone/data/configs/config.toml
+./deployments/docker/deploy.sh standalone check
+./deployments/docker/deploy.sh standalone up
+```
+
+运行目录中 `data/configs/` 存放应用配置，`data/zlm-config/` 存放 ZLM 配置，`data/postgres/` 存放数据库。`data/recordings/` 在两个容器中均为 `/app/configs/recordings`。应用等待数据库和 ZLM 健康后启动。各镜像使用[独立标签](../../deployments/docker/.env.example)，变更单个组件前先核对兼容性。
+
+## 生产运维部署
+
+生产沿用三服务模板，固定目录 `/srv/visionnexus` 和项目名 `visionnexus-v1`。首次先准备磁盘和可信的宿主机网络。构建可以在独立构建机进行，目标机安装前核对镜像和运维脚本来源。
+
+```sh
+./deployments/docker/deploy.sh production build
+sudo ./deployments/docker/deploy.sh production init 192.0.2.20
+# 在首次启动前完成数据盘挂载，核对 .env、data/configs/config.toml 和 storage.mounts
+sudo ./deployments/scripts/prepare-host.sh
+sudo ./deployments/docker/deploy.sh production check
+sudo ./deployments/docker/deploy.sh production up
+sudo /srv/visionnexus/maintenance.sh monitor
+sudo /srv/visionnexus/maintenance.sh backup
+sudo systemctl enable --now visionnexus-backup.timer visionnexus-monitor.timer
+```
+
+`prepare-host.sh` 安装运维脚本、systemd 单元和日志轮转规则。它不会迁移磁盘、修改防火墙或自动启用服务。需要网页升级时，按[签名升级](upgrade.md)在安装时传入验签公钥，并在 `check` 前启动升级代理。该功能限 Linux amd64。另见[数据盘、定时器与恢复](backup-restore.md)。
+
+## 登录、检查和日常操作
+
+`init` 只新建一次运行目录，权限为 `0700`，遇到已有目录会退出。它基于[配置模板](../../configs/config.example.toml)生成配置，将默认录像模式改为 `none`、日志级别改为 `info`，并为管理员、SIP、媒体、JWT、RTMP、Webhook 和所需数据库账号分别生成随机值。需要自动录像时先检查存储容量和保留策略。旧运行目录不会随源码更新自动改写。
+
+1. 在运行目录的 `.env` 中安全读取 `VISIONNEXUS_ADMIN_PASSWORD`，使用 `admin` 登录 `http://主机地址:15123/web/` 后改密。网页保存的凭据优先。设备端同步平台 ID、SIP 端口和 `VISIONNEXUS_SIP_PASSWORD`。不要公开 `.env`、容器环境、完整 Compose 展开结果或日志中的凭据。
+2. `check` 校验配置文件和 Compose 解析，三服务还会检查目录和磁盘。`up` 等待健康检查。执行 `curl -fsS http://127.0.0.1:15123/health` 查看版本，在管理端核对节点在线、回调、预览和一次录像回放。首次配置 RTC 端口时媒体服务可能重启。
+3. 以下以三服务为例，可替换为 `quick` 或 `production`。生产操作加 `sudo`，停机前安排维护窗口，暂停运维定时器并确认没有进行中的升级任务。`down` 移除容器和编排网络，保留挂载数据。
+
+```sh
+./deployments/docker/deploy.sh standalone status
+./deployments/docker/deploy.sh standalone logs visionnexus
+./deployments/docker/deploy.sh standalone down
+```
+
+## 网络边界
+
+| 端口 | 用途及访问范围 |
+| --- | --- |
+| `15123/tcp` | 管理、API、媒体代理、ONVIF SOAP 和节点回调。对外使用 HTTPS 反向代理，并限制管理和回调来源 |
+| `15060/tcp,udp`、`3702/udp` | 国标 SIP 和 ONVIF 发现，组播能否跨网桥需现场验证 |
+| `554/tcp`、`1935/tcp` | RTSP 和 RTMP 直连，按使用范围放行 |
+| `20000–20100/tcp,udp` | 默认首端口用于 WebRTC，其余用于 RTP，需与 SDP 和防火墙一致 |
+| `8080/tcp` | ZLM API。融合镜像内网访问，三服务仅允许应用网桥和可信本机访问，禁止公网直通 |
+
+ZLM 使用宿主机网络时，Compose 的端口列表无法限制其监听范围。启动前以防火墙默认拒绝非必要的外部入站访问，检查 ZLM 实际监听项。SIP TLS、级联中继、[接入网关](../../extensions/accessgateway/README.md)和 [SightCore](../guides/sightcore.md) 按需另配。开放平台授权边界见[集成说明](../open-platform/README.md)。
