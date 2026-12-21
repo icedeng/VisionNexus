@@ -25,6 +25,7 @@ export interface DeviceExt {
 }
 
 export interface StreamConfig {
+  legacy_pull?: boolean
   media_server_id?: string
   push_addr?: string
   session?: string

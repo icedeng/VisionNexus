@@ -1,115 +1,274 @@
 <script setup lang="ts">
-import ListPagination from "../components/ListPagination.vue";
-import { DEFAULT_PAGE_SIZE } from "../utils/pagination";
-import { computed, onMounted, ref, watch } from "vue";
-import { RadioTower, RefreshCcw, Search, ShieldAlert, Truck } from "@lucide/vue";
-import { api, collectPages, errorMessage } from "../services/api";
-import type { ApiDevice } from "../types/api";
+import { computed, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { ChevronRight, LocateFixed, Plus, RadioTower, RefreshCcw, Search, Truck, X } from '@lucide/vue'
+import ListPagination from '../components/ListPagination.vue'
+import { DEFAULT_PAGE_SIZE, pageSizeFromQuery } from '../utils/pagination'
+import { formatDate, relativeTime } from '../utils/format'
+import { terminalState, terminalVersion, useTerminalDirectory } from '../services/transport'
 
-const loading = ref(false);
-const loadError = ref("");
-const query = ref("");
-const rows = ref<ApiDevice[]>([]);
-const currentPage = ref(1);
-const pageSize = ref(DEFAULT_PAGE_SIZE);
-const TRANSPORT_TYPES = ["JT1078", "JT808", "TRANSPORT", "JT/T 1078", "JT/T 808"];
-
-function isTransportDevice(device: ApiDevice) {
-  return /JT\/?T?\s*(808|1078)|JT808|JT1078|TRANSPORT/i.test(String(device.type || ""));
-}
-
-const transportRows = computed(() => rows.value);
-const filtered = computed(() =>
-  transportRows.value.filter((device) =>
-    `${device.name || ""}${device.device_id || ""}${device.id}${device.address || ""}`
-      .toLowerCase()
-      .includes(query.value.toLowerCase())
+const route = useRoute(),
+  router = useRouter()
+const { directory, rows, loading, error, load } = useTerminalDirectory()
+const online = computed(() => rows.value.filter((t) => t.online).length)
+const access = ref(false)
+const query = ref(String(route.query.q || ''))
+const status = ref(
+  ['online', 'offline'].includes(String(route.query.status)) ? String(route.query.status) : 'all'
+)
+const version = ref(
+  ['2013', '2019'].includes(String(route.query.version)) ? String(route.query.version) : 'all'
+)
+const page = ref(Math.max(1, parseInt(String(route.query.page), 10) || 1))
+const size = ref(pageSizeFromQuery(route.query.size))
+const hasFilters = computed(() => query.value || status.value !== 'all' || version.value !== 'all')
+const filtered = computed(() => {
+  const key = query.value.trim().toLowerCase()
+  return rows.value.filter(
+    (t) =>
+      (status.value === 'all' || t.online === (status.value === 'online')) &&
+      (version.value === 'all' || terminalVersion(t) === version.value) &&
+      [t.name, t.plate, t.sim, t.serial, t.peer].some((v) => v?.toLowerCase().includes(key))
   )
-);
-const pagedRows = computed(() =>
-  filtered.value.slice((currentPage.value - 1) * pageSize.value, currentPage.value * pageSize.value)
-);
-
-async function loadTransportDevices() {
-  const probe = await api.devices({ type: TRANSPORT_TYPES[0], page: 1, size: 1000 });
-  const probeItems = probe.data?.items || [];
-  if (probeItems.some((item) => !isTransportDevice(item))) {
-    const legacy = await collectPages(api.devices);
-    return legacy.items.filter(isTransportDevice);
-  }
-  const results = await Promise.all(
-    TRANSPORT_TYPES.map((type) => collectPages(api.devices, { type }))
-  );
-  return [
-    ...new Map(
-      results.flatMap((result) => result.items)
-        .filter(isTransportDevice)
-        .map((item) => [item.id, item])
-    ).values(),
-  ];
+})
+const paged = computed(() => filtered.value.slice((page.value - 1) * size.value, page.value * size.value))
+function clearFilters() {
+  query.value = ''
+  status.value = version.value = 'all'
 }
-
-async function load() {
-  loading.value = true;
-  loadError.value = "";
-  try {
-    rows.value = await loadTransportDevices();
-    currentPage.value = 1;
-  } catch (cause) {
-    loadError.value = errorMessage(cause, "部标设备列表加载失败");
-  } finally {
-    loading.value = false;
-  }
+watch(
+  [query, status, version],
+  () => {
+    page.value = 1
+  },
+  { flush: 'sync' }
+)
+watch([query, status, version, page, size], () => {
+  if (route.name === 'transport-devices')
+    void router.replace({
+      query: {
+        q: query.value || undefined,
+        status: status.value === 'all' ? undefined : status.value,
+        version: version.value === 'all' ? undefined : version.value,
+        page: page.value > 1 ? page.value : undefined,
+        size: size.value === DEFAULT_PAGE_SIZE ? undefined : size.value,
+      },
+    })
+})
+function detail(sim: string, tab?: string) {
+  return { name: 'transport-device-detail', params: { sim }, query: { ...route.query, tab } }
 }
-
-onMounted(load);
-watch(query, () => { currentPage.value = 1; });
 </script>
-
 <template>
-  <main class="page-content device-page">
+  <main class="page-content device-page gb-device-page">
     <header class="page-head">
       <div>
         <h1 class="page-title">部标设备</h1>
-        <p class="page-desc">集中管理 JT/T 808、JT/T 1078 终端及车辆视频资源。</p>
+        <p class="page-desc">查看车辆位置与通道资源，管理部标接入。</p>
       </div>
-      <button class="btn" :disabled="loading" @click="load">
-        <RefreshCcw :class="{ 'animate-spin': loading }" />刷新
-      </button>
+      <div class="head-actions">
+        <button
+          class="btn"
+          :aria-expanded="access"
+          aria-controls="transport-access"
+          @click="access = !access"
+        >
+          <RadioTower />
+          接入信息
+        </button>
+        <button class="btn" :disabled="loading" @click="load()">
+          <RefreshCcw :class="{ 'animate-spin': loading }" />
+          刷新
+        </button>
+        <RouterLink class="btn btn-primary" :to="{ name: 'transport-device-new', query: route.query }">
+          <Plus />
+          添加部标设备
+        </RouterLink>
+      </div>
     </header>
-
-    <div v-if="loadError" class="warning-box mb-4" role="alert">
-      <ShieldAlert /><span>{{ loadError }}</span><button class="btn btn-sm ml-auto" @click="load">重试</button>
+    <div v-if="error" role="alert" class="warning-box mb-4">
+      {{ error }}
+      <button class="btn btn-sm ml-auto" @click="load()">重试</button>
     </div>
-
-    <section class="device-summary transport-summary" aria-label="部标设备统计">
-      <div><span>设备</span><strong>{{ transportRows.length }}</strong></div>
-      <div><span>在线</span><strong>{{ transportRows.filter((item) => item.is_online).length }}</strong></div>
-      <div><span>离线</span><strong>{{ transportRows.filter((item) => !item.is_online).length }}</strong></div>
-      <div><span>通道</span><strong>{{ transportRows.reduce((sum, item) => sum + Number(item.channels || 0), 0) }}</strong></div>
+    <div v-if="directory && !directory.enabled" class="warning-box mb-4" role="status">
+      {{
+        directory.warning ||
+        '尚未开启部标监听，可先建档。请在配置文件 [Server.Transport] 中设置端口并重启应用。'
+      }}
+    </div>
+    <section id="transport-access" v-show="access" class="card card-pad mb-4" aria-label="接入信息">
+      <div v-if="directory" class="button-row">
+        <strong>JT/T 808 信令</strong>
+        <span>{{ directory.enabled ? `TCP ${directory.signal_port}` : '未启用' }}</span>
+        <strong>JT/T 1078 媒体</strong>
+        <span>
+          {{
+            directory.enabled && directory.media_port
+              ? `TCP ${directory.media_ip}:${directory.media_port}`
+              : '未启用'
+          }}
+        </span>
+      </div>
+      <p class="card-sub">
+        先用终端号码和终端 ID 建档，再将终端连接到平台的信令端口。媒体地址须能从终端访问。
+      </p>
     </section>
-
+    <section class="device-summary" aria-label="部标设备统计">
+      <div>
+        <span>设备</span>
+        <strong>{{ rows.length }}</strong>
+      </div>
+      <div>
+        <span>在线</span>
+        <strong class="text-green-700">{{ online }}</strong>
+      </div>
+      <div>
+        <span>离线 / 待接入</span>
+        <strong class="text-red-700">{{ rows.length - online }}</strong>
+      </div>
+      <div>
+        <span>通道</span>
+        <strong>{{ rows.reduce((n, t) => n + t.channels, 0) }}</strong>
+      </div>
+    </section>
     <section class="card table-card">
       <div class="toolbar">
-        <label class="field"><Search /><input v-model="query" class="input" aria-label="搜索部标设备" placeholder="搜索名称、终端编号或地址" /></label>
-        <span class="toolbar-spacer" /><span class="section-note" aria-live="polite">本页 {{ pagedRows.length }} / 共 {{ filtered.length }} 台</span>
+        <label class="field">
+          <Search />
+          <input
+            class="input"
+            v-model="query"
+            type="search"
+            aria-label="搜索部标设备"
+            placeholder="搜索名称、车牌、号码或地址"
+          />
+        </label>
+        <select class="select" aria-label="按在线状态筛选" v-model="status">
+          <option value="all">全部状态</option>
+          <option value="online">在线</option>
+          <option value="offline">离线及待接入</option>
+        </select>
+        <select class="select" aria-label="按协议版本筛选" v-model="version">
+          <option value="all">全部版本</option>
+          <option value="2013">2013</option>
+          <option value="2019">2019</option>
+        </select>
+        <button v-if="hasFilters" class="btn btn-sm filter-reset" @click="clearFilters">
+          <X />
+          清除筛选
+        </button>
+        <span class="toolbar-spacer" />
+        <span class="section-note" aria-live="polite">
+          本页 {{ paged.length }} 台 · 匹配 {{ filtered.length }} 台
+        </span>
       </div>
-      <div v-if="loading" class="empty-state"><RefreshCcw class="mx-auto mb-3 animate-spin" />正在加载部标设备…</div>
-      <div v-else-if="!filtered.length" class="empty-state empty-action transport-empty">
-        <span class="empty-state-icon"><Truck /></span>
-        <strong>{{ transportRows.length ? "没有符合搜索条件的部标设备" : "当前后端尚未接入部标设备" }}</strong>
-        <span>{{ transportRows.length ? "清空搜索条件后可恢复全部设备。" : "当前后端尚未开放 JT/T 808、JT/T 1078 设备接入；接口开放后，设备会自动显示在此页面。" }}</span>
-        <div class="capability-strip" aria-label="计划支持的部标能力">
-          <span><RadioTower />JT/T 808 信令</span><span><RadioTower />JT/T 1078 音视频</span><span><RadioTower />车辆与通道目录</span>
+      <div class="table-wrap">
+        <table class="data-table gb-device-data-table">
+          <thead>
+            <tr>
+              <th
+                v-for="label in [
+                  '设备名称 / 号码',
+                  '状态',
+                  '通道数',
+                  '接入链路',
+                  '车牌 / 终端 ID',
+                  '最近活动',
+                  '协议版本',
+                  '操作',
+                ]"
+                :key="label"
+                scope="col"
+              >
+                {{ label }}
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="t in paged" :key="t.sim">
+              <td data-label="设备名称 / 号码">
+                <div class="row-title compact">
+                  <span>
+                    <RouterLink class="resource-name-link" :to="detail(t.sim)">{{ t.name }}</RouterLink>
+                    <small class="mono">{{ t.sim }}</small>
+                  </span>
+                </div>
+              </td>
+              <td data-label="状态">
+                <span class="status" :class="terminalState(t).tone">{{ terminalState(t).label }}</span>
+              </td>
+              <td data-label="通道数">{{ t.channels }} 路</td>
+              <td data-label="接入链路">
+                <span class="stacked-value">
+                  <strong class="mono">{{ t.peer || '—' }}</strong>
+                  <small>JT/T 808 · TCP</small>
+                </span>
+              </td>
+              <td data-label="车牌 / 终端 ID">
+                <span class="stacked-value">
+                  <strong>{{ t.plate || '—' }}</strong>
+                  <small>{{ t.serial }}</small>
+                </span>
+              </td>
+              <td data-label="最近活动">
+                <span class="stacked-value">
+                  <strong :title="t.last_seen ? formatDate(t.last_seen * 1000) : ''">
+                    通信 {{ relativeTime(t.last_seen ? t.last_seen * 1000 : undefined) }}
+                  </strong>
+                  <small :title="t.positioned ? `${t.latitude}, ${t.longitude}` : ''">
+                    {{ t.positioned ? `已定位 · ${t.speed} km/h` : t.position_at ? '未定位' : '暂无位置' }}
+                  </small>
+                </span>
+              </td>
+              <td data-label="协议版本">
+                <strong>{{ terminalVersion(t) }}</strong>
+              </td>
+              <td data-label="操作">
+                <div class="device-row-actions">
+                  <RouterLink
+                    class="device-row-action"
+                    :to="detail(t.sim, 'position')"
+                    :aria-label="`查看${t.name}的位置`"
+                    title="车辆位置"
+                  >
+                    <LocateFixed aria-hidden="true" />
+                  </RouterLink>
+                  <RouterLink
+                    class="device-row-action"
+                    :to="detail(t.sim)"
+                    :aria-label="`查看${t.name}的通道`"
+                    title="进入设备 · 通道资源"
+                  >
+                    <ChevronRight aria-hidden="true" />
+                  </RouterLink>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        <div v-if="loading && !directory" class="empty-state" role="status">正在加载部标设备…</div>
+        <div v-else-if="!filtered.length && !error" class="empty-state empty-action">
+          <Truck />
+          <strong>{{ rows.length ? '没有符合当前条件的部标设备' : '当前环境尚未接入部标设备' }}</strong>
+          <button class="btn" v-if="rows.length" @click="clearFilters">清除筛选</button>
+          <RouterLink
+            v-else
+            class="btn btn-primary"
+            :to="{ name: 'transport-device-new', query: route.query }"
+          >
+            <Plus />
+            添加部标设备
+          </RouterLink>
         </div>
       </div>
-      <div v-else class="table-wrap">
-        <table class="data-table device-data-table">
-          <thead><tr><th>名称</th><th>终端编号</th><th>地址</th><th>协议</th><th>通道数</th><th>状态</th><th>操作</th></tr></thead>
-          <tbody><tr v-for="device in pagedRows" :key="device.id"><td>{{ device.name || "未命名设备" }}</td><td class="mono">{{ device.device_id || device.id }}</td><td class="mono">{{ device.address || [device.ip, device.port].filter(Boolean).join(":") || "—" }}</td><td>{{ device.type }}</td><td>{{ device.channels || 0 }} 路</td><td><span class="status" :class="device.is_online ? 'online' : 'offline'">{{ device.is_online ? "在线" : "离线" }}</span></td><td><RouterLink class="btn btn-sm" :to="`/transport-devices/${encodeURIComponent(device.id)}`">详情</RouterLink></td></tr></tbody>
-        </table>
-      </div>
-      <ListPagination v-model:size="pageSize" label="部标设备分页" :page="currentPage" :total="filtered.length" :disabled="loading" @change="currentPage = $event" />
+      <ListPagination
+        v-model:size="size"
+        label="部标设备分页"
+        :page="page"
+        :total="filtered.length"
+        :disabled="loading || !directory"
+        @change="page = $event"
+      />
     </section>
   </main>
 </template>

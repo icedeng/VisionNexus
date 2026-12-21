@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { channelListName } from "../utils/channelAccess";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { Component } from "vue";
 import { RouterLink, RouterView, useRoute, useRouter } from "vue-router";
@@ -23,6 +24,7 @@ import {
   ShieldEllipsis,
   Siren,
   SlidersHorizontal,
+  Truck,
   UploadCloud,
   Video,
   X,
@@ -81,6 +83,7 @@ const nav: { label: string; collapsible?: boolean; items: NavItem[] }[] = [
     items: [
       { name: "devices", label: "国标设备", icon: Camera },
       { name: "onvif-devices", label: "ONVIF 设备", icon: Network },
+      { name: "transport-devices", label: "部标设备", icon: Truck },
       { name: "push-streams", label: "RTMP 推流", icon: UploadCloud },
       { name: "pull-streams", label: "RTSP 拉流", icon: RadioTower },
     ],
@@ -112,7 +115,9 @@ function active(name: string) {
     route.name === name ||
     (route.name === "access-gateway-detail" && name === "access-gateways") ||
     (route.name === "device-detail" && name === "devices") ||
-    (route.name === "channel-detail" && name === "devices") ||
+    (name === "transport-devices" && route.path.startsWith("/transport-devices/")) ||
+    (route.name === "onvif-device-detail" && name === "onvif-devices") ||
+    (route.name === "channel-detail" && name === channelListName(String(route.params.id))) ||
     (route.name === "media-server-detail" && name === "media-servers") ||
     (route.name === "open-platform-detail" && name === "open-platform")
   );

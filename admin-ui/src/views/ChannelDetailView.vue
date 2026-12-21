@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { canPreview, channelListName, channelStatus } from "../utils/channelAccess";
 import { sightCoreChannel } from "../features/sightcore/navigation";
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from "vue-router";
@@ -45,6 +46,7 @@ import { useUiStore } from "../stores/ui";
 import SnapshotWorkspace from "../components/SnapshotWorkspace.vue";
 import type { CaptureRecord } from "../types/api";
 import StreamPlayer from "../components/StreamPlayer.vue";
+import StopStreamDialog from "../components/StopStreamDialog.vue";
 import ModalDialog from "../components/ModalDialog.vue";
 import ChannelRecordingsWorkspace from "../components/ChannelRecordingsWorkspace.vue";
 import ChannelPTZPanel from "../components/ChannelPTZPanel.vue";
@@ -60,6 +62,8 @@ const loadError = ref("");
 const channel = ref<ApiChannel | null>(null);
 const device = ref<ApiDevice | null>(null);
 const play = ref<PlayResult | null>(null);
+const livePlayer = ref<InstanceType<typeof StreamPlayer>>();
+const stopTarget = ref<ApiChannel | null>(null);
 const snapshotUrl = ref("");
 const captureWorkspace = ref<InstanceType<typeof SnapshotWorkspace>>();
 const recordMode = ref("none");
@@ -84,7 +88,7 @@ const activeTab = ref<ChannelTab>(route.query.tab === "snapshots" ? "snapshots" 
 const liveProtocolPriority: StreamProtocol[] = ["ws-flv", "http-flv", "webrtc", "hls"];
 let loadSequence = 0;
 
-const detailTabs = [
+const allDetailTabs = [
   { id: "live" as const, label: "实时值守", description: "预览与控制", icon: Video },
   { id: "recordings" as const, label: "录像与回看", description: "策略与录像目录", icon: Film },
   { id: "snapshots" as const, label: "抓拍与计划", description: "图片与定时抓拍", icon: Camera },
@@ -172,6 +176,8 @@ const protocol = computed(() =>
   )
 );
 const isGb = computed(() => protocol.value === "GB28181");
+const gbStreaming = computed(() => previewReady.value || channel.value?.stream_status === "streaming");
+const detailTabs = computed(() => allDetailTabs.filter(tab => tab.id !== "gb" || isGb.value));
 const boundMediaServerId = computed(() => channel.value?.config?.media_server_id?.trim() || "local");
 const boundMediaServer = computed(() => mediaServers.value.find((item) => item.id === boundMediaServerId.value));
 const boundMediaServerState = computed(() => {
@@ -192,7 +198,8 @@ const mediaBindingDisabledReason = computed(() => {
   if (resourceErrors.media) return resourceErrors.media;
   return "";
 });
-const canUseRealtime = computed(() => Boolean(channel.value?.is_online) && !actionLoading.value);
+const previewReady = ref(false);
+const canUseRealtime = computed(() => (Boolean(channel.value?.is_online) || previewReady.value) && !actionLoading.value);
 const gbCapabilityDeclaration = computed<string[] | undefined>(() => {
   const deviceCapabilities = device.value?.ext?.gb_version_capabilities;
   if (Array.isArray(deviceCapabilities)) return deviceCapabilities;
@@ -444,13 +451,17 @@ const previousRoute = computed(() => {
   if (!resolved.matched.length || resolved.name === "login" || resolved.name === "channel-detail") return null;
   return resolved;
 });
-const backLabel = computed(() =>
-  previousRoute.value?.meta.title ? `返回${String(previousRoute.value.meta.title)}` : "返回国标设备"
-);
+const onvifChannel = computed(() => protocol.value === "ONVIF" || (!channel.value && String(route.params.id).startsWith("pr")));
+const onvifDeviceRoute = computed(() => onvifChannel.value && channel.value?.did
+  ? { name: "onvif-device-detail", params: { id: channel.value.did }, query: { channel: channel.value.id } }
+  : null);
+const resourceList = computed(() => router.resolve({ name: channelListName(String(route.params.id)) }));
+const backLabel = computed(() => `返回${previousRoute.value?.meta.title || resourceList.value.meta.title}`);
+const statusLabel = computed(() => channel.value && (previewReady.value && protocol.value === "RTSP" ? "拉流中" : channelStatus(channel.value)));
 
 function goBack() {
   if (previousRoute.value) router.back();
-  else router.push("/devices");
+  else router.push(resourceList.value.fullPath);
 }
 
 function selectTab(tab: ChannelTab) {
@@ -458,19 +469,23 @@ function selectTab(tab: ChannelTab) {
 }
 
 async function onTabKeydown(event: KeyboardEvent, index: number) {
+  const tabs = detailTabs.value;
   let nextIndex = index;
-  if (event.key === "ArrowRight") nextIndex = (index + 1) % detailTabs.length;
-  else if (event.key === "ArrowLeft") nextIndex = (index - 1 + detailTabs.length) % detailTabs.length;
+  if (event.key === "ArrowRight") nextIndex = (index + 1) % tabs.length;
+  else if (event.key === "ArrowLeft") nextIndex = (index - 1 + tabs.length) % tabs.length;
   else if (event.key === "Home") nextIndex = 0;
-  else if (event.key === "End") nextIndex = detailTabs.length - 1;
+  else if (event.key === "End") nextIndex = tabs.length - 1;
   else return;
   event.preventDefault();
-  activeTab.value = detailTabs[nextIndex].id;
+  activeTab.value = tabs[nextIndex].id;
   await nextTick();
   document.getElementById(`channel-tab-${activeTab.value}`)?.focus();
 }
 
 function clearContext() {
+  stopTarget.value = null;
+  if (actionLoading.value === "开始预览") actionLoading.value = "";
+  previewReady.value = false;
   channel.value = null;
   device.value = null;
   play.value = null;
@@ -536,7 +551,7 @@ async function load() {
   loading.value = true;
   loadError.value = "";
   try {
-    const { data } = await api.channel(id);
+    const { data } = await api.channel(id, channelListName(id) === "devices");
     if (sequence !== loadSequence) return;
     if (!data?.id) throw new Error("通道不存在或响应格式错误");
     channel.value = data;
@@ -545,7 +560,7 @@ async function load() {
     voiceForm.mediaServerId = selectedMediaServerId.value;
     recordMode.value = data.ext?.record_mode || "none";
 
-    void restoreHistoryState(data.id, sequence);
+    if (isGb.value) void restoreHistoryState(data.id, sequence);
     void loadMediaServers(sequence);
     if (data.did) {
       api.device(data.did).then(
@@ -618,15 +633,51 @@ async function runAction(name: string, fn: () => Promise<unknown>) {
 }
 
 async function startPlay() {
-  if (!channel.value || actionLoading.value) return;
+  if (!channel.value || actionLoading.value || stopTarget.value) return;
+  const sequence = loadSequence;
+  previewReady.value = false;
   actionLoading.value = "开始预览";
   try {
-    play.value = (await api.play(channel.value.id)).data || null;
-    ui.toast("实时流已建立");
+    const { data } = await api.play(channel.value.id);
+    if (sequence !== loadSequence) return;
+    play.value = data || null;
+    ui.toast("已获取播放地址");
   } catch (cause) {
-    ui.toast(errorMessage(cause, "实时流建立失败"));
+    if (sequence === loadSequence) ui.toast(errorMessage(cause, "实时流建立失败"));
   } finally {
-    actionLoading.value = "";
+    if (sequence === loadSequence) actionLoading.value = "";
+  }
+}
+
+async function disconnectLivePreview(id: string) {
+  if (channel.value?.id !== id || !play.value) return;
+  // 必须先销毁播放器再通知设备，否则断流时播放器重连会触发按需点播。
+  const closing = livePlayer.value?.destroy();
+  if (previewReady.value) channel.value.stream_status = "streaming";
+  play.value = null;
+  previewReady.value = false;
+  await closing;
+}
+
+function updateStreamStatus(latest: ApiChannel) {
+  if (channel.value?.id !== latest.id) return;
+  channel.value.stream_status = latest.stream_status;
+  channel.value.is_playing = latest.is_playing;
+}
+
+async function onPreviewEnded(message?: string) {
+  previewReady.value = false;
+  if (message) ui.toast(message);
+  const current = channel.value;
+  const source = play.value;
+  if (!isGb.value || !current || !source) return;
+  // 播放器断开时设备可能仍在推流，重新核对媒体节点，避免沿用打开页面时的状态。
+  current.stream_status = "unknown";
+  try {
+    const { data } = await api.channel(current.id, true);
+    if (channel.value === current && play.value === source) updateStreamStatus(data);
+  } catch {
+    // 无法确认推流时保持隐藏。
   }
 }
 
@@ -641,6 +692,8 @@ async function saveMediaServerBinding() {
   };
   voiceForm.mediaServerId = mediaServerId;
   play.value = null;
+  previewReady.value = false;
+  channel.value.stream_status = "unknown";
 }
 
 async function copyPlayAddress(url: string) {
@@ -1055,14 +1108,15 @@ watch([supportsVoiceTalk, supportsStandardVoiceTalk, supportsVoiceBroadcast], ([
           <div class="min-w-0">
             <div class="device-command-title">
               <h1>{{ channel.name || "未命名通道" }}</h1>
-              <span class="status" :class="channel.is_online ? 'online' : 'offline'">{{ channel.is_online ? "在线" : "离线" }}</span>
-              <span v-if="channel.is_playing" class="status online">直播中</span>
+              <span class="status" :class="channel.is_online || previewReady ? 'online' : canPreview(channel) ? '' : 'offline'">{{ statusLabel }}</span>
+              <span v-if="isGb ? gbStreaming : channel.is_playing" class="status online">直播中</span>
               <span class="resource-secondary">{{ protocol }}<span v-if="isGb" :title="`有效版本：${gbVersionLabel}`"> · {{ gbVersionLabel }}</span></span>
             </div>
             <div class="device-command-meta">
               <span class="mono">{{ channel.channel_id || channel.id }}</span>
               <span v-if="isGb"><Server />媒体节点 {{ boundMediaServerId }}</span>
-              <RouterLink v-if="channel.did" :to="`/devices/${encodeURIComponent(channel.did)}`">
+              <span v-if="streamConfigRoute"><Server />{{ device?.name || channel.did || "虚拟设备" }}</span>
+              <RouterLink v-else-if="channel.did" :to="onvifDeviceRoute || `/devices/${encodeURIComponent(channel.did)}`">
                 <Camera />{{ device?.name || channel.device_id || "所属设备" }}
               </RouterLink>
               <span v-else><Camera />{{ device?.name || channel.device_id || "未关联设备" }}</span>
@@ -1093,23 +1147,31 @@ watch([supportsVoiceTalk, supportsStandardVoiceTalk, supportsVoiceBroadcast], ([
       </div>
 
       <section v-show="activeTab === 'snapshots'" id="channel-panel-snapshots" class="channel-detail-section card form-section" role="tabpanel" aria-labelledby="channel-tab-snapshots" tabindex="0">
-        <SnapshotWorkspace ref="captureWorkspace" :channel-id="channel.id" :disabled="!channel.is_online" @captured="captureSaved" @changed="refreshCaptureCover" />
+        <SnapshotWorkspace ref="captureWorkspace" :channel-id="channel.id" :disabled="!channel.is_online && !previewReady" @captured="captureSaved" @changed="refreshCaptureCover" />
       </section>
 
       <section v-if="activeTab === 'live'" id="channel-panel-live" class="channel-detail-section" role="tabpanel" aria-labelledby="channel-tab-live" tabindex="0">
-        <div class="channel-live-grid">
+        <div class="channel-live-grid" :class="{ 'stream-preview': streamConfigRoute }">
           <article class="card video-workspace channel-video-workspace">
             <div class="video-tile !border-0 !aspect-video">
-              <StreamPlayer :result="play" :poster="snapshotUrl" :autoplay="Boolean(play)" :protocol-priority="liveProtocolPriority" :loading="actionLoading === '开始预览'" loading-text="正在开始预览…" idle-action="开始预览" :idle-hint="channel.is_online ? '点击开始预览，查看实时画面' : '通道离线，暂时无法预览'" :disabled="!channel.is_online || Boolean(actionLoading)" @request-play="startPlay" @retry="startPlay" @error="(message) => ui.toast(message)" />
-              <span class="video-meta"><span class="status" :class="channel.is_online ? 'online' : 'offline'">{{ channel.is_online ? "在线" : "离线" }}</span><span v-if="recordMode !== 'none'" class="rec">REC</span></span>
+              <StreamPlayer ref="livePlayer" :result="play" :poster="snapshotUrl" :autoplay="Boolean(play)" :protocol-priority="liveProtocolPriority" :loading="actionLoading === '开始预览'" loading-text="正在开始预览…" idle-action="开始预览" :idle-hint="canPreview(channel) ? '点击开始预览，查看实时画面' : `${statusLabel}，暂时无法预览`" :disabled="!canPreview(channel) || Boolean(actionLoading) || !!stopTarget" @request-play="startPlay" @retry="startPlay" @ready="previewReady = true" @ended="onPreviewEnded()" @error="onPreviewEnded" />
+              <span class="video-meta"><span class="status" :class="channel.is_online || previewReady ? 'online' : canPreview(channel) ? '' : 'offline'">{{ statusLabel }}</span><span v-if="recordMode !== 'none'" class="rec">REC</span></span>
             </div>
             <div class="video-foot channel-video-foot">
               <div class="stream-context">
-                <strong>{{ playAddresses.length ? "实时流已建立" : channel.is_online ? "尚未开始预览" : "通道离线，暂时无法预览" }}</strong>
+                <strong>{{ previewReady ? "正在预览" : playAddresses.length ? "已获取播放地址" : canPreview(channel) ? "尚未开始预览" : `${statusLabel}，暂时无法预览` }}</strong>
                 <span v-if="play">可在播放器中调节音量或切换全屏</span>
               </div>
               <div class="stream-actions">
-                <button v-if="play" class="stream-link stream-primary" type="button" :disabled="!channel.is_online || Boolean(actionLoading)" @click="startPlay"><LoaderCircle v-if="actionLoading === '开始预览'" class="animate-spin" /><Video v-else />重新预览</button>
+                <button v-if="play" class="stream-link stream-primary" type="button" :disabled="!canPreview(channel) || Boolean(actionLoading)" @click="startPlay"><LoaderCircle v-if="actionLoading === '开始预览'" class="animate-spin" /><Video v-else />重新预览</button>
+                <button
+                  v-if="isGb && gbStreaming"
+                  class="stream-link stop-stream"
+                  type="button"
+                  :disabled="!!actionLoading || !!stopTarget"
+                  title="通知设备停止实时推流"
+                  @click="stopTarget = channel"
+                ><Square aria-hidden="true" />停止推流</button>
                 <button class="stream-link" type="button" :disabled="!canUseRealtime" @click="refreshSnapshot"><Aperture />抓拍</button>
               </div>
             </div>
@@ -1132,7 +1194,7 @@ watch([supportsVoiceTalk, supportsStandardVoiceTalk, supportsVoiceBroadcast], ([
             </div>
           </details>
 
-          <aside class="control-stack channel-control-stack">
+          <aside v-if="!streamConfigRoute" class="control-stack channel-control-stack">
             <ChannelPTZPanel
               :key="channel.id"
               :channel="channel"
@@ -1145,7 +1207,7 @@ watch([supportsVoiceTalk, supportsStandardVoiceTalk, supportsVoiceBroadcast], ([
               @invalid="ui.toast($event)"
             />
 
-            <details class="card control-panel resource-disclosure">
+            <details v-if="isGb" class="card control-panel resource-disclosure">
               <summary><span><Mic aria-hidden="true" />语音对讲与广播</span></summary>
               <div class="resource-disclosure-body">
                 <div class="form-grid">
@@ -1179,6 +1241,9 @@ watch([supportsVoiceTalk, supportsStandardVoiceTalk, supportsVoiceBroadcast], ([
 
       <section v-else-if="activeTab === 'recordings'" id="channel-panel-recordings" class="channel-detail-section" role="tabpanel" aria-labelledby="channel-tab-recordings" tabindex="0">
         <ChannelRecordingsWorkspace :channel="channel" :is-gb="isGb" v-model:record-mode="recordMode" :busy="Boolean(actionLoading)" :history-active="historyActive" @save="saveRecordMode" @play-device="playDeviceRange">
+          <template #device-link>
+            <RouterLink v-if="onvifDeviceRoute" class="btn" :to="onvifDeviceRoute">前往设备详情查询录像</RouterLink>
+          </template>
           <template #advanced>
           <article class="history-session-card">
             <div class="card-head"><div><h3 class="card-title">自定义设备会话</h3><p class="card-sub">常规回放请直接选择上方录像时段；此处用于自定义范围和设备录像下载。</p></div><Gauge /></div>
@@ -1218,9 +1283,8 @@ watch([supportsVoiceTalk, supportsStandardVoiceTalk, supportsVoiceBroadcast], ([
         </ChannelRecordingsWorkspace>
       </section>
 
-      <section v-else-if="activeTab === 'gb'" id="channel-panel-gb" class="channel-detail-section" role="tabpanel" aria-labelledby="channel-tab-gb" tabindex="0">
+      <section v-else-if="isGb && activeTab === 'gb'" id="channel-panel-gb" class="channel-detail-section" role="tabpanel" aria-labelledby="channel-tab-gb" tabindex="0">
         <div class="detail-section-head"><div><h2>国标扩展业务</h2><p>按设备实际协议档案执行查询、控制、2022 抓拍和升级任务。</p></div><span class="protocol-tag blue">{{ effectiveGbVersion || "版本未知" }}</span></div>
-        <div v-if="!isGb" class="warning-box"><ShieldAlert /><span>当前通道不是 GB28181 通道，以下操作不可用。</span></div>
         <div class="channel-recording-grid">
           <article class="card form-section">
             <div class="card-head"><div><h3 class="card-title">设备查询</h3><p class="card-sub">标准查询按版本和设备能力门禁；厂商兼容项单独标识</p></div><Search /></div>
@@ -1296,8 +1360,8 @@ watch([supportsVoiceTalk, supportsStandardVoiceTalk, supportsVoiceBroadcast], ([
       </section>
 
       <section v-else-if="activeTab === 'technical'" id="channel-panel-technical" class="channel-detail-section" role="tabpanel" aria-labelledby="channel-tab-technical" tabindex="0">
-        <div class="channel-technical-layout">
-          <article class="card card-pad"><dl class="channel-technical-grid"><div><dt>协议</dt><dd>{{ protocol }}</dd></div><div v-if="isGb"><dt>有效版本</dt><dd><span class="protocol-tag blue">{{ gbVersionLabel }}</span></dd></div><div><dt>通道编号</dt><dd class="mono">{{ channel.channel_id || channel.id }}</dd></div><div><dt>所属设备</dt><dd>{{ device?.name || channel.device_id || "—" }}</dd></div><div><dt>设备 ID</dt><dd class="mono">{{ channel.did || channel.device_id || "—" }}</dd></div><div><dt>应用 / 流</dt><dd class="mono">{{ channel.app || "—" }} / {{ channel.stream || "—" }}</dd></div><div><dt>媒体节点</dt><dd><span class="status" :class="boundMediaServerState.tone">{{ boundMediaServerId }} · {{ boundMediaServerState.label }}</span></dd></div><div><dt>更新时间</dt><dd>{{ formatDate(channel.updated_at) }}</dd></div></dl><details v-if="playAddresses.length" class="detail-raw-card mt-4"><summary><Link2 />查看全部播放地址（{{ playAddresses.length }}）</summary><div class="technical-link-list"><a v-for="item in playAddresses" :key="item.url" :href="item.url" target="_blank" rel="noreferrer"><strong>{{ item.label }}</strong><span class="mono">{{ item.url }}</span></a></div></details></article>
+        <div class="channel-technical-layout" :class="{ 'stream-preview': streamConfigRoute }">
+          <article class="card card-pad"><dl class="channel-technical-grid"><div><dt>协议</dt><dd>{{ protocol }}</dd></div><div v-if="isGb"><dt>有效版本</dt><dd><span class="protocol-tag blue">{{ gbVersionLabel }}</span></dd></div><div><dt>通道编号</dt><dd class="mono">{{ channel.channel_id || channel.id }}</dd></div><div><dt>所属设备</dt><dd>{{ device?.name || channel.device_id || channel.did || "—" }}</dd></div><div><dt>设备 ID</dt><dd class="mono">{{ channel.did || channel.device_id || "—" }}</dd></div><div><dt>应用 / 流</dt><dd class="mono">{{ channel.app || "—" }} / {{ channel.stream || "—" }}</dd></div><div><dt>媒体节点</dt><dd><span class="status" :class="boundMediaServerState.tone">{{ boundMediaServerId }} · {{ boundMediaServerState.label }}</span></dd></div><div><dt>更新时间</dt><dd>{{ formatDate(channel.updated_at) }}</dd></div></dl><details v-if="playAddresses.length" class="detail-raw-card mt-4"><summary><Link2 />查看全部播放地址（{{ playAddresses.length }}）</summary><div class="technical-link-list"><a v-for="item in playAddresses" :key="item.url" :href="item.url" target="_blank" rel="noreferrer"><strong>{{ item.label }}</strong><span class="mono">{{ item.url }}</span></a></div></details></article>
 
           <article v-if="isGb" class="card form-section media-binding-card">
             <div class="card-head"><div><h3 class="card-title">媒体节点路由</h3><p class="card-sub">直播、回放、下载、快照、语音与级联媒体共用此绑定</p></div><Server /></div>
@@ -1310,6 +1374,7 @@ watch([supportsVoiceTalk, supportsStandardVoiceTalk, supportsVoiceBroadcast], ([
         </div>
       </section>
     </template>
+    <StopStreamDialog v-model="stopTarget" :before-stop="disconnectLivePreview" @status="updateStreamStatus" />
     <ModalDialog :open="historyPlayerOpen" :title="`${channel?.name || '通道'} · 设备本地录像回放`" :description="`${historyForm.startAt.replace('T', ' ')} 至 ${historyForm.endAt.replace('T', ' ')}`" size="wide" scroll-body @close="closeHistoryPlayer">
       <div class="media-player-stage">
         <StreamPlayer ref="historyPlayer" :result="historyPlay" :autoplay="Boolean(historyPlay)" :protocol-priority="liveProtocolPriority" :loading="actionLoading === '启动历史会话'" loading-text="正在通知设备推流…" :error="historyPlayerError" idle-hint="回放会话已停止" :disabled="Boolean(actionLoading)" @error="message => historyPlayerError = message" @retry="retryHistoryPlayback" />
@@ -1326,3 +1391,7 @@ watch([supportsVoiceTalk, supportsStandardVoiceTalk, supportsVoiceBroadcast], ([
     </ModalDialog>
   </main>
 </template>
+
+<style scoped>
+.channel-live-grid.stream-preview, .channel-technical-layout.stream-preview { grid-template-columns: minmax(0, 1fr); }
+</style>

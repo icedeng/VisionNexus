@@ -37,7 +37,14 @@ type AccessGateway struct {
 	MaxTransferSessions int    `comment:"A 的网关文件任务总额度"`
 }
 
+type Transport struct {
+	SignalPort int    `comment:"JT/T 808 TCP 端口，0 关闭监听"`
+	MediaPort  int    `comment:"JT/T 1078 TCP 端口，0 关闭预览"`
+	MediaIP    string `comment:"终端可达的媒体接收 IPv4 地址"`
+}
+
 type Server struct {
+	Transport  Transport
 	Debug      bool
 	RTMPSecret string `comment:"rtmp 推流秘钥"`
 

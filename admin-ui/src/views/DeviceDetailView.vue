@@ -28,6 +28,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
+  CircleStop,
   Trash2,
   UploadCloud,
   Wifi,
@@ -38,6 +39,7 @@ import type { ApiChannel, ApiDevice, DeviceHistoryRecord, GBSubscriptionState } 
 import { formatDate, relativeTime } from "../utils/format";
 import { useUiStore } from "../stores/ui";
 import ModalDialog from "../components/ModalDialog.vue";
+import StopStreamDialog from "../components/StopStreamDialog.vue";
 
 const route = useRoute();
 const router = useRouter();
@@ -71,6 +73,7 @@ const loadError = ref("");
 const actionLoading = ref("");
 const device = ref<ApiDevice | null>(null);
 const relatedChannels = ref<ApiChannel[]>([]);
+const stopTarget = ref<ApiChannel | null>(null);
 const channelTotal = ref(0);
 const onlineChannelTotal = ref<number | null>(null);
 const channelPage = ref(1);
@@ -569,6 +572,13 @@ function applyChannelFilters(reset = false) {
   void changeChannelPage(1);
 }
 
+function updateStreamStatus(latest: ApiChannel) {
+  const row = relatedChannels.value.find(item => item.id === latest.id);
+  if (!row) return;
+  row.stream_status = latest.stream_status;
+  row.is_playing = latest.is_playing;
+}
+
 async function changeChannelPage(target: number) {
   if (!device.value || loading.value) return;
   const sequence = ++channelRequestSequence;
@@ -976,7 +986,7 @@ onMounted(load);
               <div v-if="channelError" class="inline-resource-error" role="alert"><span>{{ channelError }}</span><button type="button" class="btn btn-sm" @click="changeChannelPage(channelPage)">重试</button></div>
               <div v-else-if="channelLoading || loading" class="compact-empty" role="status"><LoaderCircle class="animate-spin" /><span>正在加载通道…</span></div>
               <div v-else class="table-wrap">
-                <table class="data-table device-channel-table">
+                <table class="data-table device-channel-table" :class="{ 'gb-channel-actions': isGb }">
                   <caption class="sr-only">设备通道资源，支持在全部通道中按名称、编码和在线状态筛选</caption>
                   <thead><tr><th scope="col">通道名称</th><th scope="col">通道编码</th><th scope="col">在线状态</th><th scope="col" title="媒体节点实际收到的直播流；点击刷新状态更新">推流状态</th><th scope="col">云台能力</th><th scope="col">AI 分析</th><th scope="col" class="resource-actions-cell">操作</th></tr></thead>
                   <tbody>
@@ -988,6 +998,15 @@ onMounted(load);
                       <td data-label="云台能力">{{ channel.ptz_capable ? "声明支持" : "未确认" }}</td>
                       <td data-label="AI 分析"><RouterLink class="resource-name-link" :to="sightCoreChannel(channel.id)" :aria-label="`管理${channel.name || channel.id}的分析任务`">管理分析</RouterLink></td>
                       <td data-label="操作" class="resource-actions-cell"><div class="resource-inline-actions">
+                        <button
+                          v-if="isGb && (!channel.type || channel.type === 'GB28181') && channel.stream_status === 'streaming'"
+                          type="button"
+                          class="device-row-action stop-stream"
+                          :disabled="!!stopTarget || !!actionLoading"
+                          :aria-label="`停止推流 · ${channel.name || channel.channel_id || channel.id}`"
+                          title="停止推流"
+                          @click="stopTarget = channel"
+                        ><CircleStop aria-hidden="true" /></button>
                         <RouterLink class="device-row-action" :to="`/channels/${encodeURIComponent(channel.id)}`" :aria-label="`查看${channel.name || channel.channel_id || '通道'}`" title="进入通道 · 预览与控制"><ChevronRight aria-hidden="true" /></RouterLink>
                       </div></td>
                     </tr>
@@ -1154,6 +1173,7 @@ onMounted(load);
           <div v-else-if="!historyRows.length" class="empty-state">当前仅有最近{{ historyKind === "heartbeat" ? "心跳" : "注册" }}时间，尚无已持久化的明细记录。</div>
         </div>
       </ModalDialog>
+      <StopStreamDialog v-model="stopTarget" @status="updateStreamStatus" />
       <ModalDialog
         :open="deleteOpen"
         title="删除设备及关联通道"

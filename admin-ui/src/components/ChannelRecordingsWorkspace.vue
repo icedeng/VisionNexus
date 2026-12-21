@@ -115,12 +115,18 @@ void loadCloud();
 
 <template>
   <div class="channel-recordings-workspace">
-    <div class="record-source-switch" role="tablist" aria-label="录像存储位置">
+    <div v-if="isGb" class="record-source-switch" role="tablist" aria-label="录像存储位置">
       <button v-for="item in sourceOptions" :id="`record-source-${item.id}`" :key="item.id" type="button" role="tab" :aria-selected="source === item.id" :aria-controls="`record-source-panel-${item.id}`" :tabindex="source === item.id ? 0 : -1" :class="{ active: source === item.id }" @click="setSource(item.id)" @keydown="sourceKeydown"><component :is="item.icon" aria-hidden="true" />{{ item.label }}</button>
     </div>
 
-    <div v-show="source === 'cloud'" id="record-source-panel-cloud" role="tabpanel" aria-labelledby="record-source-cloud" class="record-source-panel">
-      <div class="record-source-heading"><div><h2>平台云端录像</h2><p>保存在平台服务器上的录像，可直接回看或下载。</p></div><RouterLink class="btn" :to="`/recordings?channel=${encodeURIComponent(channel.id)}`">进入录像中心</RouterLink></div>
+    <div v-show="!isGb || source === 'cloud'" id="record-source-panel-cloud" :role="isGb ? 'tabpanel' : undefined" :aria-labelledby="isGb ? 'record-source-cloud' : undefined" class="record-source-panel">
+      <div class="record-source-heading">
+        <div><h2>平台云端录像</h2><p>保存在平台服务器上的录像，可直接回看或下载。</p></div>
+        <div class="head-actions">
+          <slot name="device-link" />
+          <RouterLink class="btn" :to="`/recordings?channel=${encodeURIComponent(channel.id)}`">进入录像中心</RouterLink>
+        </div>
+      </div>
       <div class="cloud-recording-policy">
         <div><strong>云端录制</strong><span class="status" :class="savedMode === 'always' ? 'online' : ''">{{ savedMode === 'always' ? '持续录制中' : '未开启' }}</span><p>手动开启后持续录制，关闭页面不会停止；停止后保留已有录像。</p></div>
         <div class="cloud-policy-actions"><label class="sr-only" for="cloud-record-mode">云端录像开关</label><select id="cloud-record-mode" class="select" :value="recordMode" :disabled="busy" @change="emit('update:recordMode', ($event.target as HTMLSelectElement).value)"><option value="none">不录制</option><option value="always">持续录制</option></select><button class="btn" :class="{ 'btn-primary': modeChanged }" type="button" :disabled="busy || !modeChanged" @click="emit('save')"><LoaderCircle v-if="busy" class="animate-spin" /><Save v-else />保存设置</button></div>
@@ -128,12 +134,12 @@ void loadCloud();
       <form class="record-list-toolbar" @submit.prevent="changeCloudDate"><label class="record-date-field"><span>录像日期</span><input v-model="cloudDate" class="input plain" type="date" :max="today" @change="changeCloudDate" /></label><button v-if="cloudDate" class="btn" type="button" @click="cloudDate = ''; changeCloudDate()">全部日期</button><span class="record-list-summary">{{ cloudDate || '全部日期 · 最新在前' }}<span v-if="!cloudError"> · 共 {{ cloudTotal }} 段</span></span><button class="btn" type="button" :disabled="cloudLoading" @click="loadCloud"><RefreshCw :class="{ 'animate-spin': cloudLoading }" />刷新</button></form>
       <div v-if="cloudError" class="inline-resource-error" role="alert"><span>{{ cloudError }}</span><button class="btn btn-sm" @click="loadCloud">重试</button></div>
       <div v-else-if="cloudLoading" class="empty-state" role="status"><LoaderCircle class="animate-spin" />正在读取云端录像…</div>
-      <div v-else-if="!cloudItems.length" class="empty-state"><Cloud /><strong>{{ cloudDate ? '当天没有云端录像' : '暂无云端录像' }}</strong><p>{{ cloudDate ? '可切换日期或查看全部日期。' : '开启云端录制后，完成的录像片段会显示在这里。设备存储中的录像请切换到「设备本地录像」。' }}</p></div>
+      <div v-else-if="!cloudItems.length" class="empty-state"><Cloud /><strong>{{ cloudDate ? '当天没有云端录像' : '暂无云端录像' }}</strong><p>{{ cloudDate ? '可切换日期或查看全部日期。' : '开启云端录制后，完成的录像片段会显示在这里。' }}<template v-if="isGb && !cloudDate">设备存储中的录像请切换到「设备本地录像」。</template></p></div>
       <div v-else class="table-wrap"><table class="data-table channel-records-table"><thead><tr><th>开始时间</th><th>结束时间</th><th>时长</th><th>大小</th><th class="text-right">操作</th></tr></thead><tbody><tr v-for="record in cloudItems" :key="record.id"><td data-label="开始时间">{{ formatDate(record.started_at) }}<small class="section-note"> · 节点 {{ record.media_server_id || '归属待确认' }}</small></td><td data-label="结束时间">{{ formatDate(record.ended_at) }}</td><td data-label="时长">{{ record.duration ? durationLabel(0, Math.round(record.duration)) : '—' }}</td><td data-label="大小">{{ formatBytes(record.size) }}</td><td data-label="操作"><div class="row-actions"><button class="btn btn-sm" :disabled="record.delete_flag || !record.path" @click="playCloud(record)"><Play />播放</button><a class="device-row-action" :href="api.recordingDownloadUrl(record.id)" download :aria-label="`下载 ${formatDate(record.started_at)} 的云端录像`" title="下载录像"><Download /></a></div></td></tr></tbody></table></div>
       <ListPagination v-model:size="cloudPageSize" label="云端录像分页" :page="cloudPage" :total="cloudTotal" :disabled="cloudLoading" @change="cloudPaging" />
     </div>
 
-    <div v-show="source === 'device'" id="record-source-panel-device" role="tabpanel" aria-labelledby="record-source-device" class="record-source-panel">
+    <div v-if="isGb" v-show="source === 'device'" id="record-source-panel-device" role="tabpanel" aria-labelledby="record-source-device" class="record-source-panel">
       <div class="record-source-heading"><div><h2>设备本地录像</h2><p>读取摄像机或录像机中的录像目录，选择时段后通知设备推流回放。</p></div></div>
       <div v-if="remoteUnavailable" class="warning-box" role="status"><ShieldAlert /><span>{{ remoteUnavailable }}</span></div>
       <div class="device-record-browser">

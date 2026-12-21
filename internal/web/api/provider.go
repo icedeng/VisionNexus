@@ -101,6 +101,7 @@ func NewHTTPHandler(uc *Usecase) http.Handler {
 	snapshot := uc.GB28181API.captureSettings()
 	uc.GB28181API.captures.SetScheduling(time.Duration(snapshot.ScanIntervalMS)*time.Millisecond, snapshot.ImmediateDispatch)
 	setupRouter(g, uc) // 设置路由处理函数
+	closeTransport := mountTransport(g, uc)
 	// 将 SIP 层 GB 报警上报桥接到事件中心，统一落库到 events 表。
 	setupGBAlarmBridge(uc)
 	setupEventEvidence(uc)
@@ -123,6 +124,7 @@ func NewHTTPHandler(uc *Usecase) http.Handler {
 			workers.Add(1)
 			go func() { defer workers.Done(); w.RunEvidenceWorkers(ctx) }()
 		}
+		workers.Go(func() { <-ctx.Done(); closeTransport() })
 		workers.Wait()
 	}()
 	h := &captureHandler{Handler: handler, cancel: cancel, done: done}

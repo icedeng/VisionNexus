@@ -65,3 +65,32 @@ func TestFindChannelFiltersPlayingState(t *testing.T) {
 		t.Fatalf("channels = %#v, total = %d; want rtmp-playing only", items, total)
 	}
 }
+
+func TestFindChannelONVIFInternalIDAndProfileSearch(t *testing.T) {
+	core, db := newListFilterCore(t)
+	channels := []ipc.Channel{
+		{ID: "priurcx", DID: "oncam1", ChannelID: "profile_1", Name: "MainStream", Type: ipc.TypeOnvif},
+		{ID: "prsecond", DID: "oncam2", ChannelID: "profile_2", Name: "SubStream", Type: ipc.TypeOnvif},
+	}
+	if err := db.Create(&channels).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ key, did, want string }{
+		{"priurcx", "", "priurcx"},
+		{"priurcx", "oncam2", ""},
+		{"profile", "oncam2", "prsecond"},
+	} {
+		items, total, err := core.FindChannel(context.Background(), &ipc.FindChannelInput{
+			PagerFilter: web.PagerFilter{Page: 1, Size: 20}, Key: tc.key, DID: tc.did,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.want == "" && total == 0 && len(items) == 0 {
+			continue
+		}
+		if total != 1 || len(items) != 1 || items[0].ID != tc.want {
+			t.Fatalf("key=%q did=%q: got %v, total=%d, want %q", tc.key, tc.did, items, total, tc.want)
+		}
+	}
+}

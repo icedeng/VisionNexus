@@ -84,7 +84,7 @@ function control(action: string) {
       <div class="ptz-buttons three"><PTZActionButton v-for="item in presets" :key="item.action" :label="item.label" :reason="reason(item.action)" :hint="item.action === 'preset_set' ? '将当前位置保存到该编号；已有预置位将被覆盖' : item.action === 'preset_delete' ? '删除该编号的预置位' : '转到该编号的预置位'" @click="control(item.action)" /></div>
     </section>
 
-    <details class="ptz-section ptz-advanced">
+    <details v-if="channel.type === 'GB28181'" class="ptz-section ptz-advanced">
       <summary>高级控制<span>巡航 · 扫描 · 看守</span></summary>
       <section class="ptz-section">
         <h4>巡航</h4><p>先在预置位区选择编号，再加入或移除。</p>

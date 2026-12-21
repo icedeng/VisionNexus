@@ -96,9 +96,23 @@ export const api = {
   gbA4Snapshot: (id: string, params?: ListParams) => http.get<Record<string, unknown>>(`/devices/${encodeURIComponent(id)}/gb/a4_snapshot`, { params }),
 
   channels: (params?: ListParams) => http.get<ApiPage<ApiChannel>>('/channels', { params }),
-  channel: async (id: string) => {
-    const response = await http.get<ApiPage<ApiChannel>>('/channels', { params: { page: 1, size: 20, key: id } })
-    const item = (response.data?.items || []).find((channel) => channel.id === id || channel.channel_id === id)
+  channel: async (id: string, includeStreamStatus = false) => {
+    const response = await http.get<ApiPage<ApiChannel>>('/channels', {
+      params: { page: 1, size: 20, key: id, include_stream_status: includeStreamStatus || undefined },
+    })
+    const items = response.data?.items || []
+    let item = items.find(channel => channel.id === id)
+    // 旧服务的 key 查询不含 ONVIF 内部 ID，按协议分页兼容直达链接，命中即停止。
+    if (!item && id.startsWith('pr')) {
+      const size = 200
+      for (let page = 1; ; page++) {
+        const { data } = await http.get<ApiPage<ApiChannel>>('/channels', { params: { type: 'ONVIF', page, size } })
+        const batch = data.items || []
+        item = batch.find(channel => channel.id === id)
+        if (item || batch.length < size || page * size >= (data.total ?? Infinity)) break
+      }
+    }
+    item ??= items.find(channel => channel.channel_id === id)
     if (!item) throw new Error('通道不存在或已被删除')
     return { ...response, data: item }
   },
@@ -107,6 +121,7 @@ export const api = {
   bindChannelMediaServer: (id: string, mediaServerId: string) => http.put<ApiChannel>(`/channels/${encodeURIComponent(id)}/media_server`, { media_server_id: mediaServerId }),
   deleteChannel: (id: string) => http.delete<ApiChannel>(`/channels/${encodeURIComponent(id)}`),
   play: (id: string) => http.post<PlayResult>(`/channels/${encodeURIComponent(id)}/play`),
+  stopPlay: (id: string) => http.post(`/channels/${encodeURIComponent(id)}/stop`),
   createCapture: (id: string) => http.post<CaptureRecord>(`/channels/${encodeURIComponent(id)}/captures`, {}),
   captures: (params?: ListParams) => http.get<ApiPage<CaptureRecord>>('/captures', { params }),
   capture: (id: string) => http.get<CaptureRecord>(`/captures/${encodeURIComponent(id)}`),

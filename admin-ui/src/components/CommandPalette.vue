@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { Activity, Camera, CircleGauge, Film, MonitorCog, Network, RadioTower, Search, Server, ShieldEllipsis, Siren, Video } from '@lucide/vue'
+import { Activity, Camera, CircleGauge, Film, MonitorCog, Network, RadioTower, Search, Server, ShieldEllipsis, Siren, Truck, Video } from '@lucide/vue'
 import { useUiStore } from '../stores/ui'
 
 const ui = useUiStore()
@@ -17,6 +17,7 @@ const items = [
   { label: '进入实时监控', hint: '视频值守', path: '/live', icon: Video },
   { label: '查询统一事件', hint: 'AI / 国标报警', path: '/events', icon: Siren },
   { label: '检索历史录像', hint: '月历 / 时间轴', path: '/recordings', icon: Film },
+  { label: '管理部标设备', hint: 'JT/T 808 · JT/T 1078', path: '/transport-devices', icon: Truck },
   { label: '查找国标设备', hint: 'GB/T 28181', path: '/devices', icon: Camera },
   { label: '管理 RTSP 拉流', hint: '资源管理', path: '/pull-streams', icon: RadioTower },
   { label: '检查媒体节点', hint: '平台运维', path: '/media-servers', icon: Server },

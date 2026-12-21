@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { canPreview, channelStatus } from "../utils/channelAccess";
 import { sightCoreChannel } from "../features/sightcore/navigation";
 import ListPagination from "../components/ListPagination.vue";
 import { DEFAULT_PAGE_SIZE } from "../utils/pagination";
@@ -288,7 +289,7 @@ async function action(name: string, fn: () => Promise<unknown>) {
 }
 
 async function startPlay(channel = selectedChannel.value) {
-  if (!channel?.is_online || actionLoading.value) return;
+  if (!channel || !canPreview(channel) || actionLoading.value) return;
   const channelID = channel.id;
   readyChannels.value[channelID] = false;
   previewLoadingId.value = channelID;
@@ -533,8 +534,8 @@ onBeforeUnmount(() => {
                 class="tree-item"
                 :class="{ active: selected === channel.id }"
                 :aria-pressed="selected === channel.id"
-                :aria-label="`${channel.name || channel.channel_id || channel.id} · ${channel.is_online ? '在线' : '离线'}`"
-                :title="`${channel.name || channel.channel_id || channel.id} · ${channel.is_online ? '在线' : '离线'}`"
+                :aria-label="`${channel.name || channel.channel_id || channel.id} · ${channelStatus(channel)}`"
+                :title="`${channel.name || channel.channel_id || channel.id} · ${channelStatus(channel)}`"
                 @click="selectResource(channel)"
               >
                 <Radio aria-hidden="true" /><span class="resource-channel-name">{{ channel.name || channel.channel_id || channel.id }}</span><i class="resource-status-dot" :class="{ 'is-online': channel.is_online }" aria-hidden="true" />
@@ -565,8 +566,8 @@ onBeforeUnmount(() => {
               class="tree-item"
               :class="{ active: selected === channel.id }"
               :aria-pressed="selected === channel.id"
-              :aria-label="`${channel.name || channel.channel_id || channel.id} · ${channel.is_online ? '在线' : '离线'}`"
-              :title="`${channel.name || channel.channel_id || channel.id} · ${channel.is_online ? '在线' : '离线'}`"
+              :aria-label="`${channel.name || channel.channel_id || channel.id} · ${channelStatus(channel)}`"
+              :title="`${channel.name || channel.channel_id || channel.id} · ${channelStatus(channel)}`"
               @click="selectResource(channel)"
             >
               <Radio aria-hidden="true" /><span class="resource-channel-name">{{ channel.name || channel.channel_id || channel.id }}</span><i class="resource-status-dot" :class="{ 'is-online': channel.is_online }" aria-hidden="true" />
@@ -605,7 +606,7 @@ onBeforeUnmount(() => {
           <div class="live-workspace-actions">
             <div class="segmented live-layout-switch" aria-label="分屏布局"><button v-for="item in ['1', '4', '9', '16']" :key="item" type="button" :class="{ active: layout === item }" :aria-pressed="layout === item" @click="layout = item">{{ item }} 分屏</button></div>
             <button v-if="wallImmersive" class="btn" type="button" @click="openResourcePicker"><PanelLeftOpen aria-hidden="true" />选择通道</button>
-            <button v-if="playResults[selectedChannel?.id || '']" class="btn" type="button" :disabled="!selectedChannel?.is_online || Boolean(actionLoading)" @click="startPlay()"><LoaderCircle v-if="previewLoadingId === selectedChannel?.id" class="animate-spin" aria-hidden="true" /><RefreshCcw v-else aria-hidden="true" />重新预览</button>
+            <button v-if="playResults[selectedChannel?.id || '']" class="btn" type="button" :disabled="!canPreview(selectedChannel) || Boolean(actionLoading)" @click="startPlay()"><LoaderCircle v-if="previewLoadingId === selectedChannel?.id" class="animate-spin" aria-hidden="true" /><RefreshCcw v-else aria-hidden="true" />重新预览</button>
             <button class="btn" type="button" :disabled="!selectedChannel?.is_online || Boolean(actionLoading)" @click="snapshot"><LoaderCircle v-if="actionLoading === '抓拍'" class="animate-spin" aria-hidden="true" /><Aperture v-else aria-hidden="true" />抓拍</button>
             <button ref="controlsToggle" class="btn" type="button" :disabled="!selectedChannel" :aria-expanded="controlsOpen && Boolean(selectedChannel)" aria-controls="live-controls" @click="toggleControls"><PanelRight aria-hidden="true" />通道控制</button>
             <button ref="fullscreenToggle" class="btn" type="button" :disabled="fullscreenBusy" :aria-pressed="wallImmersive" :title="wallImmersive ? '退出电视墙全屏（Esc）' : '电视墙全屏'" @click="toggleWallFullscreen"><Minimize v-if="wallImmersive" aria-hidden="true" /><Maximize v-else aria-hidden="true" />{{ wallImmersive ? '退出全屏' : '电视墙全屏' }}</button>
@@ -633,8 +634,8 @@ onBeforeUnmount(() => {
               :loading="previewLoadingId === channel.id"
               loading-text="正在开始预览…"
               idle-action="开始预览"
-              :idle-hint="channel.is_online ? '点击开始预览，查看实时画面' : '通道离线，暂时无法预览'"
-              :disabled="!channel.is_online || Boolean(actionLoading)"
+              :idle-hint="canPreview(channel) ? '点击开始预览，查看实时画面' : `${channelStatus(channel)}，暂时无法预览`"
+              :disabled="!canPreview(channel) || Boolean(actionLoading)"
               @request-play="startPlay(channel)"
               @retry="startPlay(channel)"
               @ready="readyChannels[channel.id] = true"

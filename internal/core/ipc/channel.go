@@ -49,7 +49,8 @@ func channelFilters(in *FindChannelInput) []orm.QueryOption {
 			q.Where("id=?", key)
 		} else {
 			pattern := "%" + key + "%"
-			q.Where("channel_id like ? OR name like ? OR app like ? OR stream like ?", pattern, pattern, pattern, pattern)
+			// ONVIF 内部 ID 和 profile 名称都可能以 pr 开头，精确匹配 ID 时仍保留名称搜索。
+			q.Where("(id = ? OR channel_id like ? OR name like ? OR app like ? OR stream like ?)", key, pattern, pattern, pattern, pattern)
 		}
 	}
 	filterFlag(q, "is_online = ?", in.IsOnline)

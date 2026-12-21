@@ -12,6 +12,12 @@
   [Server.Event]
     RetainDays = 7
 
+  # 部标设备页面始终可用。仅在可信设备网启用 TCP 监听，例如 17608 和 17678。
+  [Server.Transport]
+    SignalPort = 0
+    MediaPort = 0
+    MediaIP = ''
+
   # 独立 ONVIF 凭据；首次启动自动生成，客户端需使用此账号重新配置。
   # 可由 VISIONNEXUS_ONVIF_USERNAME / VISIONNEXUS_ONVIF_PASSWORD 环境变量覆盖。
   [Server.ONVIF]
