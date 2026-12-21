@@ -1,13 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
-import { ArrowUpRight, Cctv, ListRestart, Mic, MicOff, Play, Plus, RadioTower, RefreshCcw, Search, Square, Video, VideoOff, X } from '@lucide/vue'
+import { Plus, RadioTower, RefreshCcw, Mic, MicOff } from '@lucide/vue'
 import ModalDialog from '../components/ModalDialog.vue'
 import StreamPlayer from '../components/StreamPlayer.vue'
 import { api, collectPages, errorMessage, typeLabel } from '../services/api'
 import { http } from '../services/http'
-import { normalizeStreamSources } from '../player'
-import { formatDate } from '../utils/format'
-import OnvifDeviceTools from '../components/OnvifDeviceTools.vue'
 import type { ApiDevice, ApiChannel, PlayResult } from '../types/api'
 
 interface Profile {
@@ -26,25 +23,27 @@ interface Features {
   replay: boolean
   ptz: boolean
 }
-const devices = ref<ApiDevice[]>([])
-const channels = ref<ApiChannel[]>([])
-const selected = ref('')
-const keyword = ref('')
-const features = ref<Features>()
-const busy = ref(false)
-const loadingDetail = ref(false)
-const syncing = ref(false)
-const listError = ref('')
-const detailError = ref('')
-const message = ref('')
-const active = ref('')
-const result = ref<PlayResult>()
-const playing = ref(false)
-const ready = ref(false)
-const playbackError = ref('')
-const talking = ref(false)
-const video = ref('')
-const fetching = ref(false)
+interface Recording {
+  token: string
+  name: string
+  start: string
+  end: string
+}
+interface Notice {
+  topic: string
+  utc: string
+  operation: string
+  data: Record<string, string>
+}
+const devices = ref<ApiDevice[]>([]),
+  channels = ref<ApiChannel[]>([])
+const selected = ref(''),
+  features = ref<Features>(),
+  busy = ref(false),
+  message = ref('')
+const active = ref(''),
+  result = ref<PlayResult>(),
+  playing = ref(false)
 const dialog = ref(false),
   saving = ref(false),
   formError = ref(''),
@@ -52,40 +51,21 @@ const dialog = ref(false),
 const addresses = ref<string[]>([]),
   discovery = ref('')
 const form = reactive({ name: '', ip: '', port: 80, username: '', password: '' })
+const events = ref<Notice[]>([]),
+  listening = ref(false),
+  talking = ref(false)
+const recordings = ref<Recording[]>([]),
+  recording = ref(''),
+  start = ref(''),
+  end = ref(''),
+  video = ref(''),
+  fetching = ref(false)
 const device = computed(() => devices.value.find((d) => d.id === selected.value))
-const onlineCount = computed(() => devices.value.filter(d => d.is_online).length)
-const filtered = computed(() => {
-  const key = keyword.value.trim().toLowerCase()
-  return devices.value.filter(d => [d.name, d.address, d.ip, d.id].some(v => v?.toLowerCase().includes(key)))
-})
 const path = computed(() => `/admin/onvif/${encodeURIComponent(selected.value)}`)
-// Profile 的 token 对应 channel_id，取流接口使用平台内部 id。
-const streams = computed(() => {
-  const profiles = features.value?.profiles || []
-  const byToken = new Map(channels.value.map(ch => [ch.channel_id, ch]))
-  if (!profiles.length) return channels.value.map(channel => ({ channel, profile: undefined }))
-  return profiles.flatMap(profile => {
-    const channel = byToken.get(profile.token)
-    return channel ? [{ channel, profile }] : []
-  })
-})
-const current = computed(() => streams.value.find(row => row.channel.id === active.value))
-const profile = computed(() => current.value?.profile)
-const live = computed(() => playing.value || !!result.value)
-const replaying = computed(() => fetching.value || !!video.value)
-const canPlay = computed(() => device.value?.is_online && !!current.value)
-const capabilities = computed(() => [
-  ['事件订阅', features.value?.events], ['录像检索', features.value?.recording],
-  ['录像回放', features.value?.replay], ['云台控制', features.value?.ptz],
-] as const)
-function streamName(row: typeof streams.value[number]) {
-  const p = row.profile
-  if (!p) return row.channel.name || row.channel.channel_id || row.channel.id
-  const role = p.role === 'main' ? '主码流' : p.role === 'sub' ? '子码流' : p.name || p.token
-  return [p.source, role, p.width && p.height ? `${p.width}×${p.height}` : '', p.codec].filter(Boolean).join(' · ')
-}
-let generation = 0, listRequest = 0, request = 0
-let replayController: AbortController | undefined
+let generation = 0,
+  request = 0,
+  eventsController: AbortController | undefined,
+  replayController: AbortController | undefined
 let mic: MediaStream | undefined,
   audio: AudioContext | undefined,
   socket: WebSocket | undefined,
@@ -109,80 +89,52 @@ function clearVideo() {
   if (video.value) URL.revokeObjectURL(video.value)
   video.value = ''
 }
-function stopPreview() {
+function reset() {
+  generation++
   request++
   stopVoice()
   clearVideo()
+  eventsController?.abort()
+  listening.value = false
+  events.value = []
   result.value = undefined
   playing.value = false
-  ready.value = false
-  playbackError.value = ''
+  active.value = ''
+  features.value = undefined
+  recording.value = ''
+  recordings.value = []
+  start.value = ''
+  end.value = ''
   message.value = ''
+  channels.value = []
 }
-async function select(id: string, sync = false) {
-  const version = ++generation
-  const changed = id !== selected.value
-  if (changed || !id) {
-    stopPreview()
-    selected.value = id
-    features.value = undefined
-    channels.value = []
-    active.value = ''
-  }
-  detailError.value = ''
-  syncing.value = sync
-  loadingDetail.value = !!id
+async function select(id: string) {
+  reset()
+  selected.value = id
+  const version = generation
   if (!id) return
   try {
-    if (sync) {
-      await api.catalog(id)
-      if (version !== generation) return
-      const { data } = await api.device(id)
-      if (version !== generation) return
-      devices.value = devices.value.map(d => d.id === id ? data : d)
-    }
-    const [cap, list] = await Promise.allSettled([
+    const [cap, list] = await Promise.all([
       http.get<Features>(`${path.value}/features`),
       collectPages(api.channels, { did: id }),
     ])
     if (version !== generation) return
-    features.value = cap.status === 'fulfilled' ? cap.value.data : undefined
-    if (list.status === 'rejected') throw list.reason
-    channels.value = list.value.items.filter(c => c.did === id)
-    if (cap.status === 'rejected') detailError.value = '无法读取设备能力，仅显示已同步的通道。请检查连接后同步目录。'
-    else if (streams.value.length < (features.value?.profiles?.length || 0)) detailError.value = '部分码流没有对应通道，请同步目录。'
-    if (!device.value?.is_online && live.value) stopPreview()
-    if (current.value) return
-    const available = streams.value.filter(row => row.channel.is_online !== false)
-    const first = available.find(row => row.profile?.role === 'main') || available[0] || streams.value[0]
-    if (live.value) stopPreview()
-    active.value = first?.channel.id || ''
-    if (available.length && canPlay.value && !replaying.value) void play()
+    channels.value = list.items.filter((c) => c.did === id)
+    features.value = cap.data
   } catch (error) {
-    if (version === generation) detailError.value = errorMessage(error, '无法加载通道，请重新同步目录。')
-  } finally {
-    if (version === generation) {
-      loadingDetail.value = false
-      syncing.value = false
-    }
+    if (version === generation) message.value = errorMessage(error)
   }
 }
 async function load(id = selected.value) {
-  const seq = ++listRequest
-  const version = generation
   busy.value = true
-  listError.value = ''
   try {
     const rows = await collectPages(api.devices, { type: 'ONVIF' })
-    if (seq !== listRequest) return
-    devices.value = rows.items.filter(d => typeLabel(d.type, d.id) === 'ONVIF')
-    if (version !== generation && device.value) return
-    const target = devices.value.find(d => d.id === id) || devices.value.find(d => d.is_online) || devices.value[0]
-    await select(target?.id || '')
+    devices.value = rows.items.filter((d) => typeLabel(d.type, d.id) === 'ONVIF')
+    await select(devices.value.some((d) => d.id === id) ? id : devices.value[0]?.id || '')
   } catch (error) {
-    if (seq === listRequest) listError.value = errorMessage(error)
+    message.value = errorMessage(error)
   } finally {
-    if (seq === listRequest) busy.value = false
+    busy.value = false
   }
 }
 async function discover() {
@@ -191,7 +143,7 @@ async function discover() {
   addresses.value = []
   try {
     const { data } = await http.get<{ items: { addr: string }[] }>('/admin/onvif/discover')
-    addresses.value = (data.items || []).map((item) => item.addr)
+    addresses.value = data.items.map((item) => item.addr)
     if (!addresses.value.length) discovery.value = '未发现新设备。跨网段或 Docker 环境可手动填写 IP 和端口。'
   } catch (error) {
     discovery.value = errorMessage(error)
@@ -224,7 +176,6 @@ async function save() {
     dialog.value = false
     form.password = ''
     addresses.value = []
-    keyword.value = ''
     await load(data.id)
   } catch (error) {
     formError.value = errorMessage(error)
@@ -232,28 +183,67 @@ async function save() {
     saving.value = false
   }
 }
-function switchStream(id: string) {
-  active.value = id
-  void play()
-}
-function failPreview(reason: string) {
-  stopPreview()
-  playbackError.value = reason
-}
-async function play() {
-  if (!canPlay.value) return
-  stopPreview()
-  const seq = request
-  playing.value = true
+async function sync() {
+  const id = selected.value
   try {
-    const { data } = await api.play(active.value)
-    if (seq !== request) return
-    if (!normalizeStreamSources(data).length) throw Error('未获取到浏览器可用的播放地址，请检查媒体节点配置。')
-    result.value = data
+    await api.catalog(id)
+    if (id === selected.value) await select(id)
   } catch (error) {
-    if (seq === request) failPreview(errorMessage(error, '取流失败，请检查设备和媒体节点后重试。'))
+    message.value = errorMessage(error)
+  }
+}
+async function play(p: Profile) {
+  const ch = channels.value.find((c) => c.channel_id === p.token)
+  if (!ch) {
+    message.value = '通道尚未同步，请刷新目录'
+    return
+  }
+  const seq = ++request
+  stopVoice()
+  clearVideo()
+  result.value = undefined
+  playing.value = true
+  active.value = p.token
+  message.value = ''
+  try {
+    const { data } = await api.play(ch.id)
+    if (seq === request) result.value = data
+  } catch (error) {
+    if (seq === request) message.value = errorMessage(error)
   } finally {
     if (seq === request) playing.value = false
+  }
+}
+async function subscribe() {
+  if (listening.value) {
+    eventsController?.abort()
+    listening.value = false
+    return
+  }
+  const controller = (eventsController = new AbortController())
+  listening.value = true
+  message.value = ''
+  try {
+    const response = await fetch(absolute(`${path.value}/events`), {
+      signal: controller.signal,
+      headers: { Authorization: `Bearer ${localStorage.getItem('visionnexus-token')}` },
+    })
+    if (!response.ok || !response.body) throw Error('无法建立事件订阅')
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+    let buffer = ''
+    while (!controller.signal.aborted) {
+      const { done, value } = await reader.read()
+      if (done) throw Error('订阅已中断，请重试')
+      if (controller.signal.aborted) return
+      const lines = (buffer + value).split('\n')
+      buffer = lines.pop() || ''
+      for (const line of lines)
+        if (line) events.value = [...(JSON.parse(line).items || []).reverse(), ...events.value].slice(0, 100)
+    }
+  } catch (error) {
+    if (!controller.signal.aborted) message.value = errorMessage(error)
+  } finally {
+    if (eventsController === controller) listening.value = false
   }
 }
 async function talk() {
@@ -275,7 +265,7 @@ async function talk() {
     const ctx = (audio = new AudioContext({ sampleRate: 8000 }))
     await ctx.audioWorklet.addModule(new URL('./onvif-audio.js', document.baseURI))
     if (version !== voiceVersion) return
-    const { data } = await http.post(`${path.value}/talk`, { token: profile.value?.token })
+    const { data } = await http.post(`${path.value}/talk`, { token: active.value })
     if (version !== voiceVersion) return
     const url = absolute('/onvif/talk')
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
@@ -300,27 +290,243 @@ async function talk() {
     }
   }
 }
-async function replay(range: {token: string, start: Date, end: Date}) {
-  stopPreview()
+async function query() {
+  const version = generation
+  message.value = ''
+  try {
+    const { data } = await http.get(`${path.value}/recordings`, { timeout: 22000 })
+    if (version !== generation) return
+    recordings.value = data.items || []
+    recording.value = recordings.value[0]?.token || ''
+    if (!recording.value) message.value = '该设备未返回录像'
+  } catch (error) {
+    if (version === generation) message.value = errorMessage(error)
+  }
+}
+async function replay() {
+  const from = new Date(start.value),
+    to = new Date(end.value)
+  if (!(to > from) || to.getTime() - from.getTime() > 1800000) {
+    message.value = '请选择不超过 30 分钟的有效时间段'
+    return
+  }
+  clearVideo()
+  stopVoice()
+  request++
+  playing.value = false
+  result.value = undefined
+  active.value = ''
+  message.value = ''
   const controller = (replayController = new AbortController())
   fetching.value = true
   try {
-    const { data } = await http.post<Blob>(`${path.value}/replay`, range,
-      { responseType: 'blob', timeout: 0, signal: controller.signal })
-    if (!controller.signal.aborted) {
-      if (!data.size) throw Error()
-      video.value = URL.createObjectURL(data)
-    }
+    const { data } = await http.post(
+      `${path.value}/replay`,
+      { token: recording.value, start: from, end: to },
+      { responseType: 'blob', timeout: 0, signal: controller.signal },
+    )
+    if (!controller.signal.aborted) video.value = URL.createObjectURL(data)
   } catch {
-    if (!controller.signal.aborted) message.value = '无法读取录像，请检查录像时段或回放权限。'
+    if (!controller.signal.aborted) message.value = '无法读取录像，请检查录像时段或回放权限'
   } finally {
     if (replayController === controller) fetching.value = false
   }
 }
 onMounted(() => load())
-onBeforeUnmount(() => {
-  listRequest++
-  generation++
-  stopPreview()
-})
+onBeforeUnmount(reset)
 </script>
+
+<template>
+  <main class="page-content device-page">
+    <header class="page-head">
+      <div>
+        <h1 class="page-title">ONVIF 设备</h1>
+        <p class="page-desc">管理局域网摄像机和录像机，按设备能力预览码流、订阅事件或查询录像。</p>
+      </div>
+      <div class="actions">
+        <button class="btn" :disabled="busy" @click="load()"><RefreshCcw />刷新</button
+        ><button class="btn" :disabled="discovering" @click="discover">
+          <RadioTower />{{ discovering ? '正在发现…' : '发现设备' }}</button
+        ><button class="btn btn-primary" @click="add()"><Plus />添加设备</button>
+      </div>
+    </header>
+    <p v-if="message" class="warning-box mb-4" role="alert">{{ message }}</p>
+    <p v-if="discovery" class="section-note mb-4" role="status">{{ discovery }}</p>
+    <div v-if="addresses.length" class="actions mb-4">
+      发现的新设备<button v-for="addr in addresses" :key="addr" class="btn" @click="add(addr)">
+        {{ addr }} <Plus />
+      </button>
+    </div>
+    <section v-if="!devices.length" class="card empty-state">
+      {{ busy ? '正在加载…' : '暂无 ONVIF 设备，请先在摄像机上开启 ONVIF 并配置专用账号。' }}
+    </section>
+    <div v-else class="workspace">
+      <aside class="card card-pad">
+        <h2 class="card-title mb-3">设备列表 · {{ devices.length }}</h2>
+        <button
+          v-for="d in devices"
+          :key="d.id"
+          class="device"
+          :aria-pressed="d.id === selected"
+          @click="select(d.id)"
+        >
+          <strong>{{ d.name || d.address || d.id }}</strong
+          ><small>{{ d.address || d.ip }} · {{ d.is_online ? '在线' : '离线' }}</small>
+        </button>
+      </aside>
+      <section class="card card-pad min-w-0">
+        <div class="card-head">
+          <h2 class="card-title">{{ device?.name || device?.address }}</h2>
+          <button class="btn btn-sm" @click="sync">同步目录</button>
+        </div>
+        <div class="actions my-3">
+          <button
+            v-for="p in features?.profiles"
+            :key="p.token"
+            class="btn btn-sm"
+            :class="{ 'btn-primary': p.token === active }"
+            @click="play(p)"
+          >
+            {{ p.source }} ·
+            {{ p.role === 'main' ? '主码流' : p.role === 'sub' ? '子码流' : p.name || p.token }}
+            {{ p.width ? `${p.width}×${p.height}` : '' }} {{ p.codec }}
+          </button>
+        </div>
+        <div class="screen">
+          <video v-if="video" :src="video" controls autoplay /><StreamPlayer
+            v-else
+            :key="active"
+            :result="result"
+            :loading="playing || fetching"
+            :loading-text="fetching ? '正在读取设备录像…' : '正在取流…'"
+            idle-hint="选择上方码流开始预览"
+          />
+        </div>
+        <div class="actions my-3">
+          <button class="btn" :disabled="!result" @click="talk">
+            <MicOff v-if="talking" /><Mic v-else />{{ talking ? '结束对讲' : '开启麦克风对讲' }}</button
+          ><button class="btn" :disabled="!features?.events" @click="subscribe">
+            {{ listening ? '停止订阅' : '订阅事件' }}</button
+          ><button class="btn" :disabled="!features?.recording" @click="query">查询设备录像</button>
+        </div>
+        <p v-if="features && !features.recording" class="section-note">设备未声明 ONVIF 录像检索服务。</p>
+        <form v-if="recordings.length" class="actions my-3" @submit.prevent="replay">
+          <select v-model="recording" class="select" aria-label="录像来源">
+            <option v-for="r in recordings" :key="r.token" :value="r.token">
+              {{ r.name || r.token }} {{ r.start }} – {{ r.end }}
+            </option></select
+          ><input v-model="start" class="input" type="datetime-local" aria-label="开始时间" required /><input
+            v-model="end"
+            class="input"
+            type="datetime-local"
+            aria-label="结束时间"
+            required
+          /><button type="submit" class="btn" :disabled="fetching || !features?.replay">回放</button
+          ><button v-if="fetching" type="button" class="btn" @click="clearVideo">取消</button>
+        </form>
+        <div v-if="listening || events.length" class="notices">
+          <h3 class="card-title">设备事件 · 最近 100 条</h3>
+          <p v-for="(ev, i) in events" :key="i">
+            {{ ev.utc }} · {{ ev.operation === 'Initialized' ? '初始状态' : ev.operation }} · {{ ev.topic }}
+            {{ ev.data }}
+          </p>
+        </div>
+      </section>
+    </div>
+    <ModalDialog
+      :open="dialog"
+      title="添加 ONVIF 设备"
+      description="使用设备上单独配置的 ONVIF 账号。"
+      @close="closeDialog"
+    >
+      <form class="form-grid" @submit.prevent="save">
+        <label class="form-group full"
+          >设备名称<input v-model.trim="form.name" class="input plain w-full" required
+        /></label>
+        <label class="form-group"
+          >IP 地址<input v-model.trim="form.ip" class="input plain w-full" required
+        /></label>
+        <label class="form-group"
+          >端口<input
+            v-model.number="form.port"
+            class="input plain w-full"
+            type="number"
+            min="1"
+            max="65535"
+            required
+        /></label>
+        <label class="form-group"
+          >账号<input v-model.trim="form.username" class="input plain w-full" required
+        /></label>
+        <label class="form-group"
+          >密码<input
+            v-model="form.password"
+            class="input plain w-full"
+            type="password"
+            autocomplete="new-password"
+            required
+        /></label>
+        <p v-if="formError" class="warning-box full" role="alert">{{ formError }}</p>
+        <button class="btn btn-primary full" type="submit" :disabled="saving">
+          {{ saving ? '正在验证…' : '验证并添加' }}
+        </button>
+      </form>
+    </ModalDialog>
+  </main>
+</template>
+
+<style scoped>
+.workspace {
+  display: grid;
+  grid-template-columns: minmax(220px, 24%) minmax(0, 1fr);
+  align-items: start;
+  gap: 16px;
+}
+.actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.actions > * {
+  max-width: 100%;
+}
+.device {
+  display: grid;
+  gap: 4px;
+  padding: 12px;
+  text-align: left;
+  width: 100%;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.device small {
+  opacity: 0.75;
+}
+.device[aria-pressed='true'] {
+  color: var(--blue);
+  background: color-mix(in srgb, var(--blue) 8%, transparent);
+}
+.screen {
+  aspect-ratio: 16/9;
+  background: #111827;
+  border-radius: 8px;
+  overflow: hidden;
+}
+.screen > * {
+  width: 100%;
+  height: 100%;
+}
+.notices {
+  max-height: 260px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 2;
+}
+@media (max-width: 850px) {
+  .workspace {
+    grid-template-columns: 1fr;
+  }
+}
+</style>
