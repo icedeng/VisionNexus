@@ -36,7 +36,7 @@
 | 单流状态 | `GET /api/stat/group` | 核对应用名 `app_name` 和流名 `stream_name` |
 | 快照与关键帧 | `GET /api/stat/key_frame` | 快照带 `type=image`，关键帧不带。使用下方命令分别验证 |
 
-例如，在 `gowvp/lalmax` 的 `72dd671b` 版本上，单流状态查询成功，配置读取和两种取帧请求均返回 404。该版本的 `POST /index/api/getServerConfig` 和 `POST /index/api/getSnap` 可以分别返回配置与 JPEG，但视枢的 Lalmax 驱动不会自动切换到这两个接口。对于已确认存在的测试流，若两项取帧都返回 404，请先核对路由，再排查流名。
+在一次 Lalmax 节点测试中（提交 `72dd671b`），单流状态查询成功，但读取配置、获取快照和获取关键帧均返回 404。该版本的 `POST /index/api/getServerConfig` 和 `POST /index/api/getSnap` 可以分别返回配置与 JPEG，但视枢的 Lalmax 驱动不会自动切换到这两个接口。对于已确认存在的测试流，若两项取帧都返回 404，请先核对路由，再排查流名。
 
 ## Lalmax 实流取帧检查
 

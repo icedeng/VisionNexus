@@ -74,6 +74,14 @@ func TestServiceOperations(t *testing.T) {
 				t.Fatal(name, "响应操作不匹配")
 			}
 			switch name {
+			case "GetScopes":
+				var scopes []string
+				for _, row := range result.SelectElements("Scopes") {
+					scopes = append(scopes, wire.Text(row, "ScopeItem"))
+				}
+				if got := strings.Join(scopes, " "); got != wire.Scopes {
+					t.Fatalf("GetScopes 与设备发现不一致，返回 %q，期望 %q", got, wire.Scopes)
+				}
 			case "GetDeviceInformation":
 				if wire.Text(result, "Manufacturer") != "VisionNexus" || wire.Text(result, "SerialNumber") != "demo" {
 					t.Fatal("设备信息")
