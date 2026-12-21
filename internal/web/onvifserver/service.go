@@ -73,9 +73,7 @@ func (s service) respond(op, body *etree.Element, host string) bool {
 			}
 		}
 	case "GetScopes":
-		items := strings.Fields(wire.Scopes)
-		// 保留旧客户端可能用于筛选设备的位置标识。
-		for _, scope := range []string{items[0], "onvif://www.onvif.org/location/gowvp", items[1], items[2]} {
+		for _, scope := range strings.Fields(wire.Scopes) {
 			fields(result.CreateElement("tds:Scopes"), "tt", "ScopeDef", "Fixed", "ScopeItem", scope)
 		}
 	case "GetSystemDateAndTime":
