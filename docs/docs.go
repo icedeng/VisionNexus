@@ -4489,6 +4489,12 @@ const docTemplate = `{
                 },
                 "server_ip": {
                     "type": "string"
+                },
+                "server_ips": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 }
             }
         },

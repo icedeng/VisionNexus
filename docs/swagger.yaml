@@ -89,6 +89,10 @@ definitions:
         type: integer
       server_ip:
         type: string
+      server_ips:
+        items:
+          type: string
+        type: array
     type: object
   api.SIPPeerSecretStatus:
     properties:
