@@ -1,0 +1,42 @@
+package adapter
+
+import (
+	"context"
+	"fmt"
+	"net/url"
+
+	"github.com/icedeng/VisionNexus/internal/core/recording"
+	"github.com/icedeng/VisionNexus/internal/core/sms"
+	"github.com/icedeng/VisionNexus/pkg/zlm"
+)
+
+var _ recording.PlayProvider = (*PlayAdapter)(nil)
+
+// PlayAdapter 通过 ZLM getSnap 触发拉流，适配 recording.PlayProvider
+// 所有协议统一走 RTSP 地址取快照 → ZLM 自动拉流 → on_publish 回调触发录制
+type PlayAdapter struct {
+	smsCore sms.Core
+}
+
+func NewPlayAdapter(smsCore sms.Core) recording.PlayProvider {
+	return &PlayAdapter{smsCore: smsCore}
+}
+
+// TriggerStream 通过取最新快照触发 ZLM 拉流
+// 构造 RTSP 本地回环地址，调 ZLM getSnap（expire=1 强制刷新，timeout=30s）
+// ZLM 收到 getSnap 请求后若流不存在会自动拉流 → 触发 on_publish webhook → 录制闭环
+func (a *PlayAdapter) TriggerStream(ctx context.Context, info recording.ChannelInfo) error {
+	ms, err := a.smsCore.GetMediaServer(ctx, info.NodeID())
+	if err != nil {
+		return err
+	}
+
+	rtspURL := fmt.Sprintf("rtsp://127.0.0.1:%d/%s/%s", ms.Ports.RTSP, url.PathEscape(info.App), url.PathEscape(info.Stream))
+	if info.Vhost != "" && info.Vhost != recording.DefaultVhost {
+		rtspURL += "?vhost=" + url.QueryEscape(info.Vhost)
+	}
+
+	snapshot := zlm.GetSnapRequest{URL: rtspURL, ExpireSec: 1, TimeoutSec: 30}
+	_, err = a.smsCore.GetSnapshot(ms, sms.GetSnapRequest{Stream: info.ID, GetSnapRequest: snapshot})
+	return err
+}

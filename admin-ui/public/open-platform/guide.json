@@ -1,0 +1,1202 @@
+{
+  "sections": [
+    {
+      "id": "start",
+      "title": "快速开始",
+      "intro": "从管理员分配凭据到读取设备、播放视频和接收告警及设备上下线通知。此页面可直接分享给接入开发者，无需访问源码仓库。",
+      "blocks": [
+        {
+          "title": "接入前准备",
+          "steps": [
+            "由平台管理员创建应用，授予所需 Scope、全部或指定设备、来源 IP 和额度；应用启用后方可调用。",
+            "接入方从管理员安全领取 AK/SK。SK 只在创建时展示一次，仅保存在接入系统的服务端，不放入浏览器、H5 或 App。",
+            "使用本页显示的开放地址和 Audience；下载 Go / Python / Java 示例，先运行 --vector 自检，再调用设备列表。",
+            "浏览器播放器通过自己的业务后端申请短期媒体票据；图片、视频 URL 不携带 SK，也不使用管理员 JWT。"
+          ]
+        },
+        {
+          "title": "三类身份",
+          "columns": [
+            "入口",
+            "认证",
+            "用途"
+          ],
+          "rows": [
+            [
+              "/openapi/v1/*",
+              "AK/SK 请求签名",
+              "三方服务端业务调用"
+            ],
+            [
+              "/openmedia/v1/*",
+              "短期票据（query ticket 或 VisionNexus-Media 头）",
+              "播放器、图片或录像读取"
+            ],
+            [
+              "/admin/open-platform/*",
+              "现有管理员 Bearer JWT",
+              "由平台管理员管理应用、授权、密钥和审核"
+            ],
+            [
+              "本开发文档及 /open-platform/docs/config",
+              "公开只读，无需登录",
+              "文档、示例及公开接入元信息"
+            ]
+          ]
+        },
+        {
+          "title": "设备编码、通道编码与内部 ID",
+          "paragraphs": [
+            "所有需要定位设备或通道的业务均支持设备完整编码与完整通道编码。device_code 对应设备对象 device_id；channel_code 对应通道对象 channel_id，使用完整字符串保留前导零，不是录像机 1、2、3 数字序号。优先使用文档前部“按编码”接口；“内部 ID 兼容”接口继续服务旧客户端。",
+            "查询设备：GET /openapi/v1/devices/by-code/{device_code}。列出设备通道：GET 同一路径 /channels。查询指定通道：GET /openapi/v1/devices/by-code/{device_code}/channels/{channel_code}。",
+            "同一设备编码路径或设备+通道编码路径后追加 /recordings、/events、/live-sessions、/snapshot-tasks、/ptz-commands，即可按编码查询录像、告警、播放会话、抓拍任务、云台命令列表；不需要先换取内部 ID。列表支持 size/cursor 和 start/end（记录默认最近24小时、最大7天），会话/任务/命令还支持 state。设备级告警包含设备自身与通道告警，通道级只含该通道告警。",
+            "原通道、录像、告警、会话、任务、命令列表也统一支持 ?device_code={device_code}&channel_code={channel_code}。仅传设备编码列出设备下结果；仅传通道编码匹配授权设备下的同码通道。所有筛选取交集，未知/未授权编码得到空列表；编码路径则严格返回404。编码路径不再传资源筛选参数，避免定位冲突。",
+            "控制云台：先 GET 编码通道路径 /ptz/capabilities，再 POST /ptz，body 如 {\"action\":\"left\",\"speed\":30,\"duration\":1}。播放：POST 编码通道路径 /live-sessions，body {\"protocol\":\"hls\"}。抓拍：POST 编码通道路径 /snapshot-tasks，body {}。所有动作仍须AK/SK签名与Idempotency-Key。",
+            "原 POST /openapi/v1/live-sessions 和 /snapshot-tasks 也接受 JSON 中的 device_code + channel_code，播放另传 protocol。不再需要内部 channel_id；两种定位字段不能混用，也不能只传一个编码。",
+            "告警订阅 POST/PATCH /subscriptions 使用 channel_codes:[{\"device_code\":\"设备完整编码\",\"channel_code\":\"完整通道编码\"}] 指定通道；与 channel_ids 互斥，空数组表示全部授权资源，不能传 null。创建/修改时转换为内部通道绑定，返回 channel_ids 为内部 ID；设备同码重建不会继承该绑定。",
+            "录像ID、事件ID、会话ID、任务ID、命令ID和订阅ID是具体业务结果的标识，不是设备或通道内部ID。同一通道可有多份录像、抓拍和命令，不能仅凭编码推断要下载哪份、停止哪条命令。先按编码查列表，再使用结果id获取详情、申请票据、停止命令或释放会话。",
+            "Scope、设备授权、来源和额度保持有效。能力/控制/记录入口只要求对应Scope，不另要求device:read/channel:read。编码路径的未知和未授权统一404；同设备重复通道编码返回409，不任选目标。all授权包含未来新增设备；selected_devices绑定原内部设备ID，同编码删除重建须重新授权。"
+          ]
+        },
+        {
+          "title": "按编码调用示例",
+          "language": "http",
+          "code": "GET /openapi/v1/devices/by-code/50010700001110000001/channels\nGET /openapi/v1/devices/by-code/50010700001110000001/channels/50010700001320000011/recordings?size=50\nGET /openapi/v1/events?device_code=50010700001110000001&channel_code=50010700001320000011\nGET /openapi/v1/devices/by-code/50010700001110000001/channels/50010700001320000011/snapshot-tasks?state=succeeded\n\nPOST /openapi/v1/live-sessions\n{\"device_code\":\"50010700001110000001\",\"channel_code\":\"50010700001320000011\",\"protocol\":\"hls\"}\n\nPOST /openapi/v1/subscriptions\n{\"callback_target_id\":\"target-001\",\"channel_codes\":[{\"device_code\":\"50010700001110000001\",\"channel_code\":\"50010700001320000011\"}],\"labels\":[\"person\"]}",
+          "paragraphs": [
+            "示例省略AK/SK签名头，实际请求仍须签名；创建/控制须携带幂等键。签名中的query需按规范排序。"
+          ]
+        },
+        {
+          "title": "实时播放与录像",
+          "steps": [
+            "POST /openapi/v1/live-sessions，body 为 {\"device_code\":\"<设备编码>\",\"channel_code\":\"<完整通道编码>\",\"protocol\":\"hls\"}，带 Idempotency-Key；也可使用编码通道路径 /live-sessions。",
+            "检查会话 state=ready，再 POST /openapi/v1/live-sessions/{session}/tickets，body 为 {}。播放器原样使用返回 URL。",
+            "HLS 所有子资源均由平台重写为受控路径；票据约 5 分钟，会话最长 30 分钟。换票不延长会话；快到期时由业务后端换票并让播放器重载清单。",
+            "停止观看时 DELETE /openapi/v1/live-sessions/{session}。仅释放自身会话，不会关闭其他应用、管理员、录像或级联使用的共享源。",
+            "录像先按设备/通道编码查 /recordings 列表，再 POST /recordings/{id}/tickets，purpose=play 或 download；下载需要 recording:download，支持单段Range。"
+          ]
+        },
+        {
+          "title": "设备本地录像目录（SD卡/NVR）",
+          "paragraphs": [
+            "平台/recordings只包含平台落盘录像。设备本地录像请POST /openapi/v1/devices/by-code/{device_code}/channels/{channel_code}/records/query；兼容POST /openapi/v1/channels/{id}/records/query，id为内部通道ID。使用AK/SK签名，沿用recording:read与设备授权，不需要其他设备/通道读取Scope或Idempotency-Key。",
+            "body：{\"start_at\":1710864000,\"end_at\":1710950400,\"timeout\":10,\"type\":\"all\"}。start_at/end_at必填Unix秒，结束大于开始，最多7天；type可选time/alarm/manual/all，默认all；timeout默认10秒、1—60秒，HTTP客户端超时应大于timeout+5秒。",
+            "仅支持在线且支持RecordInfo的GB28181设备。返回daynum、timenum、list:[{date,items:[{start,end}]}]、complete；日期按平台查询时区分组，start/end为Unix秒，跨日片段切分。完整无录像返回complete=true、list=[]。部分分包返回200和complete=false、incomplete:{received_count,expected_count}，应缩小时间范围重查，不可据此认为其余部分没有录像。",
+            "设备离线409 DEVICE_OFFLINE；不支持协议400 UNSUPPORTED_RECORD_QUERY；零应答504 DEVICE_RECORD_TIMEOUT；其他设备错误503 DEVICE_RECORD_QUERY_FAILED。每应用最多2个并发查询，超限429 CONCURRENT_LIMIT。返回前再次校验应用、凭据、Scope和设备授权。",
+            "只返回时间目录，不包含设备文件路径、原始XML或播放URL；不是/recordings/{id}/tickets需要的平台录像ID。设备录像回放使用/playback-sessions按时间段申请；设备侧录像下载尚未开放。"
+          ]
+        },
+        {
+          "title": "设备录像回放（SD卡/NVR）",
+          "paragraphs": [
+            "使用独立AK/SK签名及recording:play，继续检查当前设备授权、来源与额度，不另要求device:read/channel:read。仅支持在线GB28181设备和ZLM节点。每次创建独立SIP会话与媒体流，不复用管理端或其他应用回放。会话最长30分钟，不能续期。",
+            "与/recordings平台落盘文件不同，设备回放通过GB28181按时间段取设备录像。先查询本地录像目录，再使用返回片段的start/end作为start_at/end_at，均为Unix秒，最长跨度7天；record_type为0/all、1/manual、2/alarm、3/time，默认0。",
+            "应用创建的回放与直播共用播放会话数和单通道额度。设备或协议不支持某个控制操作时返回PLAYBACK_CONTROL_FAILED，实际兼容性由人工使用目标设备确认。HLS会有分片缓冲，控制后可重新加载清单。"
+          ],
+          "steps": [
+            "POST 编码通道路径 /playback-sessions，传start_at/end_at及可选protocol（默认hls，可选flv）、record_type，带Idempotency-Key；也支持POST /openapi/v1/playback-sessions，body加device_code+channel_code。",
+            "创建返回state=preparing和会话id；GET /openapi/v1/playback-sessions/{session}轮询状态。ready后POST同一路径/tickets，body {}，得到回放视频 URL；约5分钟换票，最长30分钟会话，换票不续期。",
+            "POST /playback-sessions/{session}/control，携带新Idempotency-Key。body示例：{\"action\":\"pause\"}、{\"action\":\"play\"}、{\"action\":\"speed\",\"scale\":2}、{\"action\":\"seek\",\"seek_at\":1700000030}。seek/speed恢复播放，seek_at须在本次时间范围内。",
+            "GET 编码设备/通道路径 /playback-sessions 可查询本应用回放列表，也支持GET /playback-sessions?device_code=...&channel_code=...及state/size/cursor/start/end。",
+            "结束时DELETE /playback-sessions/{session}，无需幂等键。503 PLAYBACK_STOP_PENDING表示播放已失效、后台仍在回收；GET详情检查终态stop_pending，false表示回收完成。权限撤销、应用停用、凭据撤销、会话到期及服务重启也使会话失效。",
+            "failed的error固定为PLAYBACK_START_FAILED；重新申请使用新幂等键。停止/控制只能使用对应session结果ID，同一通道的多次回放不能用编码猜测。异常重启后无法恢复内存SIP对话发送BYE，平台会关闭原节点接收端，设备侧释放还依赖其超时机制。"
+          ]
+        },
+        {
+          "title": "抓拍与云台",
+          "steps": [
+            "抓拍支持mode=sync或async，均返回image_url及image_expires_at。同步等成功后返回可用图片，异步先返回任务和图片地址，未完成访问409 SNAPSHOT_PENDING（Retry-After:1），成功后原地址可用。省略mode保持异步；查询任务详情/列表会刷新图片地址。",
+            "控制前 GET 编码通道路径 /ptz/capabilities；只从 actions 选择动作，再 POST 同一路径 /ptz，带幂等键。连续动作最长3秒，服务端自动停止。",
+            "如需提前停止，POST /ptz-commands/{command}/stop，再查询命令状态。confirmed 表示命令流程确认，不等于真实画面到位；stop_failed 不等于已停止。"
+          ]
+        },
+        {
+          "title": "同步/异步抓拍和通道图片记录",
+          "paragraphs": [
+            "创建：POST /openapi/v1/devices/by-code/{device_code}/channels/{channel_code}/snapshot-tasks，body {\"mode\":\"sync\",\"timeout_seconds\":60} 或 {\"mode\":\"async\"}。原POST /snapshot-tasks也支持device_code+channel_code或兼容内部channel_id。创建均须Idempotency-Key，完全相同请求重试只执行一次。",
+            "同步最多等待120秒（默认60秒），不会延长底层执行期限。超时504 SNAPSHOT_TIMEOUT，任务继续；相同幂等键和原body可再次等结果，或按编码GET /snapshot-tasks查任务列表。不得换幂等键反复触发动作。客户端断开不取消已接受任务。",
+            "异步无需回调即可使用：立即保存id、state、image_url；轮询GET /snapshot-tasks/{task}，succeeded后使用图片地址。图片URL未就绪409，失败/取消/unknown不可当成图片。URL约5分钟，过期重新查任务或换票；不要把签名API地址当作图片地址。",
+            "三方抓拍复用通道持久化抓拍能力（设备上传或FFmpeg），图片同时出现在通道抓图页。GET 编码设备或通道路径 /captures 可查询图片记录，顶层 GET /captures?device_code=...&channel_code=... 也可查询。包括授权通道的手动、定时和三方成功图片；默认全部历史，支持size/cursor，显式start/end最大7天。",
+            "GET /openapi/v1/captures/{capture}查询图片详情和刷新image_url，也可POST /captures/{capture}/image-tickets独立换票。图片记录ID与三方任务ID不同；三方任务约24小时到期，通道图片持久保留直至管理员删除。权限继续使用snapshot:capture加设备授权；本期只读，不开放三方删除、重命名或定时计划修改。",
+            "图片地址不携带管理员token、AK或SK；必须经过/openmedia/v1/票据验证，应用停用、凭据撤销、设备撤权或图片删除后拒绝访问。"
+          ]
+        },
+        {
+          "title": "状态说明",
+          "columns": [
+            "对象",
+            "状态",
+            "接入方处理"
+          ],
+          "rows": [
+            [
+              "实时会话",
+              "preparing / ready / failed / released / expired",
+              "ready 时申请票据；failed 检查依赖；released/expired 需重新创建会话。"
+            ],
+            [
+              "抓拍任务",
+              "queued / running / succeeded / failed / unknown / cancelled / expired",
+              "succeeded 才申请图片；unknown 为重启结果待核对，不自动重发设备动作。"
+            ],
+            [
+              "云台命令",
+              "pending / confirmed / failed / stopped / stop_failed / unknown",
+              "查询停止结果；stop_failed/unknown 保留通道租约等待核对，禁止绕过继续控制。"
+            ],
+            [
+              "订阅",
+              "paused / active / cancelled",
+              "创建为 paused，先配置密钥再 active；cancelled 不可恢复。"
+            ],
+            [
+              "告警投递",
+              "queued / sending / delivered / failed / dead / cancelled",
+              "至少一次投递，按 delivery_id 幂等；failed/dead 可受控重投。"
+            ]
+          ]
+        },
+        {
+          "title": "首期能力范围",
+          "paragraphs": [
+            "实时媒体要求ZLM，抓拍复用通道设备上传/FFmpeg能力；实时支持HLS fMP4和HTTP-FLV。录像文件播放/下载为平台落盘文件；另已开放GB28181设备本地录像目录查询。设备录像下载、RTSP/RTMP直连、WS-FLV和WebRTC尚未向三方开放。",
+            "首期仅单实例。应用编辑保守作废旧媒体会话和票据并暂停订阅，接入方需重建会话并确认恢复订阅。应用停用、到期、凭据撤销和设备撤权会阻止新请求并收敛活动命令。"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "legacy",
+      "title": "原有第三方业务接口（旧版）",
+      "intro": "适用于已对接 v1.3.35 的服务端程序。继续使用原站点根地址和 Bearer 令牌。新应用按“快速开始”使用独立的 AK/SK 和 /openapi/v1。",
+      "blocks": [
+        {
+          "title": "先确认调用方式",
+          "paragraphs": [
+            "本节列出原文档的 40 项业务操作、登录的两个接口，以及常用云台控制。请求地址为 <当前部署开放地址> 加表中路径，不加 /web 或 /openapi/v1 前缀。仅启用旧版兼容模块的站点提供全部历史路由。",
+            "原系统账号与开放平台应用相互独立。旧接口沿用原账号权限，创建应用或分配设备不会限制已有账号。请勿向新接入方分发管理员凭据。HTTP 不加密传输，请在可信链路调用，避免将令牌、取流链接和带密码的源地址写入日志。",
+            "除公钥、登录、统计和设备专用回传外，使用 Authorization: Bearer <JWT>。JSON 请求使用 Content-Type: application/json。成功响应直接读取下表字段，列表通常返回 items 数组和 total 总数。不要套用开放平台的 data 包装。"
+          ]
+        },
+        {
+          "title": "账号登录和服务状态",
+          "columns": [
+            "方法与路径",
+            "请求与用途",
+            "响应或注意事项"
+          ],
+          "rows": [
+            [
+              "GET /login/key",
+              "无需请求体。获取登录用公钥",
+              "key 为 Base64 编码的 PEM 公钥，另有 key_id 和 oaep_seed。公钥会轮换，服务重启后重新获取。"
+            ],
+            [
+              "POST /login",
+              "将含 username、password 的 UTF-8 JSON 用 RSA-OAEP 加密，摘要和 MGF1 均用 SHA-256，标签为空。密文经标准 Base64 编码放入 data。可附 key_id，旧客户端可省略。",
+              "返回 token、user。Authorization 只加一次 Bearer 前缀。令牌到期后重新登录，改密后旧会话失效。"
+            ],
+            [
+              "GET /stats",
+              "读取服务资源统计，无请求体",
+              "cpu、mem、disk、net。"
+            ]
+          ]
+        },
+        {
+          "title": "从登录到播放",
+          "language": "http",
+          "code": "GET /login/key\n\nPOST /login\nContent-Type: application/json\n\n{\"data\":\"<Base64密文>\",\"key_id\":\"<公钥标识>\"}\n\nGET /devices?page=1&size=20\nAuthorization: Bearer <JWT>\n\nGET /channels?did=<设备内部ID>&page=1&size=20\nAuthorization: Bearer <JWT>\n\nPOST /channels/<通道内部ID>/play\nAuthorization: Bearer <JWT>",
+          "paragraphs": [
+            "ID 和国标编码均用字符串原样传递。设备列表的 id 对应通道的 did，device_id 是设备国标编码。通道列表的 id 用于播放、云台和抓拍，channel_id 是通道编码。请保留前导零。",
+            "播放成功后，选择 items 数组中的协议地址原样交给播放器。保留节点段和完整查询参数，取址过期后重新调用 play。请勿自行拼接固定地址。"
+          ]
+        },
+        {
+          "title": "设备与目录",
+          "columns": [
+            "方法与路径",
+            "请求与用途",
+            "响应或注意事项"
+          ],
+          "rows": [
+            [
+              "GET /devices",
+              "分页 page、size，筛选 key、type、is_online",
+              "items、total。显示名依次取 name、ext.name、device_id、id。key 检索自定义名称、设备编号或内部 ID。"
+            ],
+            [
+              "GET /devices/{id}",
+              "路径填设备内部 ID 或设备国标编码",
+              "设备对象，含 id、device_id、name、ext、channels、is_online。注册密码不回传。"
+            ],
+            [
+              "POST /devices",
+              "type=GB28181 时提供 device_id、name、stream_mode，可设 password。ONVIF 提供 ip、port、username、password。",
+              "返回设备对象。stream_mode 的 0、1、2 分别表示 UDP、TCP 被动、TCP 主动。"
+            ],
+            [
+              "PUT /devices/{id}",
+              "JSON 提交要修改的 name、stream_mode 等字段",
+              "返回设备对象。省略 password 保留密码，显式空字符串清除独立密码。国标编号不能原地修改。"
+            ],
+            [
+              "DELETE /devices/{id}",
+              "删除设备及关联通道，无请求体",
+              "返回删除结果。会中断关联业务，请勿自动重试。"
+            ],
+            [
+              "GET /devices/channels",
+              "分页 page、size，查询设备和下属通道",
+              "items、total。通道在各设备的 children 中，缺省时按空列表处理。"
+            ],
+            [
+              "POST /devices/{id}/catalog",
+              "向国标设备发送目录刷新请求",
+              "返回 msg。目录异步更新，稍后重新查询通道。"
+            ]
+          ]
+        },
+        {
+          "title": "通道、播放和抓拍",
+          "columns": [
+            "方法与路径",
+            "请求与用途",
+            "响应或注意事项"
+          ],
+          "rows": [
+            [
+              "GET /channels",
+              "page、size、did 或 device_id，支持 key、type、is_online、is_playing、app、stream",
+              "items、total。did 优先于 device_id，播放取 items 中的 id。"
+            ],
+            [
+              "POST /channels",
+              "type 为 RTMP 或 RTSP，传 name 和父设备内部 ID（device_id）或新设备名 device_name；流参数放 config",
+              "返回通道对象。该入口的 RTSP transport 为 0 TCP、1 UDP，与历史 /stream_proxys 相反。"
+            ],
+            [
+              "PUT /channels/{id}",
+              "按需传 name、ptztype、ext、config、app、stream",
+              "返回更新后的通道。只提交要修改的字段，避免覆盖设备目录信息。"
+            ],
+            [
+              "DELETE /channels/{id}",
+              "仅限 RTMP、RTSP，传通道内部 ID",
+              "删除通道并清理关联资源。国标目录通道由设备同步。"
+            ],
+            [
+              "POST /channels/{id}/play",
+              "传通道内部 ID，无需请求体",
+              "app、stream、items[]。可选地址字段有 ws_flv、http_flv、flv、hls、webrtc、rtsp、rtmp。代理播放票据最长 42 小时，过渡会话可能提前到期。"
+            ],
+            [
+              "POST /channels/{id}/ptz",
+              "JSON 参数 action、speed、timeout，按动作补充 preset、group 等。停止动作使用 stop。",
+              "兼容站点返回 msg。设备接受指令不代表机械动作已完成，请观察画面。"
+            ],
+            [
+              "POST /channels/{id}/snapshot",
+              "JSON 可传 within_seconds 指定缓存复用秒数，如 {\"within_seconds\":30}；按通道能力选择抓拍方式",
+              "link 为本次图片地址，另有 method、capture_id。原样读取 link，授权最长 15 分钟。"
+            ],
+            [
+              "GET /channels/{id}/snapshot",
+              "读取最新抓拍，支持旧图片请求的 URL 编码 token 参数，优先使用请求头",
+              "返回图片字节，缺少抓拍记录时尝试旧封面。无可用图片时检查资源状态。"
+            ],
+            [
+              "POST /gb28181/snapshot",
+              "仅供设备按平台下发的完整上传地址回传图片，保留 device_id、cover_key、session_id",
+              "平台校验抓拍会话和图片。第三方主动抓拍使用通道 snapshot 接口。"
+            ]
+          ]
+        },
+        {
+          "title": "事件查询与管理",
+          "columns": [
+            "方法与路径",
+            "请求与用途",
+            "响应或注意事项"
+          ],
+          "rows": [
+            [
+              "GET /events",
+              "page、size、start_ms、end_ms，按需传 did、cid、label",
+              "返回 items、total，时间过滤使用毫秒时间戳。所有事件接口均需认证。"
+            ],
+            [
+              "GET /events/{id}",
+              "按事件 ID 查询",
+              "返回事件对象。图片相对路径见 image_path。"
+            ],
+            [
+              "PUT /events/{id}",
+              "提交 ended_at 毫秒时间戳",
+              "返回更新后的事件。"
+            ],
+            [
+              "DELETE /events/{id}",
+              "按事件 ID 删除",
+              "返回已删除事件。禁止自动重放删除请求。"
+            ],
+            [
+              "GET /events/image/{path}",
+              "使用 image_path，逐段编码并保留目录分隔符",
+              "返回图片字节。需要认证的图片由受信后端读取。"
+            ]
+          ]
+        },
+        {
+          "title": "配置、媒体节点与 ONVIF",
+          "columns": [
+            "方法与路径",
+            "请求与用途",
+            "响应或注意事项"
+          ],
+          "rows": [
+            [
+              "GET /configs/info",
+              "读取系统配置",
+              "读取 sip 等配置，不依赖响应中的明文密码。"
+            ],
+            [
+              "PUT /configs/info/sip",
+              "按需提交 host、port、id、domain、password 等字段",
+              "未提交字段保留。涉及监听、身份等需重启的变更可能被拒绝，请核对错误信息。"
+            ],
+            [
+              "GET /media_servers",
+              "分页查询媒体节点",
+              "items、total。节点密钥不回传。"
+            ],
+            [
+              "PUT /media_servers/{id}",
+              "提交节点连接配置。ports.http 与 http_port 同时提交时必须一致；保留当前 ip、hook_ip、sdp_ip",
+              "返回更新结果。其他端口不能通过该字段改写。节点使用中可能拒绝更新。"
+            ],
+            [
+              "GET /onvif/discover",
+              "发起 ONVIF 发现，按事件流读取",
+              "SSE 事件 discover、end，发现结果含地址。代理须关闭缓冲。"
+            ],
+            [
+              "GET /onvif/devices-discover",
+              "旧版 ONVIF 发现入口",
+              "与 /onvif/discover 相同，收到 end 后结束读取。"
+            ],
+            [
+              "POST /onvif",
+              "传 ip、port、username、password、name",
+              "按 ONVIF 设备新增，返回设备对象。"
+            ]
+          ]
+        },
+        {
+          "title": "历史 RTMP 推流和 RTSP 拉流",
+          "columns": [
+            "方法与路径",
+            "请求与用途",
+            "响应或注意事项"
+          ],
+          "rows": [
+            [
+              "GET /stream_pushs",
+              "page、size、key、status、app、stream、media_server_id",
+              "items、total。status 为 PUSHING 或 STOPPED，push_addrs 为推流地址数组。"
+            ],
+            [
+              "POST /stream_pushs",
+              "app、stream，可带 name、media_server_id、is_auth_enabled",
+              "返回推流对象，默认启用推流鉴权。请保护 push_addrs 中的鉴权参数。"
+            ],
+            [
+              "PUT /stream_pushs/{id}",
+              "按内部 ID 修改 name、app、stream、media_server_id、is_auth_enabled",
+              "返回推流对象。未传鉴权开关保留旧值，改变流配置可中断原流。"
+            ],
+            [
+              "DELETE /stream_pushs/{id}",
+              "传 RTMP 推流内部 ID",
+              "返回删除前的推流对象。"
+            ],
+            [
+              "GET /stream_proxys",
+              "page、size、key、app、stream、media_server_id、enabled、pulling 等",
+              "items、total。enabled 表示配置启用，pulling 表示运行状态。"
+            ],
+            [
+              "POST /stream_proxys",
+              "app、stream、source_url，可传 name、media_server_id、transport、timeout_s、enabled",
+              "返回拉流对象。此入口 transport 为 0 UDP、1 TCP，timeout_s 单位秒。启用后按需拉流。"
+            ],
+            [
+              "PUT /stream_proxys",
+              "请求体必须带原 app 和 stream 唯一定位，可修改 source_url、transport、timeout_s、enabled 等",
+              "路径不带 ID。匹配缺失或不唯一时拒绝。停用或换源会关闭旧流。"
+            ],
+            [
+              "DELETE /stream_proxys/{id}",
+              "传 RTSP 拉流内部 ID",
+              "返回删除前的拉流对象。"
+            ]
+          ]
+        },
+        {
+          "title": "兼容边界与异常处理",
+          "paragraphs": [
+            "历史 RTSP 接口保留 enabled_audio、enabled_remove_none_reader、enabled_disabled_none_reader 字段。当前媒体驱动没有逐项执行这些开关，不能据此认定已静音或已自动删除、禁用通道。",
+            "旧登录令牌只在有限的设备、通道、播放、抓拍和云台接口过渡，受原有效期和站点切换时间限制。遇到 401 请重新取公钥登录。仅自动重试安全读取，写入、云台和删除请求先核实执行结果。",
+            "400 检查参数、资源 ID 和设备状态；403 检查媒体票据或权限；404 检查资源路径；429 退避再试；503 检查维护状态或模块开关。旧版错误通常读取 msg。"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "signing",
+      "title": "AK/SK 签名与幂等",
+      "intro": "每次请求自行签名，无需登录，也无需交换通用 Access Token。",
+      "blocks": [
+        {
+          "title": "签名计算",
+          "steps": [
+            "SK 是 Base64URL 无填充文本，先解码成 32 字节，再作为 HMAC key。",
+            "对实际发送的 body 原始字节计算 SHA256，小写 hex。GET/DELETE 的 body 为空。",
+            "按下面的十行拼接 UTF-8 字符串，使用 LF 分隔，末尾不加换行；空项仍保留空行。",
+            "HMAC-SHA256 解码后的 SK 与该签名串，得到小写 hex，填入 Authorization。"
+          ]
+        },
+        {
+          "title": "十行待签名串",
+          "language": "text",
+          "code": "VISIONNEXUS-HMAC-SHA256\n<audience>\n<HTTP_METHOD_UPPERCASE>\n<canonical_path>\n<canonical_query>\n<canonical_content_type>\n<timestamp>\n<nonce>\n<idempotency_key_or_empty>\n<body_sha256_hex>"
+        },
+        {
+          "title": "请求头",
+          "language": "http",
+          "code": "Authorization: VISIONNEXUS-HMAC-SHA256 Credential=<AK>,Signature=<HMAC-SHA256小写hex>\nX-VisionNexus-Audience: <固定部署标识>\nX-VisionNexus-Timestamp: <UTC Unix秒十进制>\nX-VisionNexus-Nonce: <至少16随机字节的Base64URL无填充>\nX-VisionNexus-Content-SHA256: <原始body SHA256小写hex>\nContent-Type: application/json\nIdempotency-Key: <写操作幂等键>"
+        },
+        {
+          "title": "规范化规则",
+          "columns": [
+            "项目",
+            "规则"
+          ],
+          "rows": [
+            [
+              "路径",
+              "包含 /openapi/v1；无尾斜线、双斜线、点路径、反斜线、百分号编码。代理不能重写前缀或重定向。"
+            ],
+            [
+              "query",
+              "严格百分号解码，+ 是字面加号。拒绝重复参数名、非法 UTF-8 和非法转义。名称和值用 RFC3986 编码，只保留字母数字与 -._~，空格为 %20，%HH 用大写；按编码后的名称/值排序，以 & 连接 name=value。空值保留。"
+            ],
+            [
+              "方法与 Content-Type",
+              "方法大写。GET/DELETE 不发送 body 和 Content-Type；其他写操作仅 application/json，不带 charset 或 Content-Encoding。即使 body 为 {}，也按这两个原始字节计算。"
+            ],
+            [
+              "body",
+              "最大 1MiB。拒绝未知或重复 JSON 属性。签名后不可再次格式化或重新序列化。"
+            ],
+            [
+              "时间与 nonce",
+              "UTC Unix 秒，允许 ±300 秒。nonce 为至少 16 个随机字节的 Base64URL 无填充文本；同 AK 不得复用，保留到签名时间+360秒。"
+            ],
+            [
+              "认证头",
+              "安全头不可重复。AK/SK 不放 query；Audience 必须是当前部署标识，不依赖 Host。"
+            ]
+          ]
+        },
+        {
+          "title": "空 body 的 SHA256",
+          "language": "text",
+          "code": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        {
+          "title": "幂等与重试",
+          "paragraphs": [
+            "创建 live-sessions、snapshot-tasks、云台命令、订阅以及三方受控重投必须提供 Idempotency-Key，最多 128 字符。幂等记录保留 24 小时。",
+            "同一应用/操作/幂等键与同一参数返回同一资源；不同参数返回 IDEMPOTENCY_MISMATCH。重试必须使用新的时间、nonce 和签名，但沿用同一业务幂等键。",
+            "OPERATION_PENDING 表示执行中或崩溃结果待核对，应查询任务状态。失败且未生成资源时也可能保守保留 pending，不能把 409 当作可再次下发控制的信号。读取接口可在退避后重新签名重试；设备控制先核对原结果。"
+          ]
+        },
+        {
+          "title": "固定向量自检",
+          "paragraphs": [
+            "下载签名向量和任一语言示例，不联网即可自检。公开测试密钥仅用于此向量，不能当成应用密钥。"
+          ],
+          "language": "sh",
+          "code": "go run VisionNexusClient.go --vector\npython3 visionnexus_client.py --vector\njava VisionNexusClient.java --vector\n\n# 三种语言预期均输出\n84369f2c363948b081bee18d71e745e5b99ed3d0d675a9aff7209b5fa7bd54f6"
+        }
+      ]
+    },
+    {
+      "id": "callbacks",
+      "title": "事件订阅、设备上下线与回调验签",
+      "intro": "至少一次投递；API SK 与 callback SK 独立，接收方按 delivery_id 幂等处理。",
+      "blocks": [
+        {
+          "title": "创建与启用顺序",
+          "steps": [
+            "管理员创建独立回调目标，填写 URL、必要的内网 CIDR，完成批准。应用只能使用 callback_target_id，不能自行传任意 URL。",
+            "指定通道优先传 channel_codes:[{device_code,channel_code}]；与旧 channel_ids 互斥，空数组订阅全部授权资源。编码在保存时解析为内部通道绑定；不会因为设备同码重建而自动扩大授权。",
+            "应用 POST /subscriptions，包含 callback_target_id、可选 event_types 和筛选条件；初始 paused。省略 event_types 或传 [] 只接收原有三类告警。设备通知显式指定 device.online/device.offline，额外要求 device:read；device_codes/device_ids 为空表示全部当前授权设备，不扩大授权。",
+            "POST /subscriptions/{id}/signing-keys，保存仅一次返回的 key_id 和独立 callback SK。",
+            "PATCH /subscriptions/{id}，传最近 revision 与 status=active。对方配置好对应 key_id 的验签后再启用。",
+            "API AK 轮换时先用新 AK PATCH 订阅，绑定新凭据，再撤销旧 AK；否则仍绑定旧 AK 的订阅会暂停。"
+          ]
+        },
+        {
+          "title": "订阅设备上下线",
+          "paragraphs": [
+            "应用需 event:subscribe、device:read 和相应设备授权。device_codes 是完整设备编码数组，与 device_ids 互斥，保存时解析为内部绑定；同码重建不会继承。省略或传空设备数组订阅全部当前授权设备。PATCH 省略字段保持原值。",
+            "设备通知不能同时设置非空 channel_ids/channel_codes/labels。需要按通道/标签接收告警时建立另一条订阅；混合订阅可同时选择告警与设备类型，但只能按设备筛选。",
+            "先查询设备详情 is_online 建立初始状态；订阅只通知之后确认的状态变化，不推送当前状态或补发历史。重复注册及正常心跳未改变状态不通知。当前覆盖GB28181和ONVIF的设备状态，RTSP/RTMP仅通道在线变化不在本接口范围。"
+          ],
+          "language": "json",
+          "code": "{\n  \"callback_target_id\": \"target-001\",\n  \"event_types\": [\n    \"device.online\",\n    \"device.offline\"\n  ],\n  \"device_codes\": [\n    \"50010700001110000001\"\n  ]\n}"
+        },
+        {
+          "title": "回调请求头",
+          "language": "http",
+          "code": "X-VisionNexus-Callback-Key-ID: <独立签名密钥ID>\nX-VisionNexus-Timestamp: <UTC Unix秒>\nX-VisionNexus-Nonce: <随机Base64URL>\nX-VisionNexus-Event-ID: <告警事件ID；设备状态通知固定为0>\nX-VisionNexus-Delivery-ID: <持久化投递ID>\nX-VisionNexus-Content-SHA256: <实际body的SHA256小写hex>\nAuthorization: VISIONNEXUS-CALLBACK-HMAC-SHA256 Signature=<HMAC-SHA256小写hex>"
+        },
+        {
+          "title": "回调六行待签名串",
+          "language": "text",
+          "code": "VISIONNEXUS-CALLBACK-HMAC-SHA256\n<timestamp>\n<nonce>\n<event_id>\n<delivery_id>\n<body_sha256_hex>"
+        },
+        {
+          "title": "回调 body 示例",
+          "paragraphs": [
+            "这些字段不使用业务 API 的 code/data 包装。id 和 event_id 指向同一事件；event_type 区分首次报警、取证变化及处理变化，notification_id 标识通知。媒体链接按当前 event:image/event:video/event:download 权限及已生成的媒体追加，重试时可能生成新 URL。事件状态是通知入库时的快照，媒体链接按投递时可用资源签发。完整字段字典见 CallbackEvent。"
+          ],
+          "language": "json",
+          "code": "{\n  \"id\": 101,\n  \"event_id\": 101,\n  \"delivery_id\": \"delivery-001\",\n  \"did\": \"device-001\",\n  \"cid\": \"channel-001\",\n  \"started_at\": \"2026-11-04T08:00:00Z\",\n  \"ended_at\": \"2026-11-04T08:00:01Z\",\n  \"label\": \"person\",\n  \"score\": 0.96,\n  \"model\": \"model-001\",\n  \"event_type\": \"event.evidence.updated\",\n  \"notification_id\": 203,\n  \"status\": \"pending\",\n  \"revision\": 1,\n  \"occurrence_count\": 1,\n  \"has_image\": true,\n  \"has_video\": false,\n  \"evidence\": {\n    \"state\": \"working\",\n    \"snapshot_state\": \"succeeded\",\n    \"video_state\": \"working\"\n  }\n}"
+        },
+        {
+          "title": "接收方处理",
+          "steps": [
+            "限制 body 大小，拒绝重复安全头。按 X-VisionNexus-Callback-Key-ID 选择独立 callback SK（Base64URL 解码32字节）。",
+            "核对时间窗 ±300秒、nonce 随机长度、原始 body SHA256 和签名；用常量时间比较签名。",
+            "验签后按当前订阅、key_id、nonce 持久化防重放至 timestamp+360秒，再解析 JSON 并核对 delivery_id 与头一致。告警须核对 event_id；设备通知无 event_id，须确认 X-VisionNexus-Event-ID 为0。订阅身份由本地目标/密钥映射确定。",
+            "按 delivery_id 幂等事务提交，再返回 2xx。已经处理的同 delivery_id 返回成功，但不重复执行业务。相同 delivery_id 的重试有新 timestamp/nonce/签名。",
+            "示例 verifyCallback 仅提供密码学核验；接收服务仍需完成重复头检查、持久化防重放与 delivery_id 去重。"
+          ]
+        },
+        {
+          "title": "响应与重试",
+          "columns": [
+            "接收端结果",
+            "平台行为"
+          ],
+          "rows": [
+            [
+              "2xx",
+              "delivered，投递成功。"
+            ],
+            [
+              "重定向或其他 4xx（不含408/429）",
+              "failed，不跟随重定向。修复后可受控重投。"
+            ],
+            [
+              "网络错误、超时、5xx、408、429",
+              "指数退避加抖动，最多 8 次后 dead；超时约10秒。"
+            ],
+            [
+              "failed / dead 受控重投",
+              "重新检查应用、签发凭据、订阅、目标及设备权限；保留 delivery_id。"
+            ]
+          ]
+        },
+        {
+          "title": "回调目标与密钥轮换",
+          "paragraphs": [
+            "默认只允许 HTTPS；本页接入配置显示允许 HTTP 时可使用 HTTP。内网需管理员显式批准 CIDR；始终拒绝回环、链路本地、云元数据和平台管理目标。DNS 保存及连接时均校验，不跟随重定向。",
+            "独立 callback SK 轮换后，新投递立即使用最新 key_id；旧 key_id 最多保留24小时用于在途校验。应用编辑、停用、到期、凭据撤销、订阅取消或目标禁用可能暂停或取消后续投递。",
+            "投递记录默认保留30天。已经发出的内容无法追回，接收方对数据保留与删除负责。"
+          ]
+        },
+        {
+          "title": "事件取证与处理通知",
+          "paragraphs": [
+            "event.created保留首次报警通知；event.evidence.updated在取证排队、执行、抓拍/录像分别完成或失败时追加通知；服务重启中断取证也通知失败。event.status.changed在管理员或应用处理事件后发送。首次报警无需等待图片或视频。",
+            "通知包含event_type、notification_id、event_id及独立delivery_id。至少一次投递且不保证顺序；按delivery_id去重，对同一event_id只应用更新的notification_id。不同通知即便event_id相同也不能按event_id丢弃。签名、防重放和重试规则不变。",
+            "具备event:image时附原图image_url及thumbnail_url；具备event:video/event:download时分别附video_url/video_download_url。只有媒体已生成才附链接，均约5分钟有效；到期后按事件ID换票。查询接口返回has_image/has_video及evidence，不暴露磁盘路径。",
+            "POST /events/{id}/process携带Idempotency-Key及{revision,status,note}。event:process是独立权限；revision取事件详情，冲突409后刷新。resolved/ignored先以pending重开，完成、忽略及重开说明必填。GET /events/{id}/actions读取最近100条处理记录。",
+            "event.created仅在首次事件新建时产生；新订阅不会补推此前已经分发的历史事件。回调可靠性从A端事件入库开始，不代表B到A断线期间未接收的报警已经得到保障。"
+          ]
+        },
+        {
+          "title": "设备状态回调正文",
+          "paragraphs": [
+            "不使用 API envelope。X-VisionNexus-Event-ID 固定为0并参与原六行签名；正文没有 event_id 或告警媒体URL。完整字典见 CallbackDeviceStatus。",
+            "sequence 与 notification_id 相同，是全局递增但不连续的序号；按 delivery_id 幂等，再按 device_id 只应用较大 sequence，以处理并发投递和重试乱序。",
+            "状态和通知共享事务，提交失败由协议持久化流程重试。启动恢复清理旧连接不推送离线通知；设备重新注册/探测后按实际确认状态通知。occurred_at 是VISIONNEXUS确认时刻，离线检测延迟沿用原协议的心跳/注册阈值。",
+            "reason=gateway_unavailable 表示网关链路不可达，不能当成设备断电；gateway_recovered 表示可信网关入口恢复。接收方应兼容未来新增 reason。未授权、凭据撤销、取消订阅或目标禁用时停止后续投递。"
+          ],
+          "language": "json",
+          "code": "{\n  \"event_type\": \"device.offline\",\n  \"notification_id\": 204,\n  \"sequence\": 204,\n  \"delivery_id\": \"delivery-device-001\",\n  \"device_id\": \"device-001\",\n  \"device_code\": \"50010700001110000001\",\n  \"device_name\": \"入口摄像机\",\n  \"device_type\": \"GB28181\",\n  \"previous_is_online\": true,\n  \"is_online\": false,\n  \"occurred_at\": \"2026-11-13T03:00:00Z\",\n  \"reason\": \"heartbeat_timeout\"\n}"
+        }
+      ]
+    },
+    {
+      "id": "errors",
+      "title": "返回约定、分页与错误码",
+      "intro": "使用 HTTP 状态与 code 判断结果，通过 request_id 定位平台审计。",
+      "blocks": [
+        {
+          "title": "统一 JSON 响应",
+          "language": "json",
+          "code": "{\n  \"code\": \"OK\",\n  \"message\": \"success\",\n  \"request_id\": \"request-001\",\n  \"data\": {\n    \"items\": [],\n    \"next_cursor\": null\n  }\n}"
+        },
+        {
+          "title": "失败响应",
+          "language": "json",
+          "code": "{\n  \"code\": \"NOT_FOUND\",\n  \"message\": \"资源不存在或无权访问\",\n  \"request_id\": \"request-001\",\n  \"data\": null\n}"
+        },
+        {
+          "title": "成功状态与媒体返回",
+          "paragraphs": [
+            "当前业务接口成功通常返回 HTTP 200，包括异步抓拍和云台流程；应检查 data.state，不把 HTTP 成功等同于设备完成。",
+            "媒体成功为原始 HLS/FLV/MP4/图片字节，不使用 JSON 包装；单段 Range 可返回206，不可满足返回416。媒体失败仍可能返回 JSON 错误。",
+            "字段时间使用 RFC3339（包含时区）。列表结果只包含当前授权范围，不泄露设备密码、媒体节点内网地址或文件路径。"
+          ]
+        },
+        {
+          "title": "分页与时间",
+          "columns": [
+            "类别",
+            "参数和返回",
+            "注意事项"
+          ],
+          "rows": [
+            [
+              "业务列表",
+              "size=1—100，默认50；cursor 可选；返回 items/next_cursor",
+              "next_cursor=null 结束。续页必须保持同路径/筛选/size；游标约1小时失效，过期从首页重新查询。"
+            ],
+            [
+              "管理列表",
+              "page 从1开始；size=1—100，默认50；返回 items/total/page/size",
+              "管理员权限，不应由三方应用调用。"
+            ],
+            [
+              "录像/事件/投递查询",
+              "start/end 为 RFC3339，默认最近24小时，最大7天",
+              "查询开始时间位于范围内的记录，含边界；仅传end时start默认end前24小时。"
+            ],
+            [
+              "审计日志",
+              "start/end 可选，page/size 分页",
+              "均不传时不加时间筛选；传任意时间后按最长7天校验。"
+            ],
+            [
+              "设备本地录像目录",
+              "start_at/end_at为Unix秒、必填、最多7天；timeout=1—60秒",
+              "实时请求设备，返回完整/部分时间目录，不使用size/cursor分页。"
+            ]
+          ]
+        },
+        {
+          "title": "错误码列表",
+          "columns": [
+            "HTTP",
+            "code",
+            "含义",
+            "建议处理"
+          ],
+          "rows": [
+            [
+              "400",
+              "APP_INCOMPLETE",
+              "请配置接口权限、来源策略及有效期；请先创建有效AK/SK",
+              "修正参数后重新签名。"
+            ],
+            [
+              "400",
+              "IDEMPOTENCY_REQUIRED",
+              "请提供不超过128字符的Idempotency-Key",
+              "修正参数后重新签名。"
+            ],
+            [
+              "400",
+              "INVALID_ACTION",
+              "云台动作不合法",
+              "修正参数后重新签名。"
+            ],
+            [
+              "400",
+              "INVALID_APP",
+              "应用名称或设备范围不合法；应用字段格式错误",
+              "修正参数后重新签名。"
+            ],
+            [
+              "400",
+              "INVALID_CIDR",
+              "回调CIDR格式错误；来源CIDR格式错误；不限来源不能同时配置CIDR",
+              "修正参数后重新签名。"
+            ],
+            [
+              "400",
+              "INVALID_CURSOR",
+              "游标无效或已过期",
+              "修正参数后重新签名。"
+            ],
+            [
+              "400",
+              "INVALID_DEVICE_SCOPE",
+              "请选择全部设备或指定设备；设备范围与勾选设备不一致；设备ID为空或重复；部分设备不存在",
+              "修正参数后重新签名。"
+            ],
+            [
+              "400",
+              "INVALID_EXPIRY",
+              "订阅到期时间必须在未来；到期时间必须在未来",
+              "修正参数后重新签名。"
+            ],
+            [
+              "400",
+              "INVALID_FILTER",
+              "订阅筛选条件过多",
+              "修正参数后重新签名。"
+            ],
+            [
+              "400",
+              "INVALID_JSON",
+              "JSON包含重复属性或格式错误；请求字段或JSON格式不正确；请求体必须为单个JSON对象",
+              "修正参数后重新签名。"
+            ],
+            [
+              "400",
+              "INVALID_PAGE",
+              "size须为1至100；分页参数不合法",
+              "修正参数后重新签名。"
+            ],
+            [
+              "400",
+              "INVALID_PATH",
+              "签名接口路径不规范",
+              "修正参数后重新签名。"
+            ],
+            [
+              "400",
+              "INVALID_PTZ",
+              "持续时间须为1至3秒、速度1至100、预置位1至255",
+              "修正参数后重新签名。"
+            ],
+            [
+              "400",
+              "INVALID_PURPOSE",
+              "purpose须为play或download",
+              "修正参数后重新签名。"
+            ],
+            [
+              "400",
+              "INVALID_QUOTA",
+              "配额超出允许范围",
+              "修正参数后重新签名。"
+            ],
+            [
+              "400",
+              "INVALID_RANGE",
+              "仅支持单段Range",
+              "修正参数后重新签名。"
+            ],
+            [
+              "400",
+              "INVALID_SCOPE",
+              "接口权限不合法",
+              "修正参数后重新签名。"
+            ],
+            [
+              "400",
+              "INVALID_STATUS",
+              "订阅状态不合法；HTTP状态不合法；回调目标状态不合法",
+              "修正参数后重新签名。"
+            ],
+            [
+              "400",
+              "INVALID_SUBSCRIPTION",
+              "订阅字段不合法",
+              "修正参数后重新签名。"
+            ],
+            [
+              "400",
+              "INVALID_TARGET",
+              "请提供独立的HTTPS回调目标；HTTP须由平台显式启用；回调目标无法解析或不在批准的地址范围",
+              "修正参数后重新签名。"
+            ],
+            [
+              "400",
+              "INVALID_TIME",
+              "end必须为RFC3339时间；start必须为RFC3339时间；查询跨度须大于0且不超过7天",
+              "修正参数后重新签名。"
+            ],
+            [
+              "400",
+              "REVISION_REQUIRED",
+              "修改订阅需要revision；修改应用需要revision",
+              "修正参数后重新签名。"
+            ],
+            [
+              "400",
+              "SUBSCRIPTION_INCOMPLETE",
+              "请先审核回调目标并配置签名密钥",
+              "修正参数后重新签名。"
+            ],
+            [
+              "400",
+              "UNKNOWN_FIELD",
+              "不支持的订阅字段；不支持的应用字段",
+              "修正参数后重新签名。"
+            ],
+            [
+              "400",
+              "UNSUPPORTED_ACTION",
+              "设备不支持此动作",
+              "修正参数后重新签名。"
+            ],
+            [
+              "400",
+              "UNSUPPORTED_PROTOCOL",
+              "首期支持hls和flv",
+              "修正参数后重新签名。"
+            ],
+            [
+              "401",
+              "AUTHENTICATION_FAILED",
+              "认证失败",
+              "核对凭据、Audience、时间与签名；不要原样重放。"
+            ],
+            [
+              "403",
+              "ACTION_DENIED",
+              "未授权此云台动作",
+              "联系管理员核对权限/来源或协议配置。"
+            ],
+            [
+              "403",
+              "HTTPS_REQUIRED",
+              "创建或轮换密钥需要HTTPS入口",
+              "联系管理员核对权限/来源或协议配置。"
+            ],
+            [
+              "403",
+              "IP_DENIED",
+              "来源IP不允许",
+              "联系管理员核对权限/来源或协议配置。"
+            ],
+            [
+              "403",
+              "SCOPE_DENIED",
+              "未授予此接口权限",
+              "联系管理员核对权限/来源或协议配置。"
+            ],
+            [
+              "404",
+              "NOT_FOUND",
+              "资源不存在或无权访问",
+              "核对内部 ID 和设备授权；不区分越权与不存在。"
+            ],
+            [
+              "409",
+              "CONFLICT",
+              "状态已变化，请刷新后重试",
+              "先查询资源最新状态/revision；控制不得盲目重发。"
+            ],
+            [
+              "409",
+              "CREDENTIAL_LIMIT",
+              "最多同时存在两组有效凭据",
+              "先查询资源最新状态/revision；控制不得盲目重发。"
+            ],
+            [
+              "409",
+              "IDEMPOTENCY_MISMATCH",
+              "幂等键已用于其他请求",
+              "先查询资源最新状态/revision；控制不得盲目重发。"
+            ],
+            [
+              "409",
+              "OPERATION_PENDING",
+              "操作执行中或结果待核对，请查询任务状态",
+              "先查询资源最新状态/revision；控制不得盲目重发。"
+            ],
+            [
+              "409",
+              "PTZ_BUSY",
+              "通道正在控制或等待停止核对",
+              "先查询资源最新状态/revision；控制不得盲目重发。"
+            ],
+            [
+              "413",
+              "BODY_TOO_LARGE",
+              "请求体过大",
+              "缩小 body 至 1MiB 内。"
+            ],
+            [
+              "429",
+              "CONCURRENT_LIMIT",
+              "媒体连接超过配额；播放会话超过配额；全局播放会话已满；抓拍并发已满；全局抓拍并发已满",
+              "退避后按幂等规则重新签名，或调整额度。"
+            ],
+            [
+              "429",
+              "PTZ_CAPACITY",
+              "全局云台控制名额已满",
+              "退避后按幂等规则重新签名，或调整额度。"
+            ],
+            [
+              "429",
+              "RATE_LIMITED",
+              "云台指令过于频繁；媒体请求过于频繁；媒体请求超过配额；请求过于频繁；应用请求超过配额",
+              "退避后按幂等规则重新签名，或调整额度。"
+            ],
+            [
+              "429",
+              "SNAPSHOT_COOLDOWN",
+              "通道抓拍冷却中",
+              "退避后按幂等规则重新签名，或调整额度。"
+            ],
+            [
+              "429",
+              "SOURCE_LIMIT",
+              "拉流准备任务已满",
+              "退避后按幂等规则重新签名，或调整额度。"
+            ],
+            [
+              "429",
+              "SUBSCRIPTION_LIMIT",
+              "订阅数量超过配额",
+              "退避后按幂等规则重新签名，或调整额度。"
+            ],
+            [
+              "503",
+              "MEDIA_NOT_READY",
+              "媒体尚未就绪或已中断",
+              "检查依赖/配置；控制先核对原结果后再决定重试。"
+            ],
+            [
+              "503",
+              "SERVICE_UNAVAILABLE",
+              "开放平台暂不可用",
+              "检查依赖/配置；控制先核对原结果后再决定重试。"
+            ],
+            [
+              "503",
+              "SOURCE_FAILED",
+              "媒体源准备失败",
+              "检查依赖/配置；控制先核对原结果后再决定重试。"
+            ],
+            [
+              "400",
+              "INVALID_RESOURCE_CODE",
+              "设备或通道编码格式不正确",
+              "使用非空的完整编码，保留前导零，不带首尾空白。"
+            ],
+            [
+              "400",
+              "INVALID_RESOURCE_SELECTOR",
+              "编码路径与内部通道 ID 混用",
+              "编码路径已选定通道，移除请求体 channel_id。"
+            ],
+            [
+              "409",
+              "AMBIGUOUS_RESOURCE_CODE",
+              "同一设备下通道编码重复",
+              "联系管理员核对重复通道；平台拒绝猜测或控制。"
+            ],
+            [
+              "400",
+              "INVALID_SNAPSHOT_MODE",
+              "mode不正确",
+              "使用sync或async。"
+            ],
+            [
+              "400",
+              "INVALID_SNAPSHOT_TIMEOUT",
+              "同步等待范围不正确",
+              "timeout_seconds使用1—120。"
+            ],
+            [
+              "409",
+              "SNAPSHOT_PENDING",
+              "异步图片仍在生成",
+              "按Retry-After重试地址或查询任务。"
+            ],
+            [
+              "503",
+              "SNAPSHOT_FAILED",
+              "同步抓拍失败/失效",
+              "查询任务状态，确认设备后重新发起。"
+            ],
+            [
+              "504",
+              "SNAPSHOT_TIMEOUT",
+              "同步等待超时，任务继续",
+              "同幂等键和body重试或查询任务列表。"
+            ],
+            [
+              "400",
+              "INVALID_TIME_RANGE",
+              "设备目录查询时间非法或跨度超过7天",
+              "使用Unix秒，end_at大于start_at。"
+            ],
+            [
+              "400",
+              "INVALID_RECORD_TIMEOUT",
+              "timeout不在1—60秒",
+              "调整后重新签名。"
+            ],
+            [
+              "400",
+              "INVALID_RECORD_TYPE",
+              "录像类型非法",
+              "使用time、alarm、manual或all。"
+            ],
+            [
+              "400",
+              "UNSUPPORTED_RECORD_QUERY",
+              "设备协议不支持查询",
+              "当前仅支持GB28181。"
+            ],
+            [
+              "409",
+              "DEVICE_OFFLINE",
+              "设备离线",
+              "恢复在线后重试。"
+            ],
+            [
+              "503",
+              "RECORD_QUERY_UNAVAILABLE",
+              "宿主未提供查询能力",
+              "检查服务版本及适配器。"
+            ],
+            [
+              "503",
+              "DEVICE_RECORD_QUERY_FAILED",
+              "设备拒绝或查询失败",
+              "确认支持RecordInfo；缩小时间范围。"
+            ],
+            [
+              "504",
+              "DEVICE_RECORD_TIMEOUT",
+              "未收到可用目录应答",
+              "调整timeout或缩小时间范围重新签名。"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ptz",
+      "title": "云台动作参数",
+      "intro": "动作必须同时得到设备协议支持与管理员授权。先读取 capabilities.actions，不要根据名称假设设备一定支持。",
+      "blocks": [
+        {
+          "title": "动作与参数",
+          "columns": [
+            "动作",
+            "参数",
+            "行为"
+          ],
+          "rows": [
+            [
+              "left / right / up / down / left_up / left_down / right_up / right_down",
+              "speed=1—100（默认30），duration=1—3秒（默认1）",
+              "方向移动，到期自动停止。"
+            ],
+            [
+              "zoom_in / zoom_out",
+              "speed、duration",
+              "变倍，到期自动停止。"
+            ],
+            [
+              "focus_near / focus_far / iris_open / iris_close",
+              "speed、duration",
+              "仅支持这些动作的国标设备；使用专门停止报文。ONVIF 首期不声明。"
+            ],
+            [
+              "preset_call",
+              "preset=1—255；duration=1—3",
+              "调用预置位；定时停止，不代表已到位。"
+            ],
+            [
+              "preset_set / preset_delete",
+              "preset=1—255",
+              "写入或删除预置位，必须显式授权。"
+            ],
+            [
+              "cruise_add / cruise_del",
+              "group=0—255，preset=1—255",
+              "国标巡航点配置。"
+            ],
+            [
+              "cruise_speed / cruise_stay",
+              "group=0—255，value=0—4095",
+              "国标巡航速度/停留参数；设备可能有更窄范围。"
+            ],
+            [
+              "cruise_start",
+              "group、duration",
+              "启动巡航，到期用巡航停止码。"
+            ],
+            [
+              "scan_start",
+              "group、duration",
+              "启动扫描，到期用扫描停止码。"
+            ],
+            [
+              "scan_left / scan_right / scan_speed",
+              "group，scan_speed 使用 value",
+              "配置国标扫描边界或速度。"
+            ],
+            [
+              "aux_on / aux_off",
+              "aux=0—255",
+              "国标辅助开关。"
+            ]
+          ]
+        },
+        {
+          "title": "安全与状态",
+          "paragraphs": [
+            "接口提供的动作仅覆盖平台声明能力，协议应答不代表机械已执行。连续动作最长3秒，停止失败保留通道锁并退避重试；请查询命令并处理 stop_failed/unknown。",
+            "管理员或级联控制接管时先收敛应用动作。停止接口按命令代次校验，旧定时器不能停止后续命令。进程异常重启后，未知命令核对完成前拒绝通道上的新移动。"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "downloads",
+      "title": "示例与下载",
+      "intro": "下载内容随当前版本一同部署，不需要源码仓库权限。示例只依赖各语言标准库。",
+      "blocks": [
+        {
+          "title": "运行环境",
+          "paragraphs": [
+            "Python 3、Go 或 Java 17+（HexFormat / Java HttpClient）。先用 --vector 校验签名，再设置下列环境变量调用只读设备列表。示例使用占位凭据，需替换为管理员分配值。"
+          ],
+          "language": "sh",
+          "code": "export VISIONNEXUS_API_BASE=\"<当前部署开放地址>\"\nexport VISIONNEXUS_AUDIENCE=\"<当前部署 Audience>\"\nexport VISIONNEXUS_AK=\"<管理员分配的AK>\"\nexport VISIONNEXUS_SK=\"<管理员分配的SK>\"\n# 当前HTTP部署显式设置；HTTPS部署无需此项\nexport VISIONNEXUS_ALLOW_HTTP=true\n\npython3 visionnexus_client.py\n# 或\ngo run VisionNexusClient.go\n# 或\njava VisionNexusClient.java"
+        },
+        {
+          "title": "请求示例的使用",
+          "paragraphs": [
+            "每个接口页面提供完整请求头、body 示例、结果字段和响应示例。示例中的签名、nonce、ID、日期均为说明性数据；实际请求请用下载客户端生成，时间与资源ID需替换为当前值。",
+            "页面只展示与下载文档，不收集 AK/SK，也不在浏览器发送云台、抓拍、订阅或管理操作。"
+          ]
+        },
+        {
+          "title": "网关历史补报",
+          "paragraphs": [
+            "historical=true、evidence_availability=historical_unavailable 表示历史补报、现场取证不可用；只补文字与原始发生时间，received_at 为网关接收时间，不补拍当前现场。"
+          ]
+        }
+      ]
+    }
+  ]
+}

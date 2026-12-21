@@ -1,0 +1,39 @@
+package adapter
+
+import (
+	"context"
+
+	"github.com/icedeng/VisionNexus/internal/core/ipc"
+	"github.com/icedeng/VisionNexus/internal/core/recording"
+	"github.com/ixugo/goddd/pkg/web"
+)
+
+var _ recording.IPCProvider = (*IPCAdapter)(nil)
+
+// IPCAdapter 桥接 ipc.Core → recording.IPCProvider
+// 为录制同步提供所有在线通道列表
+type IPCAdapter struct {
+	ipcCore ipc.Core
+}
+
+func NewIPCAdapter(ipcCore ipc.Core) recording.IPCProvider {
+	return &IPCAdapter{ipcCore: ipcCore}
+}
+
+// ListOnlineChannels 查询所有在线通道，包含 RecordMode 供同步逻辑分类
+func (a *IPCAdapter) ListOnlineChannels(ctx context.Context) ([]recording.ChannelInfo, error) {
+
+	var result []recording.ChannelInfo
+	for page := 1; ; page++ {
+		channels, total, err := a.ipcCore.ListChannels(ctx, &ipc.FindChannelInput{PagerFilter: web.PagerFilter{Page: page, Size: 100}, IsOnline: "true"})
+		if err != nil {
+			return nil, err
+		}
+		for _, ch := range channels {
+			result = append(result, recording.ChannelInfo{ID: ch.ID, MediaServerID: ch.Config.MediaServerID, App: ch.GetApp(), Stream: ch.GetStream(), Type: ch.GetType(), RecordMode: ch.Ext.GetRecordMode()})
+		}
+		if len(channels) == 0 || int64(len(result)) >= total {
+			return result, nil
+		}
+	}
+}

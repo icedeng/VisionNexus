@@ -1,0 +1,140 @@
+# If you prefer the allow list template instead of the deny list, see community template:
+# https://github.com/github/gitignore/blob/main/community/Golang/Go.AllowList.gitignore
+#
+# Binaries for programs and plugins
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Test binary, built with `go test -c`
+*.test
+
+# Output of the go coverage tool, specifically when used with LiteIDE
+*.out
+
+# Dependency directories (remove the comment below to include it)
+# vendor/
+
+# Go workspace file
+go.work
+go.work.sum
+
+# env file
+.env
+admin-credentials.toml
+*.log
+*.db
+build/
+.vscode/
+__debug_*
+www/
+*.db
+tables/
+*.tar
+*.zip
+.idea/
+cover/
+*.pprof
+*.test
+*.jpg
+__pycache__/
+*.pt
+*.onnx
+*.remember/
+*.mp4
+/visionnexus
+.DS_Store
+.pnpm-store/
+/.playwright-cli/
+.impeccable/
+/output/
+/tmp/
+.cursor/memory/
+.cursor/scopes/
+graphify-out/
+# 公网接入网关本地证书及运行状态
+/extensions/accessgateway/deploy/gateway/tls/
+/extensions/accessgateway/deploy/gateway/state/
+/extensions/accessgateway/deploy/gateway/gateway.toml
+/extensions/accessgateway/.local/
+
+# 根目录中的部署文件和运维记录只保留在本地。
+/deploy/
+
+# 本地整理备份和内部资料
+/.local-only/
+
+# Compose 数据卷和运行期配置（含自动生成的凭据）
+/data/
+/configs/*
+!/configs/config.example.toml
+/logs/
+
+# 历史方案、旧素材和标准原件仅供本地使用
+docs/archive/
+docs/protocols/standards/*.pdf
+*.ed25519
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+.env.*.local
+/.codegraph/
+
+# 公开部署目录仅允许指定模板，防止本地服务器配置或操作记录被意外收录。
+/deployments/**
+!/deployments/README.md
+!/deployments/docker/
+!/deployments/docker/.env.example
+!/deployments/docker/deploy.sh
+!/deployments/docker/docker-compose.yml
+!/deployments/docker/docker-compose.secrets.yml
+!/deployments/docker/postgres-init.sh
+!/deployments/docker/Dockerfile.service
+!/deployments/docker/Dockerfile.service.dockerignore
+!/deployments/docker/Dockerfile.postgres
+!/deployments/docker/Dockerfile.postgres.dockerignore
+!/deployments/scripts/
+!/deployments/scripts/check-storage.sh
+!/deployments/scripts/maintenance.sh
+!/deployments/scripts/prepare-host.sh
+!/deployments/sql/
+!/deployments/sql/postgresql/
+!/deployments/sql/postgresql/20261104-recording-query-indexes.sql
+!/deployments/sql/postgresql/20261111-recording-node-storage.sql
+!/deployments/systemd/
+!/deployments/systemd/visionnexus-backup.service
+!/deployments/systemd/visionnexus-backup.timer
+!/deployments/systemd/visionnexus-monitor.service
+!/deployments/systemd/visionnexus-monitor.timer
+!/deployments/systemd/visionnexus-upgrader.service
+!/deployments/logrotate/
+!/deployments/logrotate/visionnexus-ffmpeg
+
+# 本地覆盖、数据库快照与签名材料
+.env.*
+!/.env.example
+!/admin-ui/.env.example
+!/admin-ui/.env.production
+!/deployments/docker/.env.example
+*.env
+*.env.local
+*.ed25519.pub
+id_rsa
+id_ecdsa
+id_ed25519
+*.ppk
+*.bak
+*.backup
+*.sql.gz
+backups/
+/docs/zlm_hook/
+/docker-compose.override.*
+*.visionnexus-release.tar.gz
+*.dump
+*.pem
+*.key
+*.p12
+*.pfx

@@ -1,0 +1,99 @@
+package eventdb
+
+import (
+	"context"
+	"errors"
+
+	"github.com/icedeng/VisionNexus/internal/core/event"
+	"github.com/icedeng/VisionNexus/internal/data/dbstore"
+	"github.com/ixugo/goddd/pkg/orm"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+var _ event.EventStorer = Event{}
+
+// Event Related business namespaces
+type Event DB
+
+// NewEvent instance object
+func NewEvent(db *gorm.DB) Event {
+	return Event{db: db}
+}
+
+// List implements event.EventStorer.
+func (d Event) List(ctx context.Context, bs *[]*event.Event, page orm.Pager, opts ...orm.QueryOption) (int64, error) {
+	return orm.FindWithContext(ctx, d.db, bs, page, opts...)
+}
+
+// Get implements event.EventStorer.
+func (d Event) Get(ctx context.Context, model *event.Event, opts ...orm.QueryOption) error {
+	return orm.FirstWithContext(ctx, d.db, model, opts...)
+}
+
+// Create implements event.EventStorer.
+func (d Event) Create(ctx context.Context, model *event.Event) error {
+	// 宿主默认关闭GORM隐式事务；事件及开放平台outbox必须显式原子提交。
+	return d.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(model).Error; err != nil {
+			return err
+		}
+		return event.EnqueueEvidence(tx, model)
+	})
+}
+
+// CreateIdempotent 通过 source_key 唯一索引原子去重，并在重复时返回已有事件。
+func (d Event) CreateIdempotent(ctx context.Context, model *event.Event) (bool, error) {
+	if model == nil || model.SourceKey == nil || *model.SourceKey == "" {
+		return false, errors.New("event source key is required")
+	}
+	var result *gorm.DB
+	err := d.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		result = tx.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "source_key"}},
+			DoNothing: true,
+		}).Create(model)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected > 0 {
+			return event.EnqueueEvidence(tx, model)
+		}
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	if result.RowsAffected > 0 {
+		return true, nil
+	}
+	return false, d.db.WithContext(ctx).Where("source_key = ?", *model.SourceKey).First(model).Error
+}
+
+// Update implements event.EventStorer.
+func (d Event) Update(ctx context.Context, model *event.Event, changeFn func(*event.Event), opts ...orm.QueryOption) error {
+	return orm.UpdateWithContext(ctx, d.db, model, changeFn, opts...)
+}
+
+// Delete implements event.EventStorer.
+func (d Event) Delete(ctx context.Context, model *event.Event, opts ...orm.QueryOption) error {
+	return d.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := orm.FirstWithContext(ctx, tx.Clauses(clause.Locking{Strength: "UPDATE"}), model, opts...); err != nil {
+			return err
+		}
+		return event.DeleteEventRecord(tx, model)
+	})
+}
+
+// Count implements event.EventStorer.
+func (d Event) Count(ctx context.Context, opts ...orm.QueryOption) (int64, error) {
+	return orm.CountWithContext[event.Event](ctx, d.db, opts...)
+}
+
+func (d Event) Session(ctx context.Context, steps ...func(*gorm.DB) error) error {
+	return dbstore.Transaction(ctx, d.db, steps...)
+}
+
+func (d Event) UpdateWithSession(tx *gorm.DB, model *event.Event, changeFn func(b *event.Event) error, opts ...orm.QueryOption) error {
+	return orm.UpdateWithSession(tx, model, changeFn, opts...)
+}

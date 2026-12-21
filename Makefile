@@ -1,0 +1,233 @@
+# Makefile 使用文档
+# https://www.gnu.org/software/make/manual/html_node/index.html
+
+# include .envrc
+SHELL = /bin/bash
+
+# ==================================================================================== #
+# HELPERS
+# ==================================================================================== #
+
+## help: print this help message
+help:
+	@echo 'Usage:'
+	@sed -n 's/^##//p' ${MAKEFILE_LIST} | column -t -s ':' |  sed -e 's/^/ /'
+
+.PHONY: confirm
+confirm:
+	@echo -n 'Are you sure? [y/n] ' && read ans && [ $${ans:-N} = y ]
+
+.PHONY: title
+title:
+	@echo -e "\033[34m$(content)\033[0m"
+
+# ==================================================================================== #
+# DEVELOPMENT
+# ==================================================================================== #
+
+## init: 安装开发环境
+init:
+	go install github.com/google/wire/cmd/wire@latest
+	go install github.com/divan/expvarmon@latest
+	go install github.com/rakyll/hey@latest
+	go install mvdan.cc/gofumpt@latest
+
+## wire: 生成依赖注入代码
+wire:
+	go mod tidy
+	go get github.com/google/wire/cmd/wire@latest
+	go generate ./...
+	go mod tidy
+
+## expva/http: 监听网络请求指标
+expva/http:
+	expvarmon --ports=":9999" -i 1s -vars="version,request,requests,responses,goroutines,errors,panics,mem:memstats.Alloc"
+
+## expva/db: 监听数据库连接指标
+expva/db:
+	expvarmon --ports=":9999" -i 5s -vars="databse.MaxOpenConnections,databse.OpenConnections,database.InUse,databse.Idle"
+
+# 发起 100 次请求，每次并发 50
+# hey -n 100 -c 50 http://localhost:9999/healthcheck
+
+# ==================================================================================== #
+# QUALITY CONTROL
+# ==================================================================================== #
+
+## audit: 检查代码依赖/格式化/测试
+.PHONY: audit
+audit:
+	@make title content='Formatting code...'
+	gofumpt -l -w .
+	@make title content='Vetting code...'
+	go vet ./...
+	@make title content='Running tests...'
+	go test -race -vet=off ./...
+
+## vendor: 整理并下载依赖
+.PHONY: vendor
+vendor:
+	@make title content='Tidying and verifying module dependencies...'
+	go mod tidy && go mod verify
+	@make title content='Vendoring dependencies...'
+	go mod vendor
+
+# ==================================================================================== #
+# VERSION
+# ==================================================================================== #
+
+# 与正式部署脚本共用 VERSION，仍允许 make VERSION=... 显式指定构建版本。
+VERSION := $(strip $(shell cat VERSION))
+
+# Get the current module name
+MODULE_NAME := visionnexus
+# Get the latest commit hash and date
+HASH_AND_DATE := $(shell git log -n1 --pretty=format:"%h-%cd" --date=format:%y%m%d 2>/dev/null || echo local)
+BRANCH := $(shell git symbolic-ref --short -q HEAD 2>/dev/null || echo detached)
+
+## info: 查看构建版本相关信息
+.PHONY: info
+info:
+	@echo "dir: $(MODULE_NAME)"
+	@echo "version: $(VERSION)"
+	@echo "branch $(BRANCH)"
+	@echo "hash: $(HASH_AND_DATE)"
+	@echo "support $$(go tool dist list | grep amd64 | grep linux)"
+
+
+# ==================================================================================== #
+# BUILD
+# ==================================================================================== #
+
+BUILD_DIR_ROOT := ./build
+GOOS = $(shell go env GOOS)
+GOARCH = $(shell go env GOARCH)
+IMAGE_REPO ?= ghcr.io/icedeng/visionnexus
+IMAGE_NAME ?= $(IMAGE_REPO):latest
+ADMIN_UI_DIR := ./admin-ui
+ADMIN_UI_DIST := $(BUILD_DIR_ROOT)/admin-ui
+
+## build/clean: 清理构建缓存目录
+.PHONY: build/clean
+build/clean:
+	@rm -rf $(BUILD_DIR_ROOT)/*
+
+## build/admin-ui: 构建正式管理端静态资源
+.PHONY: build/admin-ui
+build/admin-ui:
+	pnpm --dir $(ADMIN_UI_DIR) install --frozen-lockfile
+	pnpm --dir $(ADMIN_UI_DIR) build
+	@rm -rf $(ADMIN_UI_DIST)
+	@mkdir -p $(BUILD_DIR_ROOT)
+	@cp -R $(ADMIN_UI_DIR)/dist $(ADMIN_UI_DIST)
+
+## build/local: 构建本地应用
+.PHONY: build/local
+build/local: build/admin-ui
+	$(eval dir := $(BUILD_DIR_ROOT)/$(GOOS)_$(GOARCH))
+	@echo 'Building $(VERSION) $(dir)...'
+	@rm -rf $(dir)
+	@CGO_ENABLED=0 GOOS=$(GOOS) GOARCH=$(GOARCH) go build \
+		-trimpath \
+		-ldflags="-s -w \
+			-X main.buildVersion=$(VERSION) \
+			-X main.gitBranch=$(BRANCH) \
+			-X main.gitHash=$(HASH_AND_DATE) \
+			-X main.buildTime=$(shell date +%s) \
+			-X main.release=true \
+			" -o=$(dir)/visionnexus ./main.go
+	@rm -rf $(dir)/www
+	@cp -R $(ADMIN_UI_DIST) $(dir)/www
+	@cp LICENSE NOTICE.md THIRD_PARTY_NOTICES.md $(dir)/
+	@mkdir -p $(dir)/third_party/licenses
+	@cp third_party/licenses/*.txt $(dir)/third_party/licenses/
+	@echo '>>> OK'
+
+## build/linux: 构建 linux 应用
+.PHONY: build/linux
+BUILD_LINUX_AMD64_DIR := ./build/linux_amd64
+build/linux:
+	$(eval GOARCH := amd64)
+	$(eval GOOS := linux)
+	$(eval dir := $(BUILD_DIR_ROOT)/$(GOOS)_$(GOARCH))
+	@make build/local GOOS=$(GOOS) GOARCH=$(GOARCH)
+	@upx $(dir)/visionnexus
+
+	$(eval GOARCH := arm64)
+	$(eval GOOS := linux)
+	$(eval dir := $(BUILD_DIR_ROOT)/$(GOOS)_$(GOARCH))
+	@make build/local GOOS=$(GOOS) GOARCH=$(GOARCH)
+	@upx $(dir)/visionnexus
+
+## build/windows: 构建 windows 应用
+.PHONY: build/windows
+BUILD_WINDOWS_AMD64_DIR := ./build/windows_amd64
+build/windows:
+	$(eval GOARCH := amd64)
+	$(eval GOOS := windows)
+	@make build/local GOOS=$(GOOS) GOARCH=$(GOARCH)
+
+docker/build: build/linux
+	@docker build --build-arg VERSION=$(VERSION) --force-rm=true --push --platform linux/amd64,linux/arm64 -t $(IMAGE_REPO):standalone -f Dockerfile .
+
+docker/save:
+	@docker save -o $(MODULE_NAME).tar $(IMAGE_NAME)
+
+docker/push:
+	@docker push $(IMAGE_NAME)
+
+docker/build/test: build/clean build/linux
+	@docker build --build-arg VERSION=$(VERSION) --force-rm=true -t $(IMAGE_NAME) -f Dockerfile_zlm .
+
+# VisionNexus 与 ZLMediaKit 融合镜像
+docker/build/zlm: build/clean build/linux
+	@docker build --build-arg VERSION=$(VERSION) --force-rm=true --push --platform linux/amd64,linux/arm64 -t $(IMAGE_NAME) -t $(IMAGE_REPO):zlm -f Dockerfile_zlm .
+
+
+docker/publish: docker/build/zlm
+
+# 构建 visionnexus 独立镜像(弃用)
+docker/build/visionnexus: build/clean build/linux
+	@docker build --build-arg VERSION=$(VERSION) --force-rm=true --push --platform linux/amd64,linux/arm64 -t $(IMAGE_REPO):standalone -f Dockerfile .
+
+
+# ==================================================================================== #
+# PRODUCTION
+# ==================================================================================== #
+
+PRODUCTION_HOST = remoteHost
+
+## release/push: 发布产品到服务器，仅上传文件
+# 中小项目可以引入 CI/CD，也可以通过命令快速发布到测试服务器上。
+release/push:
+	@scp -r build/linux_amd64/visionnexus build/linux_amd64/www \
+		build/linux_amd64/LICENSE build/linux_amd64/NOTICE.md build/linux_amd64/THIRD_PARTY_NOTICES.md \
+		build/linux_amd64/third_party $(PRODUCTION_HOST):/home/app/$(MODULE_NAME)
+	@echo "push Successed"
+
+
+# VisionNexus 与 ZLMediaKit 融合镜像（本地导出 tar，支持 amd64/arm64）
+docker/build/zlm_tar/linux: build/clean build/linux docker/build/zlm_tar/amd64 docker/build/zlm_tar/arm64
+docker/build/zlm_tar/linux_amd64: build/clean build/linux docker/build/zlm_tar/amd64
+docker/build/zlm_tar/linux_arm64: build/clean build/linux docker/build/zlm_tar/arm64
+
+docker/build/zlm_tar/amd64:
+	@docker buildx build --build-arg VERSION=$(VERSION) --platform linux/amd64 --output type=docker,dest=./build/visionnexus-amd64.tar -t visionnexus:amd64 -f Dockerfile_zlm .
+
+docker/build/zlm_tar/arm64:
+	@docker buildx build --build-arg VERSION=$(VERSION) --platform linux/arm64 --output type=docker,dest=./build/visionnexus-arm64.tar -t visionnexus:arm64 -f Dockerfile_zlm .
+
+# 上传到服务器
+# scp visionnexus-arm64.tar <user>@<server>:/home/app/<dir>/
+# 服务器上
+# docker load -i /home/app/<dir>/visionnexus-amd64.tar
+# docker load -i /home/app/<dir>/visionnexus-arm64.tar
+# docker run --rm -it visionnexus:amd64   # 或 visionnexus:arm64
+
+# 公网接入网关独立构建；A 继续使用原有构建和发布目标。
+.PHONY: build/access-gateway check/access-gateway-boundaries
+build/access-gateway:
+	@bash extensions/accessgateway/scripts/build-gateway.sh
+
+check/access-gateway-boundaries:
+	@bash extensions/accessgateway/scripts/check-boundaries.sh
