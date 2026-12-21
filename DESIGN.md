@@ -139,7 +139,7 @@ components:
 
 # Design System: 视枢 VisionNexus Admin UI
 
-品牌标志使用 `admin-ui/src/assets/brand-mark.svg`。蓝底上的 V 与 N 共用一条折线，绿色圆点代表接入节点。登录页显示完整中英文名，侧栏采用中文在上、英文在下的双行字标，折叠后保留可访问名称。
+品牌标志使用 `admin-ui/src/assets/brand-mark.svg`。蓝色圆角底上，白色与薄荷绿勾出眼睛的轮廓，深蓝色瞳孔中的白色播放键代表视频监看。登录页显示完整中英文名，侧栏采用中文在上、英文在下的双行字标，折叠后保留可访问名称。
 
 ## 紧凑管理端规范（2026-11-04）
 
