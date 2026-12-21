@@ -4996,3 +4996,46 @@ func TestNormalizeCascadePlatformValidatesSharedChannelMapping(t *testing.T) {
 		t.Fatalf("invalid target mapping error = %v", err)
 	}
 }
+
+func TestLegacyPlatformCatalogCertificatePlaceholders(t *testing.T) {
+	platform := testSharedCascadePlatform(t)
+	platform.localID = gb10PlatformID
+	for _, version := range []GBProtocolVersion{GBVersion10, GBVersion11, GBVersion20} {
+		t.Run(version.StandardName(), func(t *testing.T) {
+			api, _ := newVersionGateAPI(version)
+			items := buildCascadeCatalogItems([]*ipc.Channel{{ChannelID: testCascadeChannelID, Name: "gate"}}, platform, version)
+			body, err := sip.XMLEncode(cascadeCatalogResponse{CmdType: "Catalog", DeviceID: platform.localID, SN: 5, SumNum: 1, DeviceList: &cascadeCatalogDeviceList{Num: 1, Items: items}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var msg MessageDeviceListResponse
+			if err := sip.XMLDecode(body, &msg); err != nil {
+				t.Fatal(err)
+			}
+			ctx := &sip.Context{DeviceID: platform.localID}
+			if err := api.validateCatalogEnvelope(ctx, msg, false); err != nil {
+				t.Fatal(err)
+			}
+			original := msg.Item[0]
+			if !original.hasErrCode || !original.hasEndTime || validateCatalogItemValues(original, version) == nil {
+				t.Fatal("strict catalog validation or original fields changed")
+			}
+			for _, change := range []func(*Channels){
+				func(c *Channels) { c.ErrCode = -1 }, func(c *Channels) { c.EndTime = "invalid" },
+				func(c *Channels) { c.hasErrCode = false }, func(c *Channels) { c.hasEndTime = false },
+				func(c *Channels) { c.hasCertNum = false }, func(c *Channels) { c.RegisterWay = 0 },
+			} {
+				msg.Item[0] = original
+				change(&msg.Item[0])
+				if err := api.validateCatalogEnvelope(ctx, msg, false); err == nil {
+					t.Fatalf("invalid item accepted: %+v", msg.Item[0])
+				}
+			}
+			msg.Item[0] = original
+			ctx.DeviceID, msg.DeviceID = gb10DeviceID, gb10DeviceID
+			if err := api.validateCatalogEnvelope(ctx, msg, false); err == nil {
+				t.Fatal("device used platform exception")
+			}
+		})
+	}
+}

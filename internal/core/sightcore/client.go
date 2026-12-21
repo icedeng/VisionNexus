@@ -17,9 +17,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -40,6 +42,47 @@ type Connection struct {
 }
 
 func (Connection) TableName() string { return "sightcore_connections" }
+
+// 单平台契约不返回接入方 ID。保留本地模式标记，控制面地址固定，凭据轮换不改变归属。
+const singlePlatform = "single-platform-v1"
+
+func (c Connection) SinglePlatform() bool { return c.IntegrationID == singlePlatform }
+
+type serviceIdentity struct {
+	IntegrationID json.RawMessage `json:"integration_id"`
+	CredentialID  string          `json:"credential_id"`
+	Scopes        []string        `json:"scopes"`
+	SourceIDs     []string        `json:"source_ids"`
+}
+
+func (id serviceIdentity) owner() (string, error) {
+	invalid := errors.New("服务凭据无效或受限，请核对服务身份与授权范围")
+	if id.SourceIDs != nil {
+		return "", invalid
+	}
+	if id.IntegrationID != nil {
+		// 旧契约显式给出的身份无效时，禁止退回单平台模式。
+		var owner string
+		if json.Unmarshal(id.IntegrationID, &owner) != nil || len(owner) != 36 {
+			return "", invalid
+		}
+		return owner, nil
+	}
+	if len(id.CredentialID) != 36 || uuid.Validate(id.CredentialID) != nil || id.CredentialID == uuid.Nil.String() {
+		return "", invalid
+	}
+	for _, scope := range []string{"worker:internal", "platform:admin", "credentials:write", "settings:write"} {
+		if slices.Contains(id.Scopes, scope) {
+			return "", invalid
+		}
+	}
+	for _, scope := range []string{"sources:read", "sources:write", "models:read", "events:read"} {
+		if !slices.Contains(id.Scopes, scope) {
+			return "", fmt.Errorf("SightCore 服务令牌缺少 %s 权限", scope)
+		}
+	}
+	return singlePlatform, nil
+}
 
 type ConnectionWrite struct {
 	BaseRevision          int     `json:"base_revision"`
@@ -241,6 +284,9 @@ func (s *Store) Save(ctx context.Context, in ConnectionWrite, actor string) (Con
 			return ErrConflict
 		}
 		if out.BaseURL != "" && out.BaseURL != strings.TrimSuffix(in.BaseURL, "/") {
+			if out.SinglePlatform() {
+				return errors.New("单平台连接已绑定控制面地址，迁移前请核对视频源和事件检查点")
+			}
 			var count int64
 			if e := tx.Model(&Binding{}).Count(&count).Error; e != nil {
 				return e
@@ -278,39 +324,54 @@ func (s *Store) Save(ctx context.Context, in ConnectionWrite, actor string) (Con
 			if e != nil {
 				return e
 			}
-			var identity struct {
-				IntegrationID string   `json:"integration_id"`
-				Scopes        []string `json:"scopes"`
-				SourceIDs     []string `json:"source_ids"`
-			}
+			var identity serviceIdentity
 			e = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&identity)
 			resp.Body.Close()
-			if resp.StatusCode != 200 || e != nil || len(identity.IntegrationID) != 36 || identity.SourceIDs != nil {
-				return errors.New("服务凭据无效或受限，需使用此 VisionNexus 专属接入方的完整服务凭据")
+			if resp.StatusCode != 200 || e != nil {
+				return errors.New("服务凭据无效或受限，请核对 SightCore 连接")
 			}
-			if out.IntegrationID != "" && out.IntegrationID != identity.IntegrationID {
-				return errors.New("新凭据属于其他接入方，拒绝改变既有映射归属")
+			owner, e := identity.owner()
+			if e != nil {
+				return e
 			}
-			out.IntegrationID = identity.IntegrationID
-			if out.AdminSecret != "" {
-				resp, e = s.requestWith(ctx, out, "GET", "/v1/identity", nil, "application/json", "", actor, true)
-				if e != nil {
-					return e
-				}
-				var admin struct {
-					Scopes []string `json:"scopes"`
-				}
-				e = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&admin)
-				resp.Body.Close()
-				allowed := false
-				for _, scope := range admin.Scopes {
-					if scope == "platform:admin" {
-						allowed = true
+			if out.IntegrationID != "" && out.IntegrationID != owner {
+				return errors.New("新凭据属于其他接入方或契约已变化，拒绝改变既有映射归属")
+			}
+			// 缺失原身份时不能把已有通道或同步进度自动归给新平台。
+			if owner == singlePlatform && out.IntegrationID == "" {
+				for _, model := range []any{&Binding{}, &SyncState{}} {
+					var count int64
+					if e := tx.Model(model).Count(&count).Error; e != nil {
+						return e
+					}
+					if count > 0 {
+						return errors.New("已有视频源映射或事件检查点，请先恢复原连接身份")
 					}
 				}
-				if resp.StatusCode != 200 || e != nil || !allowed {
-					return errors.New("平台管理令牌缺少 platform:admin 权限")
+			}
+			out.IntegrationID = owner
+		}
+		if out.SinglePlatform() && out.AdminSecret != "" {
+			return errors.New("单平台模式只使用服务令牌，请清除平台管理令牌并在 SightCore 控制台管理 Worker")
+		}
+		if out.Enabled && out.AdminSecret != "" {
+			resp, e := s.requestWith(ctx, out, "GET", "/v1/identity", nil, "application/json", "", actor, true)
+			if e != nil {
+				return e
+			}
+			var admin struct {
+				Scopes []string `json:"scopes"`
+			}
+			e = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&admin)
+			resp.Body.Close()
+			allowed := false
+			for _, scope := range admin.Scopes {
+				if scope == "platform:admin" {
+					allowed = true
 				}
+			}
+			if resp.StatusCode != 200 || e != nil || !allowed {
+				return errors.New("平台管理令牌缺少 platform:admin 权限")
 			}
 		}
 		out.Revision++

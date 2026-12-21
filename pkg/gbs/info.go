@@ -115,13 +115,20 @@ func (m *MessageDeviceInfoResponse) UnmarshalXML(decoder *xml.Decoder, start xml
 	return nil
 }
 
-// sipMessageDeviceInfo 设备信息查询应答
-// GB/T28181 91 页 A.2.6.5
+// 解码失败沿用各自的诊断格式，统一返回 400；成功后的版本和业务校验分别执行。
+func decodeDeviceReply(ctx *sip.Context, operation string, out any, format func([]byte) string) bool {
+	body := ctx.Request.Body()
+	if err := sip.XMLDecode(body, out); err != nil {
+		ctx.Log.Error(operation, "err", err, "body", format(body))
+		ctx.String(400, ErrXMLDecode.Error())
+		return false
+	}
+	return true
+}
+
 func (g *GB28181API) sipMessageDeviceInfo(ctx *sip.Context) {
 	var msg MessageDeviceInfoResponse
-	if err := sip.XMLDecode(ctx.Request.Body(), &msg); err != nil {
-		ctx.Log.Error("sipMessageDeviceInfo", "err", err, "body", string(ctx.Request.Body()))
-		ctx.String(400, ErrXMLDecode.Error())
+	if !decodeDeviceReply(ctx, "sipMessageDeviceInfo", &msg, func(b []byte) string { return string(b) }) {
 		return
 	}
 

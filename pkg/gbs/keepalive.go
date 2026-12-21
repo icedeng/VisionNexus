@@ -11,7 +11,6 @@ import (
 	"github.com/icedeng/VisionNexus/internal/core/ipc"
 	"github.com/icedeng/VisionNexus/pkg/gbs/sip"
 	"github.com/ixugo/goddd/pkg/orm"
-	// "github.com/panjjo/gosip/db"
 )
 
 // MessageNotify 心跳包xml结构

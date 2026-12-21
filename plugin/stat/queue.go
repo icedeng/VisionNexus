@@ -15,66 +15,53 @@ type PercentData struct {
 	Down float64 `json:"down"`
 }
 
-// CircleQueue 环形队列
+// CircleQueue 按采样时间保留最近一段数据。
 type CircleQueue struct {
-	idx, maxSize uint8
-	over         bool
-	array        []PercentData
-	m            sync.RWMutex
+	mu      sync.RWMutex
+	samples []PercentData
+	start   int
 }
 
-// NewCircleQueue ...
 func NewCircleQueue(size uint8) *CircleQueue {
-	return &CircleQueue{
-		maxSize: size,
-		array:   make([]PercentData, size),
+	return &CircleQueue{samples: make([]PercentData, 0, size)}
+}
+
+func (q *CircleQueue) Push(sample PercentData) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if len(q.samples) < cap(q.samples) {
+		q.samples = append(q.samples, sample)
+		return
+	}
+	q.samples[q.start] = sample
+	q.start++
+	if q.start == len(q.samples) {
+		q.start = 0
 	}
 }
 
-// Push 入队, 当队列满时, 覆盖旧数据
-func (c *CircleQueue) Push(v PercentData) {
-	c.m.Lock()
-	defer c.m.Unlock()
-
-	if c.idx == c.maxSize-1 && !c.over {
-		c.over = true
-	}
-	c.array[c.idx] = v
-	c.idx = (c.idx + 1) % c.maxSize
-}
-
-func (c *CircleQueue) Last() *PercentData {
-	s := c.Range()
-	if l := len(s); l > 0 {
-		return &s[l-1]
-	}
-	return nil
-}
-
-// Range 取出队列中所有数据
-func (c *CircleQueue) Range() []PercentData {
-	c.m.RLock()
-	defer c.m.RUnlock()
-	size := c.size()
-	if size == 0 {
+func (q *CircleQueue) Last() *PercentData {
+	q.mu.RLock()
+	defer q.mu.RUnlock()
+	if len(q.samples) == 0 {
 		return nil
 	}
-
-	var idx uint8
-	if c.over {
-		idx = c.idx
+	end := q.start
+	if end == 0 {
+		end = len(q.samples)
 	}
-	data := make([]PercentData, 0, size)
-	for range size {
-		data = append(data, c.array[idx])
-		idx = (idx + 1) % c.maxSize
-	}
-	return data
+	last := q.samples[end-1]
+	return &last
 }
 
-func (c *CircleQueue) size() int {
-	if !c.over {
-		return int(c.idx)
+func (q *CircleQueue) Range() []PercentData {
+	q.mu.RLock()
+	defer q.mu.RUnlock()
+	if len(q.samples) == 0 {
+		return nil
 	}
-	return int(c.maxSize)
+	result := make([]PercentData, len(q.samples))
+	n := copy(result, q.samples[q.start:])
+	copy(result[n:], q.samples[:q.start])
+	return result
 }

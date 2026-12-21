@@ -270,9 +270,16 @@ func (g *GB28181API) validateCatalogEnvelope(ctx *sip.Context, msg MessageDevice
 	} else if msg.ListNum == nil || *msg.ListNum < 0 || *msg.ListNum != len(msg.Item) || len(msg.Item) > msg.SumNum || g.multiResponseChunkExceedsLimit(ctx, len(msg.Item)) {
 		return fmt.Errorf("invalid Catalog DeviceList count")
 	}
+	legacyPlatform := classifyGBCatalogItem(ctx.DeviceID) == GBCatalogItemSystem &&
+		(version == GBVersion10 || version == GBVersion11 || version == GBVersion20)
 	for _, item := range msg.Item {
 		if !validCatalogTargetID(version, item.ChannelID) {
 			return fmt.Errorf("invalid Catalog item DeviceID")
+		}
+		// 旧版级联目录固定输出整组证书字段。只在校验副本中把成对占位值视为未提供，保留原始报文。
+		if legacyPlatform && item.hasOwner && item.hasSafetyWay && item.hasCertNum && item.hasCertifiable &&
+			item.hasErrCode && item.ErrCode == 0 && item.hasEndTime && item.EndTime == "" {
+			item.hasErrCode, item.hasEndTime = false, false
 		}
 		if err := validateDeviceCatalogItemValues(item, version); err != nil {
 			return err

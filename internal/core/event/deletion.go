@@ -28,7 +28,7 @@ func (MediaCleanupTask) TableName() string { return "event_media_cleanup_tasks" 
 
 var ErrEvidenceActive = reason.ErrBadRequest.WithMsg("事件正在取证，请完成后再删除")
 
-// DeleteEventRecord 只操作数据库，调用方必须在同一事务中先锁定事件行。
+// DeleteEventRecord 不改动文件，调用方必须在同一事务中先锁定事件行。
 func DeleteEventRecord(tx *gorm.DB, e *Event) error {
 	var tasks []EvidenceTask
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("event_id = ?", e.ID).Find(&tasks).Error; err != nil {
@@ -38,6 +38,9 @@ func DeleteEventRecord(tx *gorm.DB, e *Event) error {
 		if task.State == "queued" || task.State == "working" {
 			return ErrEvidenceActive
 		}
+	}
+	if err := queueSightCoreMedia(tx, e); err != nil {
+		return err
 	}
 	if e.ImagePath != "" || e.VideoPath != "" {
 		job := MediaCleanupTask{EventID: e.ID, ImagePath: e.ImagePath, VideoPath: e.VideoPath}
@@ -105,7 +108,11 @@ func (c Core) cleanupPendingMedia(ctx context.Context, eventID int64) {
 					if err := tx.Model(&Event{}).Where("image_path = ? OR video_path = ?", path, path).Count(&references).Error; err != nil {
 						return err
 					}
-					if references > 0 {
+					shared, err := sightCoreMediaReferenced(tx, path)
+					if err != nil {
+						return err
+					}
+					if references > 0 || shared {
 						return fmt.Errorf("附件仍被其他事件引用")
 					}
 					if err := removeEventMedia(path); err != nil {

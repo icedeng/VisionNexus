@@ -3,91 +3,62 @@ package sms
 import (
 	"context"
 	"errors"
-	"fmt"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/icedeng/VisionNexus/pkg/zlm"
 	"github.com/ixugo/goddd/pkg/orm"
 )
 
-var (
-	_ Storer            = (*TestStorer)(nil)
-	_ MediaServerStorer = (*TestMediaServerStorer)(nil)
-)
-
-type (
-	TestStorer            struct{}
-	TestMediaServerStorer struct{}
-)
-
-// Create implements [MediaServerStorer].
-func (t *TestMediaServerStorer) Create(context.Context, *MediaServer) error {
-	panic("unimplemented")
+type heartbeatProbe struct {
+	nodeManagerTestDriver
+	attempts atomic.Int32
 }
 
-// Delete implements [MediaServerStorer].
-func (t *TestMediaServerStorer) Delete(context.Context, *MediaServer, ...orm.QueryOption) error {
-	panic("unimplemented")
-}
-
-// List implements [MediaServerStorer].
-func (t *TestMediaServerStorer) List(context.Context, *[]*MediaServer, orm.Pager, ...orm.QueryOption) (int64, error) {
-	panic("unimplemented")
-}
-
-// Update implements [MediaServerStorer].
-func (t *TestMediaServerStorer) Update(context.Context, *MediaServer, func(*MediaServer), ...orm.QueryOption) error {
-	panic("unimplemented")
-}
-
-// Add implements MediaServerStorer.
-func (t *TestMediaServerStorer) Add(context.Context, *MediaServer) error {
-	panic("unimplemented")
-}
-
-// Del implements MediaServerStorer.
-func (t *TestMediaServerStorer) Del(context.Context, *MediaServer, ...orm.QueryOption) error {
-	panic("unimplemented")
-}
-
-// Edit implements MediaServerStorer.
-func (t *TestMediaServerStorer) Edit(ctx context.Context, in *MediaServer, fn func(*MediaServer), args ...orm.QueryOption) error {
-	fn(in)
-	fmt.Println("edit status:", in.Status)
+func (p *heartbeatProbe) Ping(context.Context, *MediaServer) error {
+	if p.attempts.Add(1) == 1 {
+		return errors.New("offline")
+	}
 	return nil
 }
 
-// Find implements MediaServerStorer.
-func (t *TestMediaServerStorer) Find(context.Context, *[]*MediaServer, orm.Pager, ...orm.QueryOption) (int64, error) {
-	panic("unimplemented")
-}
+func TestKeepaliveRefreshAndExpiry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		manager := NewNodeManager(&nodeManagerTestStore{})
+		defer manager.Close()
+		driver := &heartbeatProbe{}
+		manager.RegisterDriver("test", driver)
+		start := time.Now()
+		manager.cacheServers.Store("local", &WarpMediaServer{Config: &MediaServer{ID: "local", Type: "test"}, IsOnline: true, LastUpdatedAt: start})
+		manager.cacheServers.Store("empty", &WarpMediaServer{LastUpdatedAt: start})
+		for _, delay := range []time.Duration{time.Second, 25 * time.Second} {
+			time.Sleep(delay)
+			for _, id := range []string{"local", "empty", "unknown"} {
+				manager.Keepalive(id)
+			}
+		}
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+		state, _ := manager.cacheServers.Load("local")
+		online, last, _ := state.status()
+		if !online || last.Sub(start) != 26*time.Second || driver.attempts.Load() != 0 || manager.IsOnline("empty") || manager.IsOnline("unknown") {
+			t.Fatal("心跳没有按节点续期")
+		}
+		time.Sleep(26 * time.Second)
+		synctest.Wait()
+		if manager.IsOnline("local") || driver.attempts.Load() != 1 {
+			t.Fatal("过期后探测失败应离线")
+		}
 
-// Get implements MediaServerStorer.
-func (t *TestMediaServerStorer) Get(context.Context, *MediaServer, ...orm.QueryOption) error {
-	panic("unimplemented")
-}
-
-// MediaServer implements Storer.
-func (t *TestStorer) MediaServer() MediaServerStorer {
-	return &TestMediaServerStorer{}
-}
-
-func TestKeepalvie(t *testing.T) {
-	var storer TestStorer
-	nm := NewNodeManager(&storer)
-	defer nm.Close()
-	nm.cacheServers.Store("local", &WarpMediaServer{
-		LastUpdatedAt: time.Now(),
+		time.Sleep(3 * time.Second)
+		synctest.Wait()
+		manager.Close()
+		if !manager.IsOnline("local") || driver.attempts.Load() != 2 || driver.connects != 1 || driver.setups != 1 {
+			t.Fatal("恢复后必须重新下发配置")
+		}
 	})
-	time.Sleep(time.Second)
-	nm.Keepalive("local")
-	time.Sleep(25 * time.Second)
-	nm.Keepalive("local")
-	time.Sleep(5 * time.Second)
-	// edit status: true
-	// edit status: false
-	// edit status: true
 }
 
 type nodeManagerTestStore struct {

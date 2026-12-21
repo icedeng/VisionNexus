@@ -12,25 +12,19 @@ const abortIndex int8 = math.MaxInt8 >> 1
 
 type HandlerFunc func(*Context)
 
+// Context 的索引与缓存由同一请求的处理链共享。
 type Context struct {
-	Request  *Request
-	Tx       *Transaction
-	handlers []HandlerFunc
-	index    int8
+	Request              *Request
+	Tx                   *Transaction
+	handlers             []HandlerFunc
+	index                int8
+	cache                map[string]any
+	DeviceID, Host, Port string
+	Source               net.Addr
+	To, From             *Address
+	Log                  *slog.Logger
+	svr                  *Server
 
-	cache map[string]any
-
-	DeviceID string
-	Host     string
-	Port     string
-
-	Source net.Addr
-	To     *Address
-	From   *Address
-
-	Log *slog.Logger
-
-	svr *Server
 	// XGBVer 保存附录 I 定义的有效版本号（1.0/1.1/2.0/3.0）。
 	XGBVer string
 	// XGBVerRaw 保留设备发送的原始版本值，便于诊断未知扩展版本。
@@ -58,36 +52,25 @@ func newContextChecked(req *Request, tx *Transaction) (*Context, error) {
 }
 
 func (c *Context) parserRequest() error {
-	req := c.Request
-	if req == nil {
+	if c.Request == nil {
 		return fmt.Errorf("request is nil")
 	}
-	header, ok := req.From()
-	if !ok {
+	from, ok := c.Request.From()
+	switch {
+	case !ok:
 		return fmt.Errorf("req from is nil")
-	}
-
-	if header.Address == nil {
+	case from.Address == nil:
 		return fmt.Errorf("header address is nil")
-	}
-	user := header.Address.User()
-	if user == nil {
+	case from.Address.User() == nil:
 		return fmt.Errorf("address user is nil")
 	}
-	c.DeviceID = user.String()
-	c.Host = header.Address.Host()
-	via, ok := req.ViaHop()
+	c.DeviceID, c.Host = from.Address.User().String(), from.Address.Host()
+	top, ok := c.Request.ViaHop()
 	if !ok {
 		return fmt.Errorf("via is nil")
 	}
-	c.Host = via.Host
-	c.Port = via.Port.String()
-
-	c.Source = req.Source()
-	c.To = NewAddressFromFromHeader(header)
-	if c.To == nil {
-		slog.Error(">>>>>>>> to is nil", "header", header)
-	}
+	c.Host, c.Port = top.Host, top.Port.String()
+	c.To, c.Source = NewAddressFromFromHeader(from), c.Request.Source()
 
 	c.XGBVerRaw = c.GetHeader("X-GB-Ver")
 	switch c.XGBVerRaw {
@@ -100,47 +83,30 @@ func (c *Context) parserRequest() error {
 }
 
 func (c *Context) Next() {
-	c.index++
-	for c.index < int8(len(c.handlers)) {
-		if fn := c.handlers[c.index]; fn != nil {
-			fn(c)
+	for c.index++; c.index < int8(len(c.handlers)); c.index++ {
+		handler := c.handlers[c.index]
+		if handler != nil {
+			handler(c)
 		}
-		if c.index >= abortIndex {
-			break
+		if c.IsAborted() {
+			return
 		}
-		c.index++
 	}
 }
-
-// IsAborted 返回当前链路是否已被中止
-func (c *Context) IsAborted() bool {
-	return c.index >= abortIndex
-}
+func (c *Context) IsAborted() bool { return c.index >= abortIndex }
+func (c *Context) Abort()          { c.index = abortIndex }
 
 func (c *Context) GetHeader(key string) string {
-	headers := c.Request.GetHeaders(key)
-	if len(headers) > 0 {
-		header := headers[0]
-		splits := strings.SplitN(header.String(), ":", 2)
-		if len(splits) == 2 {
-			return strings.TrimSpace(splits[1])
-		}
+	fields := c.Request.GetHeaders(key)
+	if len(fields) == 0 {
+		return ""
 	}
-	return ""
+	_, value, _ := strings.Cut(fields[0].String(), ":")
+	return strings.TrimSpace(value)
 }
 
-func (c *Context) Abort() {
-	c.index = abortIndex
-}
-
-func (c *Context) AbortString(status int, msg string) {
-	c.Abort()
-	c.String(status, msg)
-}
-
-func (c *Context) String(status int, msg string) {
-	_ = c.RespondString(status, msg)
-}
+func (c *Context) String(status int, text string)      { _ = c.RespondString(status, text) }
+func (c *Context) AbortString(status int, text string) { c.Abort(); c.String(status, text) }
 
 // RespondString 写出 SIP 响应并把底层发送错误交给需要按发送结果提交业务状态的调用方。
 func (c *Context) RespondString(status int, msg string) error {
@@ -154,29 +120,24 @@ func (c *Context) Set(k string, v any) {
 	c.cache[k] = v
 }
 
-func (c *Context) Get(k string) (any, bool) {
-	v, ok := c.cache[k]
-	return v, ok
-}
+func (c *Context) Get(key string) (value any, found bool) { value, found = c.cache[key]; return }
 
-func (c *Context) GetMustString(k string) string {
-	if v, ok := c.cache[k]; ok {
-		return v.(string)
+func contextValue[T any](c *Context, key string) T {
+	value, exists := c.Get(key)
+	if !exists {
+		var zero T
+		return zero
 	}
-	return ""
+	return value.(T)
 }
-
-func (c *Context) GetMustInt(k string) int {
-	if v, ok := c.cache[k]; ok {
-		return v.(int)
-	}
-	return 0
-}
+func (c *Context) GetMustString(key string) string { return contextValue[string](c, key) }
+func (c *Context) GetMustInt(key string) int       { return contextValue[int](c, key) }
 
 func (c *Context) SendRequest(method string, body []byte) (*Transaction, error) {
-	hb := NewHeaderBuilder().SetTo(c.To).SetFrom(c.From).AddVia(&ViaHop{
-		Params: NewParams().Add("branch", String{Str: GenerateBranch()}),
-	}).SetContentType(&ContentTypeXML).SetMethod(method)
+	hb := NewHeaderBuilder().SetTo(c.To).SetFrom(c.From)
+	via := &ViaHop{Params: NewParams().Add("branch", String{Str: GenerateBranch()})}
+	hb.AddVia(via).SetContentType(&ContentTypeXML).SetMethod(method)
+
 	if c.XGBVer != "" {
 		hb.SetXGBVerValue(c.XGBVer)
 	}

@@ -1,28 +1,48 @@
+// Package bz 定义设备和通道在数据库与媒体回调中共用的协议标识。
 package bz
 
-import "strings"
-
 const (
-	IDPrefixGB           = "gb" // 国标设备
-	IDPrefixGBChannel    = "ch" // 国标通道 id 前缀，channel
-	IDPrefixOnvif        = "on" // onvif 设备 id 前缀
-	IDPrefixOnvifChannel = "pr" // onvif 通道 id 前缀，profile
-	IDPrefixRTMP         = "mp" // rtmp ID 前缀，取 rtmp 后缀的 mp，不好记但是清晰
-	IDPrefixRTSP         = "sp" // rtsp ID 前缀，取 rtsp 后缀的 sp，不好记但是清晰
+	TypeGB28181 = "GB28181"
+	TypeOnvif   = "ONVIF"
+	TypeRTMP    = "RTMP"
+	TypeRTSP    = "RTSP"
+
+	IDPrefixGB           = "gb"
+	IDPrefixGBChannel    = "ch"
+	IDPrefixOnvif        = "on"
+	IDPrefixOnvifChannel = "pr"
+	// 推拉流的父设备和通道共用各自的前缀。
+	IDPrefixRTMP = "mp"
+	IDPrefixRTSP = "sp"
 )
 
-func IsGB28181(stream string) bool {
-	return strings.HasPrefix(stream, IDPrefixGB) || strings.HasPrefix(stream, IDPrefixGBChannel)
+// ProtocolForID 按原始 ID 的前两个字节识别协议。旧 ID 不要求分隔符或后缀。
+func ProtocolForID(id string) string {
+	if len(id) < 2 {
+		return ""
+	}
+	switch id[:2] {
+	case IDPrefixGB, IDPrefixGBChannel:
+		return TypeGB28181
+	case IDPrefixOnvif, IDPrefixOnvifChannel:
+		return TypeOnvif
+	case IDPrefixRTMP:
+		return TypeRTMP
+	case IDPrefixRTSP:
+		return TypeRTSP
+	}
+	return ""
 }
 
-func IsOnvif(stream string) bool {
-	return strings.HasPrefix(stream, IDPrefixOnvif) || strings.HasPrefix(stream, IDPrefixOnvifChannel)
+func IsStreamType(protocol string) bool {
+	return protocol == TypeRTMP || protocol == TypeRTSP
 }
 
-func IsRTMP(stream string) bool {
-	return strings.HasPrefix(stream, IDPrefixRTMP)
+func IsStreamID(id string) bool {
+	return IsStreamType(ProtocolForID(id))
 }
 
-func IsRTSP(stream string) bool {
-	return strings.HasPrefix(stream, IDPrefixRTSP)
-}
+func IsGB28181(id string) bool { return ProtocolForID(id) == TypeGB28181 }
+func IsOnvif(id string) bool   { return ProtocolForID(id) == TypeOnvif }
+func IsRTMP(id string) bool    { return ProtocolForID(id) == TypeRTMP }
+func IsRTSP(id string) bool    { return ProtocolForID(id) == TypeRTSP }

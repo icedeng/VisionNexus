@@ -51,7 +51,7 @@ func (b *sightCoreBridge) ready(c *gin.Context) {
 }
 func scActor(c *gin.Context) string { return fmt.Sprint(c.MustGet("open_admin")) }
 func scConnectionView(row sc.Connection) gin.H {
-	return gin.H{"revision": row.Revision, "enabled": row.Enabled, "base_url": row.BaseURL, "lease_seconds": row.LeaseSeconds, "request_timeout_seconds": row.RequestTimeoutSeconds, "upload_timeout_seconds": row.UploadTimeoutSeconds, "service_token_configured": row.ServiceSecret != "", "admin_token_configured": row.AdminSecret != "", "callback_secret_configured": row.CallbackSecret != "", "updated_at": row.UpdatedAt}
+	return gin.H{"single_platform": row.SinglePlatform(), "revision": row.Revision, "enabled": row.Enabled, "base_url": row.BaseURL, "lease_seconds": row.LeaseSeconds, "request_timeout_seconds": row.RequestTimeoutSeconds, "upload_timeout_seconds": row.UploadTimeoutSeconds, "service_token_configured": row.ServiceSecret != "", "admin_token_configured": row.AdminSecret != "", "callback_secret_configured": row.CallbackSecret != "", "updated_at": row.UpdatedAt}
 }
 
 func (b *sightCoreBridge) mount(r *gin.Engine) {
@@ -128,6 +128,17 @@ func (b *sightCoreBridge) proxy(c *gin.Context) {
 	if !allowed {
 		scError(c, 403, "此操作须通过宿主通道及持久发布入口执行")
 		return
+	}
+	if strings.HasPrefix(path, "/v1/workers") || strings.HasPrefix(path, "/v1/settings") || strings.HasPrefix(path, "/v1/credentials") || strings.HasPrefix(path, "/v1/audit-logs") {
+		cfg, err := b.store.Connection(c.Request.Context())
+		if err != nil {
+			scError(c, 503, "连接配置读取失败")
+			return
+		}
+		if cfg.SinglePlatform() {
+			scError(c, 403, "此操作仅在 SightCore 独立控制台开放")
+			return
+		}
 	}
 	if strings.Contains(path, "/sources/") {
 		sourceID := strings.Split(strings.TrimPrefix(path, "/v1/sources/"), "/")[0]

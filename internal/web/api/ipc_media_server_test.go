@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http/httptest"
 	"strings"
@@ -341,5 +342,64 @@ func TestEditChannelMediaServerRechecksActiveSessionInsideProtocolLock(t *testin
 	}
 	if unchanged.Config.MediaServerID != "local" {
 		t.Fatalf("rejected concurrent edit changed media server to %q", unchanged.Config.MediaServerID)
+	}
+}
+
+func TestONVIFPlaybackAndStatusUseBoundNode(t *testing.T) {
+	ch := &ipc.Channel{ID: "prCamera", Type: ipc.TypeOnvif, Config: ipc.StreamConfig{MediaServerID: " missing-edge "}}
+	api := newChannelMediaServerAPI(t, ch)
+	if key, ok := liveChannelStream(ch); !ok || key.node != "missing-edge" || key.app != "live" || key.stream != ch.ID {
+		t.Errorf("unexpected live key %+v", key)
+	}
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest("POST", "/channels/"+ch.ID+"/play", nil)
+	ctx.Params = gin.Params{{Key: "id", Value: ch.ID}}
+	_, want := api.uc.SMSAPI.smsCore.GetMediaServer(t.Context(), "missing-edge")
+	if _, err := api.play(ctx, nil); err == nil || want == nil || err.Error() != want.Error() {
+		t.Fatalf("play error = %v, want missing bound node error %v", err, want)
+	}
+}
+
+func TestONVIFWebhookFollowsChannelBinding(t *testing.T) {
+	ch := &ipc.Channel{ID: "prCamera", Type: ipc.TypeOnvif}
+	api := newChannelMediaServerAPI(t, ch)
+	api.uc.Conf = new(conf.Bootstrap)
+	api.uc.Conf.Server.Recording.Disabled = true
+	protocol := new(mediaAwareProtocol)
+	lifecycle := new(capturingGBMediaLifecycle)
+	w := WebHookAPI{ipcCore: api.ipc, uc: api.uc, log: slog.Default(), gbs: lifecycle,
+		protocols: map[string]ipc.Protocoler{ipc.TypeOnvif: protocol}}
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest("POST", "/webhook", nil)
+	checkPlaying := func(want bool) {
+		t.Helper()
+		row, err := api.ipc.GetChannel(t.Context(), ch.ID)
+		if err != nil || row.IsPlaying != want {
+			t.Fatalf("playing should be %t, err=%v", want, err)
+		}
+	}
+	for _, test := range []struct{ binding, owner, other string }{{"", "local", "edge-zlm-1"}, {" edge-zlm-1 ", "edge-zlm-1", "local"}} {
+		if _, err := api.ipc.EditChannelConfig(t.Context(), ch.ID, func(cfg *ipc.StreamConfig) { cfg.MediaServerID = test.binding }); err != nil {
+			t.Fatal(err)
+		}
+		protocol.changed, protocol.notFound, lifecycle.events = nil, nil, nil
+		for _, node := range []string{test.other, test.owner} {
+			w.onPlay(c, &onPublishInput{MediaServerID: node, App: "live", Stream: ch.ID})
+			checkPlaying(node == test.owner)
+			w.onStreamNotFound(c, &onStreamNotFoundInput{MediaServerID: node, AppName: "live", StreamName: ch.ID})
+			for _, active := range []bool{true, false} {
+				w.onStreamChanged(c, &onStreamChangedInput{MediaServerID: node, App: "live", Stream: ch.ID, Regist: active})
+			}
+		}
+		if len(protocol.changed) != 1 || protocol.changed[0] != test.owner || len(protocol.notFound) != 1 || protocol.notFound[0] != test.owner || len(lifecycle.events) != 2 {
+			t.Fatalf("unexpected dispatch: %+v %+v", protocol, lifecycle.events)
+		}
+		for _, node := range []string{test.other, test.owner} {
+			out, err := w.onStreamNoneReader(c, &onStreamNoneReaderInput{MediaServerID: node, App: "live", Stream: ch.ID})
+			if err != nil || out.Close != (node == test.owner) {
+				t.Fatalf("node %s: close=%t, err=%v", node, out.Close, err)
+			}
+			checkPlaying(node != test.owner)
+		}
 	}
 }

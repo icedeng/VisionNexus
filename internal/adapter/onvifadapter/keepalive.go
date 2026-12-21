@@ -3,6 +3,7 @@ package onvifadapter
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -153,13 +154,18 @@ func (a *Adapter) syncDeviceStatusToDB(ctx context.Context, id string, runtime *
 				return err
 			}
 		}
-		channels := tx.WithContext(ctx).Model(&ipc.Channel{}).Where("did=?", id)
-		if online {
-			if len(runtime.profileIDs) == 0 {
-				return nil
-			} // 目录未获取，不凭空宣告旧通道在线。
-			channels = channels.Where("channel_id IN ?", runtime.profileIDs)
+		if !online {
+			return tx.WithContext(ctx).Model(&ipc.Channel{}).Where("did=?", id).Update("is_online", false).Error
 		}
-		return channels.Update("is_online", online).Error
+		// 只恢复最近一次成功同步的目录。分批限制 SQL 参数数目，空目录不更新通道。
+		const profileBatchSize = 500
+		for ids := range slices.Chunk(runtime.profileIDs, profileBatchSize) {
+			if err := tx.WithContext(ctx).Model(&ipc.Channel{}).
+				Where("did=? AND channel_id IN ?", id, ids).
+				Update("is_online", true).Error; err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }

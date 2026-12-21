@@ -5,6 +5,7 @@ import (
 	"github.com/icedeng/VisionNexus/internal/core/ipc"
 	"github.com/icedeng/VisionNexus/internal/core/recording"
 	"github.com/icedeng/VisionNexus/internal/core/sms"
+	"github.com/icedeng/VisionNexus/internal/upgrader"
 	"github.com/icedeng/VisionNexus/pkg/gbs"
 )
 
@@ -576,4 +577,23 @@ type SwaggerGBAppendixA4SnapshotOutput struct {
 	Filter   string                      `json:"filter,omitempty" example:"Alarm,DeviceStatus"` // 生效的过滤条件
 	Total    int                         `json:"total" example:"2"`                             // 本次返回条数
 	Items    []SwaggerGBAppendixA4Output `json:"items"`                                         // 快照列表
+}
+
+// UpgradeRelease 复用升级代理返回的发布包清单。
+type UpgradeRelease struct {
+	upgrader.Release
+}
+
+// UpgradeStatus 对应升级代理的 /status 响应。
+type UpgradeStatus struct {
+	Available      bool             `json:"available"`
+	Source         string           `json:"source"`
+	MaxUploadBytes int64            `json:"max_upload_bytes" format:"int64"`
+	Releases       []UpgradeRelease `json:"releases"`
+	Task           *upgrader.Task   `json:"task"`
+}
+
+// UpgradeInstallInput 指定已经完成签名校验的发布包。
+type UpgradeInstallInput struct {
+	PackageID string `json:"package_id" binding:"required"`
 }

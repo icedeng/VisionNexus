@@ -11,20 +11,11 @@ func (c Core) PTZControl(ctx context.Context, channelID string, in *PTZControlIn
 	if in == nil {
 		return reason.ErrBadRequest.SetMsg("invalid ptz request")
 	}
-	ch, err := c.GetChannel(ctx, channelID)
+	target, err := c.resolveChannelTarget(ctx, channelID)
 	if err != nil {
 		return err
 	}
-	dev, err := c.GetDevice(ctx, ch.DID)
-	if err != nil {
-		return err
-	}
-
-	protocol, ok := c.protocols[dev.GetType()]
-	if !ok {
-		return reason.ErrBadRequest.SetMsg("unsupported protocol")
-	}
-	ptz, ok := protocol.(PTZCapable)
+	ptz, ok := target.protocol.(PTZCapable)
 	if !ok {
 		return reason.ErrBadRequest.SetMsg("protocol does not support ptz")
 	}
@@ -43,5 +34,7 @@ func (c Core) PTZControl(ctx context.Context, channelID string, in *PTZControlIn
 		in.Timeout = 6
 	}
 
-	return CoordinatePTZ(ctx, channelID, func(callCtx context.Context) error { return ptz.PTZControl(callCtx, dev, ch, in) })
+	return CoordinatePTZ(ctx, channelID, func(callCtx context.Context) error {
+		return ptz.PTZControl(callCtx, target.device, target.channel, in)
+	})
 }

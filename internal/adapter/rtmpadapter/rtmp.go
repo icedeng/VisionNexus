@@ -12,106 +12,69 @@ import (
 
 var _ ipc.Protocoler = (*Adapter)(nil)
 
-// Adapter RTMP 协议适配器
-// 处理 RTMP 推流的鉴权、状态管理等逻辑
+// Adapter 处理通道式 RTMP 推流。流由设备发起，设备管理操作无需额外下发命令。
 type Adapter struct {
 	ipcCore ipc.Core
 	conf    *conf.Bootstrap
 }
 
-func NewAdapter(ipcCore ipc.Core, conf *conf.Bootstrap) *Adapter {
-	return &Adapter{
-		ipcCore: ipcCore,
-		conf:    conf,
+func NewAdapter(core ipc.Core, settings *conf.Bootstrap) *Adapter {
+	return &Adapter{ipcCore: core, conf: settings}
+}
+
+func (a *Adapter) OnPublish(ctx context.Context, app, stream string, params map[string]string) (bool, error) {
+	channel, err := a.ipcCore.GetChannelByAppStreamOrID(ctx, app, stream)
+	if err != nil {
+		return false, err
 	}
+	if !channel.Config.IsAuthDisabled && hook.MD5(a.conf.Server.RTMPSecret) != params["sign"] {
+		return false, nil
+	}
+	if channel.GetType() != ipc.TypeRTMP || !channel.MatchesStream(params["media_server_id"], app, stream) {
+		return true, nil
+	}
+	published := orm.Now()
+	err = a.ipcCore.UpdateStreamState(ctx, channel, func(row *ipc.Channel) {
+		row.IsOnline = true
+		row.Config.Session, row.Config.PushedAt = params["session"], &published
+	})
+	// 已授权的推流沿用原策略，状态写入失败只记录错误。
+	if err != nil {
+		slog.ErrorContext(ctx, "更新 RTMP 通道推流状态失败", "err", err)
+	}
+	return true, nil
 }
 
-// DeleteDevice implements ipc.Protocoler.
-func (a *Adapter) DeleteDevice(ctx context.Context, device *ipc.Device) error {
-	return nil
-}
-
-// InitDevice implements ipc.Protocoler.
-func (a *Adapter) InitDevice(ctx context.Context, device *ipc.Device) error {
-	return nil
-}
-
-// OnStreamChanged implements ipc.Protocoler.
-// RTMP 推流断开时更新通道状态（IsOnline=false, IsPlaying=false）
 func (a *Adapter) OnStreamChanged(ctx context.Context, app, stream string) error {
-	now := orm.Now()
-	// 通过 app+stream 查询通道，支持自定义 app/stream
+	return a.OnStreamChangedOnMediaServer(ctx, "", app, stream)
+}
+func (a *Adapter) OnStreamChangedOnMediaServer(ctx context.Context, node, app, stream string) error {
 	ch, err := a.ipcCore.GetChannelByAppStreamOrID(ctx, app, stream)
 	if err != nil {
 		slog.WarnContext(ctx, "RTMP 通道未找到", "app", app, "stream", stream, "err", err)
 		return nil
 	}
-	_, err = a.ipcCore.UpdateChannelConfigAndOnline(ctx, ch.ID, false, func(cfg *ipc.StreamConfig) {
-		cfg.StoppedAt = &now
+	if ch.GetType() != ipc.TypeRTMP || !ch.MatchesStream(node, app, stream) {
+		return nil
+	}
+	return a.OnStreamStopped(ctx, ch)
+}
+func (a *Adapter) OnStreamStopped(ctx context.Context, ch *ipc.Channel) error {
+	stopped := orm.Now()
+	return a.ipcCore.UpdateStreamState(ctx, ch, func(row *ipc.Channel) {
+		row.IsOnline, row.IsPlaying = false, false
+		row.Config.StoppedAt = &stopped
 	})
-	if err != nil {
-		slog.WarnContext(ctx, "更新 RTMP 通道停流状态失败", "app", app, "stream", stream, "err", err)
-	}
-	// 同时更新 IsPlaying
-	if _, err := a.ipcCore.UpdateChannelPlaying(ctx, ch.Stream, false); err != nil {
-		slog.WarnContext(ctx, "更新 RTMP 通道播放状态失败", "stream", stream, "err", err)
-	}
+}
+func (*Adapter) OnStreamNotFoundOnMediaServer(context.Context, string, string, string) error {
 	return nil
 }
-
-// OnStreamNotFound implements ipc.Protocoler.
-// RTMP 推流不需要处理流不存在事件（推流方需要主动推流）
-func (a *Adapter) OnStreamNotFound(ctx context.Context, app string, stream string) error {
-	return nil
-}
-
-// OnPublish 处理 RTMP 推流鉴权
-// 验证推流参数中的 sign 字段是否与配置的 RTMPSecret MD5 一致
-func (a *Adapter) OnPublish(ctx context.Context, app, stream string, params map[string]string) (bool, error) {
-	// 通过 app+stream 查询通道，支持自定义 app/stream
-	ch, err := a.ipcCore.GetChannelByAppStreamOrID(ctx, app, stream)
-	if err != nil {
-		return false, err
-	}
-
-	// 如果开启了鉴权
-	if !ch.Config.IsAuthDisabled {
-		sign := params["sign"]
-		expectedSign := hook.MD5(a.conf.Server.RTMPSecret)
-		if sign != expectedSign {
-			return false, nil
-		}
-	}
-
-	// 更新通道推流状态
-	now := orm.Now()
-	_, err = a.ipcCore.UpdateChannelConfigAndOnline(ctx, ch.ID, true, func(cfg *ipc.StreamConfig) {
-		cfg.PushedAt = &now
-		cfg.Session = params["session"]
-	})
-	if err != nil {
-		slog.ErrorContext(ctx, "更新 RTMP 通道推流状态失败", "err", err)
-	}
-
-	return true, nil
-}
-
-// QueryCatalog implements ipc.Protocoler.
-func (a *Adapter) QueryCatalog(ctx context.Context, device *ipc.Device) error {
-	return nil
-}
-
-// StartPlay implements ipc.Protocoler.
-func (a *Adapter) StartPlay(ctx context.Context, device *ipc.Device, channel *ipc.Channel) (*ipc.PlayResponse, error) {
+func (*Adapter) OnStreamNotFound(context.Context, string, string) error { return nil }
+func (*Adapter) ValidateDevice(context.Context, *ipc.Device) error      { return nil }
+func (*Adapter) InitDevice(context.Context, *ipc.Device) error          { return nil }
+func (*Adapter) QueryCatalog(context.Context, *ipc.Device) error        { return nil }
+func (*Adapter) DeleteDevice(context.Context, *ipc.Device) error        { return nil }
+func (*Adapter) StartPlay(context.Context, *ipc.Device, *ipc.Channel) (*ipc.PlayResponse, error) {
 	return nil, nil
 }
-
-// StopPlay implements ipc.Protocoler.
-func (a *Adapter) StopPlay(ctx context.Context, device *ipc.Device, channel *ipc.Channel) error {
-	return nil
-}
-
-// ValidateDevice implements ipc.Protocoler.
-func (a *Adapter) ValidateDevice(ctx context.Context, device *ipc.Device) error {
-	return nil
-}
+func (*Adapter) StopPlay(context.Context, *ipc.Device, *ipc.Channel) error { return nil }

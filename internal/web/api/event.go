@@ -26,8 +26,7 @@ type EventAPI struct {
 }
 
 func NewEventCore(db *gorm.DB, conf *conf.Bootstrap, notifier event.Dispatcher) (event.Core, func()) {
-	var store event.Storer
-	store = eventdb.NewDB(db)
+	store := eventdb.NewDB(db)
 	core := event.NewCore(store, notifier).WithWorkflow(event.NewWorkflow(db))
 
 	// 启动定时清理协程
@@ -53,9 +52,7 @@ func NewEventAPI(core event.Core, conf *conf.Bootstrap) EventAPI {
 }
 
 // eventIDInput 事件 ID 路径参数
-type eventIDInput struct {
-	ID int64 `uri:"id" binding:"required"`
-}
+type eventIDInput = resourceID[int64]
 
 // updateEventInput 更新事件的请求参数（路径 ID + 请求体）
 type updateEventInput struct {
@@ -64,18 +61,16 @@ type updateEventInput struct {
 }
 
 func RegisterEvent(g gin.IRouter, api EventAPI, handler ...gin.HandlerFunc) {
-	{
-		group := g.Group("/events", handler...)
-		group.GET("", web.WrapH(api.listEvents))
-		group.GET("/:id", web.WrapH(api.getEvent))
-		group.GET("/:id/actions", web.WrapH(api.eventActions))
-		group.GET("/:id/reports", web.WrapH(api.eventReports))
-		group.GET("/:id/video", api.getEventVideo)
-		group.POST("/process", web.WrapH(api.processEvents))
-		group.PUT("/:id", web.WrapH(api.updateEvent))
-		group.DELETE("/:id", web.WrapH(api.deleteEvent))
-	}
-	g.Group("/events", handler...).GET("/image/*path", api.getEventImage)
+	group := g.Group("/events", handler...)
+	group.GET("", web.WrapH(api.listEvents))
+	group.GET("/:id", web.WrapH(api.getEvent))
+	group.GET("/:id/actions", web.WrapH(api.eventActions))
+	group.GET("/:id/reports", web.WrapH(api.eventReports))
+	group.GET("/:id/video", api.getEventVideo)
+	group.POST("/process", web.WrapH(api.processEvents))
+	group.PUT("/:id", web.WrapH(api.updateEvent))
+	group.DELETE("/:id", web.WrapH(api.deleteEvent))
+	group.GET("/image/*path", api.getEventImage)
 	policies := g.Group("/event_policies", handler...)
 	policies.GET("/:did", web.WrapH(api.getEventPolicy))
 	policies.PUT("/:did", web.WrapH(api.saveEventPolicy))
@@ -88,7 +83,7 @@ func (a EventAPI) listEvents(c *gin.Context, in *event.FindEventInput) (any, err
 	if err == nil && a.eventCore.Workflow() != nil {
 		err = a.eventCore.Workflow().FillNames(ctx, items)
 	}
-	return gin.H{"items": items, "total": total}, err
+	return pageResult(items, total, err)
 }
 
 // getEvent 获取单个事件详情
@@ -118,13 +113,9 @@ func (a EventAPI) getEventImage(c *gin.Context) {
 		return
 	}
 
-	// 去除开头的斜杠
-	if len(imagePath) > 0 && imagePath[0] == '/' {
-		imagePath = imagePath[1:]
-	}
-
-	// 安全检查：防止路径遍历攻击
+	imagePath = strings.TrimPrefix(imagePath, "/")
 	eventsDir := filepath.Join(system.Getwd(), "configs", "events")
+
 	root, err := filepath.Abs(eventsDir)
 	if err != nil {
 		web.Fail(c, reason.ErrNotFound.WithMsg("invalid path"))

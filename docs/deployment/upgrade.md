@@ -40,6 +40,20 @@ go run ./tools/release-package -key "${SIGNING_DIR:?}/release.pem" \
 
 [制包工具](../../tools/release-package/)读取镜像 ID、架构和版本标签，签名清单包含来源版本和镜像摘要。记录输出的 SHA-256。上传包上限为 2 GiB，解包后的镜像上限为 6 GiB。普通 Linux 二进制归档和 `docker save` 文件不能直接上传。
 
+## 发布前核对镜像 ID
+
+制包机与目标机使用不同的 Docker 镜像存储方式时，同一个 `linux/amd64` 镜像经 `docker save`、`docker load` 后，ID 可能变化。例如制包机记录 OCI 索引摘要，目标机导入后返回镜像配置摘要。上传验签可以成功，安装仍会在切换前因 ID 不一致而停止。
+
+1. 在可信制包机的目标版本源码根目录执行以下命令，记录标签和输出。制包期间保持标签指向同一镜像。
+
+   ```sh
+   v=$(cat VERSION)
+   docker image inspect "visionnexus-v1-service:$v" --format '{{.Id}}|{{.Os}}/{{.Architecture}}'
+   ```
+
+2. 在与目标机 Docker 版本、镜像存储方式一致的隔离环境中，确认目标版本标签未占用，再演练安装同一份签名包。在演练机上将 `v` 设为同一目标版本，执行上述 `docker image inspect` 命令。核对导入后的 ID、系统和架构与签名清单 `image_id`、`os` 和 `architecture` 一致，并确认任务最终为 `succeeded`。
+3. 若提示「导入镜像的标识或架构不匹配」，先确认运行中的应用仍是旧版本。已导入的目标标签可能保留，记录其 ID 和占用情况，避免覆盖或直接删除。若确认是存储方式差异，在匹配目标环境的可信制包机上导入已核验的原始镜像，按上节重新签名制包，更新包摘要并重新演练。私钥留在签名环境，保留代理对镜像 ID 的严格校验。
+
 ## 安装和故障处理
 
 1. 在维护窗口检查备份、磁盘空间、旧镜像和三个容器的健康状态。保留 Compose 项目名 `visionnexus-v1`、默认服务名和 `127.0.0.1:15123/health`。`.env` 中只保留一行 `VISIONNEXUS_SERVICE_IMAGE_TAG`。升级期间暂停手工发布、配置编辑和清理镜像。

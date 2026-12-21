@@ -45,9 +45,7 @@ func NewConfigAPI(db *gorm.DB, cfg *conf.Bootstrap) ConfigAPI {
 }
 
 // configIDInput 配置 ID 路径参数
-type configIDInput struct {
-	ID int `uri:"id" binding:"required"`
-}
+type configIDInput = resourceID[int]
 
 // updateConfigInput 更新配置的请求参数（路径 ID + 请求体）
 type updateConfigInput struct {
@@ -56,43 +54,33 @@ type updateConfigInput struct {
 }
 
 func registerConfig(g gin.IRouter, api ConfigAPI, handler ...gin.HandlerFunc) {
-	{
-		group := g.Group("/configs", handler...)
-		// group.GET("", web.WrapH(api.listConfigs))
-		// group.GET("/:id", web.WrapH(api.getConfig))
-		// group.PUT("/:id", web.WrapH(api.updateConfig))
-		// group.POST("", web.WrapH(api.createConfig))
-		// group.DELETE("/:id", web.WrapH(api.deleteConfig))
-
-		group.GET("/info", web.WrapH(api.getConfigInfo))
-		group.PUT("/info/sip", web.WrapH(api.updateSIP))
-		group.PUT("/info/media", web.WrapH(api.updateMedia))
-		group.PUT("/info/snapshot", web.WrapH(api.updateSnapshotConfig))
-		group.GET("/info/snapshot", web.WrapH(api.getSnapshotConfig))
-	}
+	info := g.Group("/configs/info", handler...)
+	info.GET("", web.WrapH(api.getConfigInfo))
+	info.PUT("/sip", web.WrapH(api.updateSIP))
+	info.PUT("/media", web.WrapH(api.updateMedia))
+	info.PUT("/snapshot", web.WrapH(api.updateSnapshotConfig))
+	info.GET("/snapshot", web.WrapH(api.getSnapshotConfig))
 }
 
-// >>> config >>>>>>>>>>>>>>>>>>>>
-
+// 旧配置管理调用仅保留内部兼容，不能注册为公开路由。
 func (a ConfigAPI) listConfigs(c *gin.Context, in *config.FindConfigInput) (any, error) {
-	items, total, err := a.configCore.ListConfigs(c.Request.Context(), in)
-	return gin.H{"items": items, "total": total}, err
+	return pageResult(a.configCore.ListConfigs(c.Request.Context(), in))
 }
-
 func (a ConfigAPI) getConfig(c *gin.Context, in *configIDInput) (any, error) {
-	return a.configCore.GetConfig(c.Request.Context(), in.ID)
+	ctx := c.Request.Context()
+	return a.configCore.GetConfig(ctx, in.ID)
 }
-
 func (a ConfigAPI) updateConfig(c *gin.Context, in *updateConfigInput) (any, error) {
-	return a.configCore.UpdateConfig(c.Request.Context(), &in.EditConfigInput, in.ID)
+	ctx := c.Request.Context()
+	return a.configCore.UpdateConfig(ctx, &in.EditConfigInput, in.ID)
 }
-
 func (a ConfigAPI) createConfig(c *gin.Context, in *config.AddConfigInput) (any, error) {
-	return a.configCore.CreateConfig(c.Request.Context(), in)
+	ctx := c.Request.Context()
+	return a.configCore.CreateConfig(ctx, in)
 }
-
 func (a ConfigAPI) deleteConfig(c *gin.Context, in *configIDInput) (any, error) {
-	return a.configCore.DeleteConfig(c.Request.Context(), in.ID)
+	ctx := c.Request.Context()
+	return a.configCore.DeleteConfig(ctx, in.ID)
 }
 
 type getConfigInfoOutput struct {

@@ -10,7 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	mathrand "math/rand"
+	mathrand "math/rand/v2"
 	"net"
 	"net/http"
 	"reflect"
@@ -19,148 +19,123 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/text/encoding/simplifiedchinese"
-	"golang.org/x/text/transform"
 )
 
-// Error Error
+// Error 组合调用上下文与底层错误，保留原诊断文本。
 type Error struct {
 	err    error
 	params []any
 }
 
-func (err *Error) Error() string {
-	if err == nil {
+func NewError(cause error, details ...any) error { return &Error{err: cause, params: details} }
+func (e *Error) Error() string {
+	if e == nil {
 		return "<nil>"
 	}
-	str := fmt.Sprint(err.params...)
-	if err.err != nil {
-		str += fmt.Sprintf(" err:%s", err.err.Error())
+	summary := fmt.Sprint(e.params...)
+	if e.err == nil {
+		return summary
 	}
-	return str
+	return summary + " err:" + e.err.Error()
 }
 
-// NewError NewError
-func NewError(err error, params ...any) error {
-	return &Error{err, params}
-}
-
-// JSONEncode JSONEncode
-func JSONEncode(data any) []byte {
-	d, err := json.Marshal(data)
+func JSONDecode(data []byte, out any) error { return json.Unmarshal(data, out) }
+func JSONEncode(value any) []byte {
+	encoded, err := json.Marshal(value)
 	if err != nil {
 		slog.Error("JSONEncode error:", "err", err)
 	}
-	return d
+	return encoded
 }
 
-// JSONDecode JSONDecode
-func JSONDecode(data []byte, obj any) error {
-	return json.Unmarshal(data, obj)
-}
-
-func RandInt(min, max int) int {
-	if max < min {
+// 序列号包含上下界，使用无符号区间避免跨过零值时有符号溢出。
+func RandInt(low, high int) int {
+	if low > high {
 		return 0
 	}
-	max++
-	max -= min
-	mathrand.Seed(time.Now().UnixNano())
-	r := mathrand.Int()
-	return r%max + min
+	span := uint(high) - uint(low) + 1
+	if span == 0 {
+		return int(mathrand.Uint())
+	}
+	return low + int(mathrand.UintN(span))
 }
 
-const (
-	letterBytes = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
-)
-
-// RandString https://github.com/kpbird/golang_random_string
+// 对话和分支标识仅使用字母数字，拒绝不完整的最后一组，避免取余偏差。
 func RandString(n int) string {
-	output := make([]byte, n)
-	// We will take n bytes, one byte for each character of output.
-	randomness := make([]byte, n)
-	// read all random
-	_, err := cryptorand.Read(randomness)
-	if err != nil {
-		panic(err)
+	const alphabet = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	const limit = 256 - 256%len(alphabet)
+	result := make([]byte, n)
+	for used := 0; used < n; {
+		random := result[used:]
+		if _, err := cryptorand.Read(random); err != nil {
+			panic(err)
+		}
+		for _, value := range random {
+			if int(value) >= limit {
+				continue
+			}
+			result[used] = alphabet[int(value)%len(alphabet)]
+			used++
+		}
 	}
-	l := len(letterBytes)
-	// fill output
-	for pos := range output {
-		// get random item
-		random := randomness[pos]
-		// random % 64
-		randomPos := random % uint8(l)
-		// put into output
-		output[pos] = letterBytes[randomPos]
-	}
-
-	return string(output)
+	return string(result)
 }
 
-func timeoutClient() *http.Client {
-	connectTimeout := time.Duration(20 * time.Second)
-	readWriteTimeout := time.Duration(30 * time.Second)
-	return &http.Client{
-		Transport: &http.Transport{
-			DialContext:         timeoutDialer(connectTimeout, readWriteTimeout),
-			MaxIdleConnsPerHost: 200,
-			DisableKeepAlives:   true,
-		},
-	}
-}
-
-func timeoutDialer(cTimeout time.Duration,
-	rwTimeout time.Duration,
-) func(ctx context.Context, net, addr string) (c net.Conn, err error) {
-	return func(ctx context.Context, netw, addr string) (net.Conn, error) {
-		conn, err := net.DialTimeout(netw, addr, cTimeout)
+// 每次请求独占连接。拨号最多 20 秒，建立连接后读写合计最多 30 秒。
+func callbackClient() *http.Client {
+	dialer := net.Dialer{Timeout: 20 * time.Second}
+	transport := &http.Transport{DisableKeepAlives: true, MaxIdleConnsPerHost: 200}
+	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		c, err := dialer.DialContext(ctx, network, address)
 		if err != nil {
 			return nil, err
 		}
-		conn.SetDeadline(time.Now().Add(rwTimeout))
-		return conn, nil
+		_ = c.SetDeadline(time.Now().Add(30 * time.Second))
+		return c, nil
 	}
+	return &http.Client{Transport: transport}
 }
 
-// PostRequest PostRequest
-func PostRequest(url string, bodyType string, body io.Reader) ([]byte, error) {
-	client := timeoutClient()
-	resp, err := client.Post(url, bodyType, body)
+// 业务层自行判断非 2xx 的响应内容。
+func readCallback(resp *http.Response, err error) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
-
-	respbody, err := io.ReadAll(resp.Body)
+	payload, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, err
 	}
-	return respbody, nil
+	return payload, nil
 }
 
-// PostJSONRequest PostJSONRequest
-func PostJSONRequest(url string, data any) ([]byte, error) {
-	bytesData, err := json.Marshal(data)
+func GetRequest(url string) ([]byte, error) { return readCallback(callbackClient().Get(url)) }
+func PostRequest(url, contentType string, body io.Reader) ([]byte, error) {
+	return readCallback(callbackClient().Post(url, contentType, body))
+}
+
+// 两种 JSON 调用使用同一份请求格式，保留重定向时可重读的请求体。
+func postJSON(endpoint string, value any) (*http.Response, error) {
+	data, err := json.Marshal(value)
 	if err != nil {
 		return nil, err
 	}
-	return PostRequest(url, "application/json;charset=UTF-8", bytes.NewReader(bytesData))
+	return callbackClient().Post(endpoint, "application/json;charset=UTF-8", bytes.NewReader(data))
 }
 
-// GetRequest GetRequest
-func GetRequest(url string) ([]byte, error) {
-	client := timeoutClient()
-	resp, err := client.Get(url)
+func PostJSONRequest(url string, value any) ([]byte, error) {
+	return readCallback(postJSON(url, value))
+}
+
+// PostJSONNotification 用于不消费回执内容的通知，仍同步读完响应并报告传输错误。
+func PostJSONNotification(endpoint string, value any) error {
+	resp, err := postJSON(endpoint, value)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer resp.Body.Close()
-
-	respbody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	return respbody, nil
+	_, err = io.Copy(io.Discard, resp.Body)
+	return err
 }
 
 // XMLDecode 解码 xml
@@ -286,18 +261,8 @@ func xmlDocumentWithEncoding(data []byte, charset string) []byte {
 	return result
 }
 
-// Max Max
-func Max(a, b int64) int64 {
-	if a > b {
-		return a
-	}
-	return b
-}
-
-// ResolveSelfIP ResolveSelfIP
-func ResolveSelfIP() (net.IP, error) {
-	return resolveSelfIPForFamily(0)
-}
+func Max(a, b int64) int64           { return max(a, b) }
+func ResolveSelfIP() (net.IP, error) { return resolveSelfIPForFamily(0) }
 
 func resolveSelfIPForFamily(family int) (net.IP, error) {
 	ifaces, err := net.Interfaces()
@@ -347,22 +312,11 @@ func selectSelfIP(addrs []net.Addr, family int) (net.IP, error) {
 	return nil, errors.New("server not connected to a usable network")
 }
 
-// GBK 转 UTF-8
-func GbkToUtf8(s []byte) ([]byte, error) {
-	reader := transform.NewReader(bytes.NewReader(s), simplifiedchinese.GBK.NewDecoder())
-	d, e := io.ReadAll(reader)
-	if e != nil {
-		return nil, e
+func GbkToUtf8(input []byte) ([]byte, error) { return simplifiedchinese.GBK.NewDecoder().Bytes(input) }
+func Utf8ToGbk(input []byte) ([]byte, error) {
+	encoded, err := simplifiedchinese.GBK.NewEncoder().Bytes(input)
+	if err != nil {
+		return nil, err
 	}
-	return d, nil
-}
-
-// UTF-8 转 GBK
-func Utf8ToGbk(s []byte) ([]byte, error) {
-	reader := transform.NewReader(bytes.NewReader(s), simplifiedchinese.GBK.NewEncoder())
-	d, e := io.ReadAll(reader)
-	if e != nil {
-		return nil, e
-	}
-	return d, nil
+	return encoded, nil
 }

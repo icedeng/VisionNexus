@@ -6,8 +6,6 @@ import (
 	"github.com/icedeng/VisionNexus/pkg/gbs/sip"
 )
 
-const snapShotConfig = "SnapShotConfig" // 图像抓拍配置
-
 // 设备配置 A.2.3.2.1
 type DeviceConfigRequest struct {
 	XMLName             xml.Name               `xml:"Control"`
@@ -62,11 +60,7 @@ func (d *DeviceConfigRequest) SetBasicParam(param *BasicParam) *DeviceConfigRequ
 }
 
 func NewDeviceConfig(deviceID string) *DeviceConfigRequest {
-	return &DeviceConfigRequest{
-		CmdType:  "DeviceConfig",
-		SN:       1,
-		DeviceID: deviceID,
-	}
+	return &DeviceConfigRequest{DeviceID: deviceID, SN: 1, CmdType: "DeviceConfig"}
 }
 
 func (d *DeviceConfigRequest) SetSN(sn int32) *DeviceConfigRequest {

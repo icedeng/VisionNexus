@@ -78,12 +78,8 @@ func (txs *transacionts) newTXIfOpen(key string, conn Connection) *Transaction {
 
 func (txs *transacionts) getTX(key string) *Transaction {
 	txs.rwm.RLock()
-	tx, ok := txs.txs[key]
-	if !ok {
-		tx = nil
-	}
-	txs.rwm.RUnlock()
-	return tx
+	defer txs.rwm.RUnlock()
+	return txs.txs[key]
 }
 
 func (txs *transacionts) rmTX(tx *Transaction) {

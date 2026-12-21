@@ -11,10 +11,6 @@ import (
 	"time"
 
 	"github.com/glebarez/sqlite"
-	"github.com/gowvp/onvif"
-	devicemodel "github.com/gowvp/onvif/device"
-	media "github.com/gowvp/onvif/media"
-	xsdonvif "github.com/gowvp/onvif/xsd/onvif"
 	"github.com/icedeng/VisionNexus/internal/core/ipc"
 	"github.com/icedeng/VisionNexus/internal/core/ipc/store/ipcdb"
 	"github.com/ixugo/goddd/domain/uniqueid"
@@ -22,7 +18,22 @@ import (
 	"gorm.io/gorm"
 )
 
+type testCamera struct {
+	camera
+	info func(context.Context) (cameraInfo, error)
+}
+
+func (c *testCamera) information(ctx context.Context) (cameraInfo, error) {
+	if c.info != nil {
+		return c.info(ctx)
+	}
+	return cameraInfo{}, nil
+}
+func (*testCamera) profiles(context.Context) ([]profile, error) {
+	return []profile{{Token: "main"}}, nil
+}
 func testAdapter(t *testing.T) (*Adapter, *gorm.DB, *ipc.Device, ipc.Core) {
+
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name())))
 	if err != nil {
@@ -43,13 +54,7 @@ func testAdapter(t *testing.T) (*Adapter, *gorm.DB, *ipc.Device, ipc.Core) {
 		t.Fatal(err)
 	}
 	a := &Adapter{adapter: ipc.NewAdapter(store, uniqueid.Core{}), client: &http.Client{Timeout: time.Second}}
-	a.connectFn = func(onvif.DeviceParams) (*onvif.Device, error) { return &onvif.Device{}, nil }
-	a.infoFn = func(context.Context, *onvif.Device) (devicemodel.GetDeviceInformationResponse, error) {
-		return devicemodel.GetDeviceInformationResponse{}, nil
-	}
-	a.profilesFn = func(context.Context, *onvif.Device) (media.GetProfilesResponse, error) {
-		return media.GetProfilesResponse{Profiles: []xsdonvif.Profile{{Token: "main"}}}, nil
-	}
+	a.connectFn = func(context.Context, deviceConfig) (camera, error) { return &testCamera{}, nil }
 	core := ipc.NewCore(store, uniqueid.Core{}, map[string]ipc.Protocoler{ipc.TypeOnvif: a})
 	return a, db, device, core
 }
@@ -101,12 +106,12 @@ func TestONVIFStatusTransactionFailureRetriesWithoutNewTransition(t *testing.T) 
 func TestONVIFFailedInitializationAndProfileSaveRetry(t *testing.T) {
 	a, db, device, _ := testAdapter(t)
 	attempts := 0
-	a.connectFn = func(onvif.DeviceParams) (*onvif.Device, error) {
+	a.connectFn = func(context.Context, deviceConfig) (camera, error) {
 		attempts++
 		if attempts == 1 {
-			return &onvif.Device{}, errors.New("unreachable")
+			return &testCamera{}, errors.New("unreachable")
 		}
-		return &onvif.Device{}, nil
+		return &testCamera{}, nil
 	}
 	a.heartbeatRound(t.Context())
 	assertOnline(t, db, device.ID, false)
@@ -137,9 +142,9 @@ func TestONVIFCredentialEditUsesCommittedConfiguration(t *testing.T) {
 	old, _ := a.devices.Load(device.ID)
 	password := "new"
 	var used []string
-	a.connectFn = func(params onvif.DeviceParams) (*onvif.Device, error) {
-		used = append(used, params.Password)
-		return &onvif.Device{}, nil
+	a.connectFn = func(_ context.Context, params deviceConfig) (camera, error) {
+		used = append(used, params.password)
+		return &testCamera{}, nil
 	}
 	if _, err := core.EditDevice(t.Context(), &ipc.EditDeviceInput{DeviceID: device.DeviceID, IP: device.IP, Port: device.Port, Username: device.Username, Password: &password}, device.ID); err != nil {
 		t.Fatal(err)
@@ -178,11 +183,16 @@ func TestONVIFDeleteSerializesWithHeartbeatAndRejectsLateInit(t *testing.T) {
 	a, db, device, core := testAdapter(t)
 	a.sendHeartbeat(t.Context(), device.ID)
 	entered, release := make(chan struct{}), make(chan struct{})
-	a.infoFn = func(context.Context, *onvif.Device) (devicemodel.GetDeviceInformationResponse, error) {
+	cached, ok := a.devices.Load(device.ID)
+	if !ok {
+		t.Fatal("首次心跳未缓存连接")
+	}
+	cached.Device.(*testCamera).info = func(context.Context) (cameraInfo, error) {
 		close(entered)
 		<-release
-		return devicemodel.GetDeviceInformationResponse{}, nil
+		return cameraInfo{}, nil
 	}
+
 	heartbeatDone := make(chan struct{})
 	go func() { a.sendHeartbeat(t.Context(), device.ID); close(heartbeatDone) }()
 	<-entered
@@ -237,9 +247,11 @@ func TestONVIFFailedDeleteIsRecoveredByNextRound(t *testing.T) {
 func TestONVIFConcurrentHeartbeatAndStatusChecks(t *testing.T) {
 	a, _, device, _ := testAdapter(t)
 	var calls atomic.Int32
-	a.infoFn = func(context.Context, *onvif.Device) (devicemodel.GetDeviceInformationResponse, error) {
-		calls.Add(1)
-		return devicemodel.GetDeviceInformationResponse{}, nil
+	a.connectFn = func(context.Context, deviceConfig) (camera, error) {
+		return &testCamera{info: func(context.Context) (cameraInfo, error) {
+			calls.Add(1)
+			return cameraInfo{}, nil
+		}}, nil
 	}
 	var workers sync.WaitGroup
 	for range 4 {
@@ -268,7 +280,7 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
-func TestONVIFHostCancellationReachesSDKHTTP(t *testing.T) {
+func TestONVIFHostCancellationReachesDeviceHTTP(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	entered := make(chan struct{})
@@ -279,7 +291,7 @@ func TestONVIFHostCancellationReachesSDKHTTP(t *testing.T) {
 	})}
 	result := make(chan error, 1)
 	go func() {
-		_, err := onvif.NewDevice(onvif.DeviceParams{Xaddr: "example.invalid:80", HttpClient: &http.Client{Transport: transport}})
+		_, err := openCamera(ctx, deviceConfig{address: "example.invalid:80"}, &http.Client{Transport: transport})
 		result <- err
 	}()
 	<-entered
@@ -287,10 +299,10 @@ func TestONVIFHostCancellationReachesSDKHTTP(t *testing.T) {
 	select {
 	case err := <-result:
 		if err == nil {
-			t.Fatal("canceled SDK request succeeded")
+			t.Fatal("canceled device request succeeded")
 		}
 	case <-time.After(time.Second):
-		t.Fatal("SDK request did not cancel")
+		t.Fatal("device request did not cancel")
 	}
 }
 
@@ -298,15 +310,15 @@ func TestONVIFCommittedEditRetriesFailedConnectionInitialization(t *testing.T) {
 	a, _, device, core := testAdapter(t)
 	a.sendHeartbeat(t.Context(), device.ID)
 	calls := 0
-	a.connectFn = func(params onvif.DeviceParams) (*onvif.Device, error) {
-		if params.Password != "new" {
+	a.connectFn = func(_ context.Context, params deviceConfig) (camera, error) {
+		if params.password != "new" {
 			t.Fatal("attempt used stale credentials")
 		}
 		calls++
 		if calls == 2 {
 			return nil, errors.New("connection lost after validation")
 		}
-		return &onvif.Device{}, nil
+		return &testCamera{}, nil
 	}
 	password := "new"
 	if _, err := core.EditDevice(t.Context(), &ipc.EditDeviceInput{DeviceID: device.DeviceID, IP: device.IP, Port: device.Port, Username: device.Username, Password: &password}, device.ID); err != nil {
@@ -321,4 +333,37 @@ func TestONVIFCommittedEditRetriesFailedConnectionInitialization(t *testing.T) {
 	if runtime.Device == nil || runtime.profilesPending || calls != 3 {
 		t.Fatalf("retry failed: calls=%d", calls)
 	}
+}
+
+func TestONVIFHooksIgnorePreviousNode(t *testing.T) {
+	a, _, _, core := testAdapter(t)
+	ctx := t.Context()
+	old, err := core.GetChannel(ctx, "ch_main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := core.EditChannelConfig(ctx, old.ID, func(cfg *ipc.StreamConfig) { cfg.MediaServerID = " edge " })
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(err error, playing bool) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		row, err := core.GetChannel(ctx, old.ID)
+		if err != nil || row.IsPlaying != playing {
+			t.Fatalf("播放状态应为 %t，读取错误 %v", playing, err)
+		}
+	}
+	// 未初始化设备能区分早期忽略与实际尝试取流。
+	check(a.OnStreamNotFoundOnMediaServer(ctx, "local", "live", old.ID), false)
+	if err := a.OnStreamNotFoundOnMediaServer(ctx, "edge", "live", old.ID); err == nil || err.Error() != "ONVIF 设备未初始化" {
+		t.Fatalf("绑定节点未进入取流流程，错误 %v", err)
+	}
+	check(a.adapter.UpdateONVIFPlaying(ctx, current, true), true)
+	check(a.OnStreamChangedOnMediaServer(ctx, "local", "live", old.ID), true)
+	check(a.adapter.UpdateONVIFPlaying(ctx, old, false), true)
+	check(a.OnStreamChangedOnMediaServer(ctx, "edge", "live", old.ID), false)
+	check(a.adapter.UpdateONVIFPlaying(ctx, old, true), false)
 }

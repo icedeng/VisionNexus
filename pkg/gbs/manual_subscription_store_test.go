@@ -687,3 +687,127 @@ func TestTerminatedManualSubscriptionPersistenceFailureDoesNotRecoverOldIntent(t
 		t.Fatalf("persisted termination state = %+v; want blocked rejected", state)
 	}
 }
+
+func TestCascadeSubscriptionOwnership(t *testing.T) {
+	for _, version := range []GBProtocolVersion{GBVersion10, GBVersion11, GBVersion20, GBVersion30} {
+		for _, mode := range []string{"cascade-only", "manual-leaves-first", "cascade-leaves-first"} {
+			t.Run(version.StandardName()+"/"+mode, func(t *testing.T) { testCascadeSubscriptionOwnership(t, version, mode) })
+		}
+	}
+}
+
+func testCascadeSubscriptionOwnership(t *testing.T, version GBProtocolVersion, mode string) {
+	t.Helper()
+	store := newManualSubscriptionTestMemory(version)
+	platform := mustFlowAddress(t, "sip:"+gb10PlatformID+"@192.0.2.20:5060")
+	device := mustFlowAddress(t, "sip:"+gb10DeviceID+"@192.0.2.10:5060")
+	sipServer := sip.NewServer(platform)
+	server := &Server{Server: sipServer, fromAddress: *platform, memoryStorer: store}
+	api := &GB28181API{svr: server}
+	server.gb = api
+	localRaw, remoteRaw := net.Pipe()
+	connection := sip.NewTCPConnection(localRaw)
+	go sipServer.ProcessTCPConnection(connection)
+	t.Cleanup(func() {
+		_ = remoteRaw.Close()
+		sipServer.Close()
+	})
+	store.device.UpdateRuntime(func(current *Device) {
+		current.conn = connection
+		current.source = connection.RemoteAddr()
+		current.to = device
+	})
+
+	input := manualSubscriptionTestInput(version)
+	remoteErr := make(chan error, 1)
+	go func() {
+		defer remoteRaw.Close()
+		_ = remoteRaw.SetDeadline(time.Now().Add(3 * time.Second))
+		reader := bufio.NewReader(remoteRaw)
+		count := 2
+		if mode != "cascade-only" {
+			count++
+		}
+		for index := 0; index < count; index++ {
+			request, err := readAnnexGTestSIPFrame(reader)
+			if err != nil {
+				remoteErr <- err
+				return
+			}
+			extra := ""
+			ttl := annexGTestSIPHeader(request, "Expires")
+			if (ttl == "0") != (index == count-1) {
+				remoteErr <- fmt.Errorf("unexpected Expires %q at %d", ttl, index)
+				return
+			}
+			if index < count-1 {
+				extra = "Expires: " + ttl
+			}
+			response := annexGTestSIPResponse(request, http.StatusOK, "OK", extra)
+			if index == 0 {
+				to := annexGTestSIPHeader(request, "To")
+				response = strings.Replace(response, "To: "+to+"\r\n", "To: "+to+";tag=durable-subscription\r\n", 1)
+			}
+			if _, err = remoteRaw.Write([]byte(response)); err != nil {
+				remoteErr <- err
+				return
+			}
+		}
+		remoteErr <- nil
+	}()
+
+	ctx := t.Context()
+	cmdType, _ := normalizeSubscribeCmdType(input.Event)
+	key := buildOutgoingSubscriptionKey(input.DeviceID, input.TargetID, cmdType, &input)
+	checkIntent := func(want bool) {
+		t.Helper()
+		_, exists, err := store.LoadGBTaskState(ctx, gbTaskKindManualSubscription, gb10DeviceID, key)
+		if err != nil || exists != want {
+			t.Fatalf("manual intent = %v, %v; want %v", exists, err, want)
+		}
+	}
+	manual := func(cancel bool) {
+		t.Helper()
+		m := input
+		m.Cancel = cancel
+		if err := api.Subscribe(ctx, &m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if mode == "cascade-leaves-first" {
+		manual(false)
+	}
+	cascade := input
+	cascade.Expires *= 2
+	keys, err := api.syncCascadeDownstreamSubscriptions(ctx, nil, map[string]SubscribeInput{key: cascade})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkIntent(mode == "cascade-leaves-first")
+	if mode == "manual-leaves-first" {
+		manual(false)
+		checkIntent(true)
+		manual(true)
+		checkIntent(false)
+	}
+	api.releaseCascadeDownstreamSubscriptions(ctx, keys)
+	if mode == "cascade-leaves-first" {
+		checkIntent(true)
+		value, ok := api.outgoingSubscriptions.Load(key)
+		if !ok {
+			t.Fatal("manual subscription lost")
+		}
+		dialog := value.(*outgoingSubscriptionDialog)
+		dialog.mu.Lock()
+		preserved := dialog.autoRefresh && dialog.refreshInput.Expires == input.Expires && !dialog.cancelPending.Load()
+		dialog.mu.Unlock()
+		if !preserved {
+			t.Fatal("manual refresh changed")
+		}
+		manual(true)
+	}
+	if err := <-remoteErr; err != nil {
+		t.Fatal(err)
+	}
+	checkIntent(false)
+}

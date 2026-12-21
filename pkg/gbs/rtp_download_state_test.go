@@ -388,6 +388,63 @@ func TestRTPDownloadPersistenceKeepsMediaStatusUpgradeMonotonic(t *testing.T) {
 	}
 }
 
+func TestRepeatedMediaStatusKeepsFirstRTPDownloadCompletion(t *testing.T) {
+	for _, failFirstSave := range []bool{false, true} {
+		t.Run(fmt.Sprintf("failFirstSave=%t", failFirstSave), func(t *testing.T) {
+			store := newRTPDownloadTaskMemory(GBVersion11)
+			api := &GB28181API{
+				svr: &Server{memoryStorer: store},
+				sms: &fakeRTPMediaService{mediaItems: []zlm.MediaItem{{TotalBytes: 500}}},
+			}
+			stream := &Streams{
+				DeviceID: gb10DeviceID, ChannelID: gb10ChannelID,
+				StreamID: "repeat-stream", CallID: "repeat-dialog", mediaServer: &sms.MediaServer{},
+			}
+			if err := api.registerRTPDownload(stream); err != nil {
+				t.Fatal(err)
+			}
+			if failFirstSave {
+				store.failSaves = 1
+			}
+			api.finishRTPDownload(stream, rtpDownloadCompleted, "media_status")
+			first, ok := api.RTPDownloadByChannel(stream.DeviceID, stream.ChannelID)
+			if !ok || first.CompletedAt.IsZero() || first.Status != rtpDownloadCompleted || first.Received != 500 {
+				t.Fatalf("first completion = %+v", first)
+			}
+			// 流清理期间和清理后的重复通知都应保留首次确认时间。首次落库失败时仍可重试。
+			api.finishRTPDownload(stream, rtpDownloadCompleted, "media_status")
+			if !api.finishRTPDownloadByCallID(stream.DeviceID, stream.ChannelID, stream.CallID, rtpDownloadCompleted, "media_status") {
+				t.Fatal("unmatched duplicate")
+			}
+			check := func(g *GB28181API) {
+				t.Helper()
+				got, ok := g.RTPDownloadByChannel(stream.DeviceID, stream.ChannelID)
+				if !ok || !got.CompletedAt.Equal(first.CompletedAt) || got.EndReason != "media_status" || got.Status != rtpDownloadCompleted {
+					t.Fatalf("first completion %v, got %+v", first.CompletedAt, got)
+				}
+			}
+			check(api)
+			restored := &GB28181API{svr: &Server{memoryStorer: store}}
+			if err := restored.restoreRTPDownloadStates(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			check(restored)
+			if !restored.finishRTPDownloadByCallID(stream.DeviceID, stream.ChannelID, stream.CallID, rtpDownloadCompleted, "media_status") {
+				t.Fatal("unmatched restored download")
+			}
+			check(restored)
+			records, err := store.ListGBTaskStates(t.Context(), gbTaskKindRTPDownload, 1)
+			if err != nil || len(records) != 1 || !records[0].UpdatedAt.Time.Equal(first.CompletedAt) {
+				t.Fatalf("retention order changed: records=%v err=%v", records, err)
+			}
+			restored.cleanupRTPDownloads(first.CompletedAt.Add(rtpDownloadTerminalTTL))
+			if _, ok := restored.RTPDownloadByChannel(stream.DeviceID, stream.ChannelID); ok {
+				t.Fatal("duplicate extended retention")
+			}
+		})
+	}
+}
+
 func TestRTPDownloadPersistenceFailureRetriesDuringCleanup(t *testing.T) {
 	store := newRTPDownloadTaskMemory(GBVersion20)
 	api := &GB28181API{svr: &Server{memoryStorer: store}}

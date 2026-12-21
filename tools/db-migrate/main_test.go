@@ -210,6 +210,7 @@ func TestSchema(t *testing.T) {
 				t.Fatal("upgrade", err)
 			}
 			checkBusinessQueries(t, db)
+			checkIPCRetention(t, db)
 			if err := db.Create(&version.Version{Version: "99.0.0"}).Error; err != nil {
 				t.Fatal(err)
 			}
@@ -311,6 +312,77 @@ func checkBusinessQueries(t *testing.T, db *gorm.DB) {
 	if id, err := s.Begin(p, "read", "test", "fingerprint"); err != nil || id != "example-id" {
 		t.Fatal("idempotency", id, err)
 	}
+}
+
+// 用实际数据库执行容量裁剪，覆盖只带 OFFSET 的查询在 MySQL 上无法执行的情况。
+func checkIPCRetention(t *testing.T, db *gorm.DB) {
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Second)
+	old := now.Add(-time.Minute)
+	t.Run("task_state", func(t *testing.T) {
+		store := ipc.NewGBTaskStateStore(db)
+		for _, r := range []ipc.GBTaskStateRecord{
+			{Kind: "rtp_download", DeviceID: "a", SessionID: "older", UpdatedAt: orm.Time{Time: old}},
+			{Kind: "rtp_download", DeviceID: "a", SessionID: "newer", UpdatedAt: orm.Time{Time: now}},
+			{Kind: "snapshot", DeviceID: "a", SessionID: "other", UpdatedAt: orm.Time{Time: old}},
+		} {
+			if err := store.Save(ctx, &r); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := store.Cleanup(ctx, "rtp_download", time.Time{}, 1); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := store.List(ctx, "rtp_download", 2)
+		if err != nil || len(rows) != 1 || rows[0].SessionID != "newer" {
+			t.Fatalf("任务裁剪错误 %v %v", rows, err)
+		}
+		if _, ok, err := store.Load(ctx, "snapshot", "a", "other"); err != nil || !ok {
+			t.Fatalf("其他任务丢失 %v", err)
+		}
+	})
+	t.Run("cascade_route", func(t *testing.T) {
+		store := ipc.NewGBCascadeTaskRouteStore(db)
+		for _, id := range []string{"first", "second"} {
+			r := &ipc.GBCascadeTaskRouteRecord{
+				Kind: "upgrade", PlatformName: "test", DownstreamDeviceID: "a", DownstreamSessionID: id,
+				ExposedID: "b", UpstreamSessionID: id, UpdatedAt: orm.Time{Time: now},
+			}
+			if err := store.Save(ctx, r); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := store.Cleanup(ctx, time.Time{}, 1); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, err := store.LoadDownstream(ctx, "upgrade", "a", "first"); err != nil || ok {
+			t.Fatalf("旧路由未裁剪 %v", err)
+		}
+		if _, ok, err := store.LoadUpstream(ctx, "upgrade", "test", "b", "second"); err != nil || !ok {
+			t.Fatalf("新路由丢失 %v", err)
+		}
+	})
+	t.Run("device_history", func(t *testing.T) {
+		store := ipc.NewDeviceHistoryStore(db, ipc.DeviceHistoryConfig{MaxRecords: 1}, false)
+		for _, r := range []struct {
+			device, kind string
+			at           time.Time
+		}{
+			{"a", ipc.DeviceHistoryRegister, old}, {"b", ipc.DeviceHistoryHeartbeat, old},
+			{"a", ipc.DeviceHistoryHeartbeat, old}, {"a", ipc.DeviceHistoryHeartbeat, now},
+		} {
+			if err := store.Record(ctx, r.device, r.kind, "", "OK", r.at); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var rows []ipc.DeviceHistoryRecord
+		if err := db.Order("id").Find(&rows).Error; err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 3 || rows[0].Kind != ipc.DeviceHistoryRegister || rows[1].DeviceID != "b" || !rows[2].RecordedAt.Time.Equal(now) || rows[2].IntervalSeconds != 60 {
+			t.Fatalf("历史归属或时间错误 %+v", rows)
+		}
+	})
 }
 
 func TestFailedImport(t *testing.T) {

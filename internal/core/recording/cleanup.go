@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"time"
 
@@ -19,45 +20,32 @@ import (
 // StartCleanupWorker 启动可取消的定时清理协程
 // 常规每 10 分钟检查一次，磁盘超标时缩短到 2 分钟加速清理
 func (c Core) StartCleanupWorker(ctx context.Context) {
-	if c.conf == nil || c.conf.Disabled {
+	if !c.IsEnabled() {
 		slog.Info("recording cleanup disabled")
 		return
 	}
-
-	slog.Info("recording cleanup worker started",
-		"retain_days", c.conf.RetainDays,
-		"disk_threshold", c.conf.DiskUsageThreshold,
-		"storage_dir", c.conf.StorageDir,
-	)
-
-	select {
-	case <-ctx.Done():
+	slog.Info("recording cleanup worker started", "retain_days", c.conf.RetainDays, "disk_threshold", c.conf.DiskUsageThreshold, "storage_dir", c.conf.StorageDir)
+	if ctx.Err() != nil {
 		return
-	default:
 	}
-
-	// 程序启动时先执行一次清理
+	// 启动检查只执行一轮，定时检查达到批次上限后才进入短周期。
 	c.runCleanup()
-
-	ticker := time.NewTicker(10 * time.Minute)
-	defer ticker.Stop()
-
+	regular := time.NewTicker(10 * time.Minute)
+	defer regular.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			// 磁盘超标时连续重试，间隔 2 分钟，直到达标或无录像可删。
-			for c.runCleanup() {
-				slog.Warn("磁盘仍超标，2 分钟后重试清理", "threshold", c.conf.DiskUsageThreshold)
-				notify.Warn(fmt.Sprintf("磁盘使用率超标 (阈值: %.0f%%), 正在清理录像", c.conf.DiskUsageThreshold))
-				timer := time.NewTimer(2 * time.Minute)
-				select {
-				case <-ctx.Done():
-					timer.Stop()
-					return
-				case <-timer.C:
-				}
+		case <-regular.C:
+		}
+		for c.runCleanup() {
+			threshold := c.conf.DiskUsageThreshold
+			slog.Warn("磁盘仍超标，2 分钟后重试清理", "threshold", threshold)
+			notify.Warn(fmt.Sprintf("磁盘使用率超标 (阈值: %.0f%%), 正在清理录像", threshold))
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(2 * time.Minute):
 			}
 		}
 	}
@@ -71,54 +59,34 @@ func (c Core) runCleanup() bool {
 	return c.cleanupByDiskUsage()
 }
 
-// markExpiringRecordings 预标记 1 小时内即将过期的录像
+// 使用日历日计算保留期，预标记提前一小时，不提前删除。
+func (c Core) retentionCutoff(lead time.Duration) orm.Time {
+	return orm.Time{Time: time.Now().Add(lead).AddDate(0, 0, -c.conf.RetainDays)}
+}
 func (c Core) markExpiringRecordings() {
 	if c.conf.RetainDays <= 0 {
 		return
 	}
-
-	ctx := context.Background()
-	// 计算 1 小时后的过期时间阈值
-	// 如果录像的 started_at < (now + 1h - retain_days)，则该录像将在 1 小时内过期
-	expiryCutoff := time.Now().Add(time.Hour).AddDate(0, 0, -c.conf.RetainDays)
-
-	// 批量更新 delete_flag
-	err := c.store.Recording().Session(ctx, func(tx *gorm.DB) error {
-		return tx.Model(&Recording{}).
-			Where("delete_flag = ?", false).
-			Where("started_at < ?", orm.Time{Time: expiryCutoff}).
-			Update("delete_flag", true).Error
-	})
-	if err != nil {
+	cutoff := c.retentionCutoff(time.Hour)
+	mark := func(tx *gorm.DB) error {
+		pending := tx.Model(new(Recording)).Where("delete_flag = ?", false).Where("started_at < ?", cutoff)
+		return pending.Update("delete_flag", true).Error
+	}
+	if err := c.store.Recording().Session(context.Background(), mark); err != nil {
 		slog.Warn("failed to mark expiring recordings", "err", err)
 	}
 }
-
-// cleanupExpiredRecordings 清理超过保留天数的录像
 func (c Core) cleanupExpiredRecordings() {
 	if c.conf.RetainDays <= 0 {
 		return
 	}
-
-	ctx := context.Background()
-	cutoffTime := time.Now().AddDate(0, 0, -c.conf.RetainDays)
-
-	totalDeleted, filesDeleted, failedFiles, freedBytes := c.batchDeleteRecordings(ctx,
-		"expired",
-		orm.Where("started_at < ?", orm.Time{Time: cutoffTime}),
-	)
-
-	if totalDeleted > 0 || failedFiles > 0 {
-		slog.Info("expired recording cleanup completed",
-			"reason", "retention_policy",
-			"retain_days", c.conf.RetainDays,
-			"cutoff_time", cutoffTime.Format(time.DateTime),
-			"recordings_deleted", totalDeleted,
-			"files_deleted", filesDeleted,
-			"failed_files", failedFiles,
-			"freed_bytes", freedBytes,
-		)
+	cutoff := c.retentionCutoff(0)
+	removed, files, failed, bytes := c.batchDeleteRecordings(context.Background(), "expired", orm.Where("started_at < ?", cutoff))
+	if removed == 0 && failed == 0 {
+		return
 	}
+	slog.Info("expired recording cleanup completed", "reason", "retention_policy", "retain_days", c.conf.RetainDays, "cutoff_time", cutoff.Format(time.DateTime),
+		"recordings_deleted", removed, "files_deleted", files, "failed_files", failed, "freed_bytes", bytes)
 }
 
 // cleanupByDiskUsage 基于磁盘使用率清理录像
@@ -168,166 +136,92 @@ func (c Core) cleanupByDiskUsageUsing(diskUsage func(string) (float64, error)) b
 	return again
 }
 
+const (
+	diskBatchSize  = 50
+	diskBatchLimit = 20
+)
+
+// 每轮只排除本轮文件处理失败的记录，下一次调度可以重试。
+type diskSweep struct {
+	skipped   []int64
+	deleted   int
+	freed     int64
+	completed int
+}
+
+func (c Core) sweepOldest(ctx context.Context, sweep *diskSweep, filters []orm.QueryOption) bool {
+	opts := append(slices.Clone(filters), orm.OrderBy("started_at ASC, id ASC"))
+	if len(sweep.skipped) > 0 {
+		opts = append(opts, orm.Where("id NOT IN ?", sweep.skipped))
+	}
+	var rows []*Recording
+	page := web.PagerFilter{Page: 1, Size: diskBatchSize}
+	if _, err := c.store.Recording().List(ctx, &rows, &page, opts...); err != nil || len(rows) == 0 {
+		return false
+	}
+	result := c.removeBatchFiles(ctx, rows)
+	sweep.skipped = append(sweep.skipped, result.failed...)
+	sweep.freed += result.bytes
+	slog.Info("磁盘清理批次", "batch", sweep.completed+1, "total", len(rows), "to_delete", len(result.ready), "failed", len(result.failed), "freed_bytes", result.bytes, "details", result.details)
+	advanced := result.files > 0
+	if len(result.ready) > 0 {
+		if _, err := c.purgeIndexes(ctx, result.ready); err != nil {
+			slog.Warn("数据库记录删除失败，文件已删除但记录残留", "count", len(result.ready), "err", err)
+		} else {
+			// 磁盘策略统计成功提交的候选数，保留期策略仍按数据库影响行数计数。
+			sweep.deleted += len(result.ready)
+			advanced = true
+		}
+	}
+	// 满页失败后仍可能有更晚的可清理文件，利用排除条件继续下一页。
+	return advanced || (len(result.failed) > 0 && len(rows) >= diskBatchSize)
+}
+
 func (c Core) cleanupDiskStorage(diskUsage func(string) (float64, error), absStorageDir string, conditions ...orm.QueryOption) bool {
 	if absStorageDir == "" {
 		return false
 	}
-	if info, err := os.Stat(absStorageDir); err != nil || !info.IsDir() {
+	info, err := os.Stat(absStorageDir)
+	if err != nil || !info.IsDir() {
 		return false
 	}
-
 	usage, err := diskUsage(absStorageDir)
 	if err != nil {
 		slog.Warn("获取磁盘使用率失败", "err", err)
 		return false
 	}
-
 	if usage < c.conf.DiskUsageThreshold {
 		return false
 	}
-
 	slog.Info("磁盘使用率超标，开始清理录像", "current_usage", usage, "threshold", c.conf.DiskUsageThreshold)
-
 	ctx := context.Background()
-	var totalFreed int64
-	var deletedCount, failedCount int
-	batchSize := 50
-	maxBatches := 20
-	reachedMax := false
-	var failedIDs []int64
-
-	// 持续删除最旧录像，每批删完重新检查磁盘，直到达标或无录像可删
-	for batch := 0; batch < maxBatches; batch++ {
+	var sweep diskSweep
+	for sweep.completed < diskBatchLimit {
 		usage, err = diskUsage(absStorageDir)
-		if err != nil || usage < c.conf.DiskUsageThreshold {
+		if err != nil || usage < c.conf.DiskUsageThreshold || !c.sweepOldest(ctx, &sweep, conditions) {
 			break
 		}
-
-		var oldestRecordings []*Recording
-		pager := web.PagerFilter{Page: 1, Size: batchSize}
-		opts := append(append([]orm.QueryOption{}, conditions...), orm.OrderBy("started_at ASC, id ASC"))
-		if len(failedIDs) > 0 {
-			opts = append(opts, orm.Where("id NOT IN ?", failedIDs))
-		}
-		_, err := c.store.Recording().List(ctx, &oldestRecordings, &pager, opts...)
-		if err != nil || len(oldestRecordings) == 0 {
-			break
-		}
-
-		// 只有文件成功删除（或已不存在）才加入 deleteIDs，避免孤儿文件
-		var deleteIDs []int64
-		var batchFreed int64
-		var batchFailed int
-		var batchFilesDeleted, batchRecordsDeleted int
-		var fileNames []string
-
-		// 收集本批待删除的录像明细
-		type diskDeleteDetail struct {
-			ID        int64  `json:"id"`
-			CID       string `json:"cid"`
-			Path      string `json:"path"`
-			StartedAt string `json:"started_at"`
-			Size      int64  `json:"size"`
-			Status    string `json:"status"`
-		}
-		var details []diskDeleteDetail
-
-		for _, rec := range oldestRecordings {
-			filePath, pathErr := c.ResolveRecordingPath(ctx, rec)
-			if pathErr != nil {
-				batchFailed++
-				failedIDs = append(failedIDs, rec.ID)
-				details = append(details, diskDeleteDetail{rec.ID, rec.CID, rec.Path, rec.StartedAt.Format(time.DateTime), rec.Size, "invalid_path"})
-				slog.Warn("无法解析所属节点录像文件，保留记录", "path", rec.Path, "err", pathErr)
-				continue
-			}
-			removed, removeErr := c.removeRecordingFile(ctx, rec)
-			if removeErr != nil || !removed {
-				if removeErr == nil {
-					deleteIDs = append(deleteIDs, rec.ID)
-					fileNames = append(fileNames, filepath.Base(filePath))
-					details = append(details, diskDeleteDetail{rec.ID, rec.CID, filePath, rec.StartedAt.Format(time.DateTime), rec.Size, "not_exist"})
-				} else {
-					batchFailed++
-					failedIDs = append(failedIDs, rec.ID)
-					details = append(details, diskDeleteDetail{rec.ID, rec.CID, filePath, rec.StartedAt.Format(time.DateTime), rec.Size, "failed"})
-					slog.Warn("文件删除失败，跳过", "path", filePath, "err", removeErr)
-				}
-			} else {
-				batchFilesDeleted++
-				batchFreed += rec.Size
-				deleteIDs = append(deleteIDs, rec.ID)
-				fileNames = append(fileNames, filepath.Base(filePath))
-				details = append(details, diskDeleteDetail{rec.ID, rec.CID, filePath, rec.StartedAt.Format(time.DateTime), rec.Size, "deleted"})
-			}
-		}
-
-		// 一条日志汇总本批所有删除明细
-		slog.Info("磁盘清理批次",
-			"batch", batch+1,
-			"total", len(oldestRecordings),
-			"to_delete", len(deleteIDs),
-			"failed", batchFailed,
-			"freed_bytes", batchFreed,
-			"details", details,
-		)
-
-		// 批量删除数据库记录
-		if len(deleteIDs) > 0 {
-			if err := c.store.Recording().Session(ctx, func(tx *gorm.DB) error {
-				return tx.Where("id IN ?", deleteIDs).Delete(&Recording{}).Error
-			}); err != nil {
-				slog.Warn("数据库记录删除失败，文件已删除但记录残留", "count", len(deleteIDs), "err", err)
-				// DB 删失败，这些记录下次会再查到，走 IsNotExist 分支清理，不影响正确性
-			} else {
-				deletedCount += len(deleteIDs)
-				batchRecordsDeleted = len(deleteIDs)
-			}
-		}
-
-		totalFreed += batchFreed
-		failedCount += batchFailed
-		// 删除失败不算进展；缺失文件对应的记录成功清理也算进展。
-		if batchFilesDeleted == 0 && batchRecordsDeleted == 0 && (batchFailed == 0 || len(oldestRecordings) < batchSize) {
-			break
-		}
-
-		// 达到批次上限，标记后退出，由外层定时重试
-		if batch == maxBatches-1 {
-			reachedMax = true
-		}
+		sweep.completed++
 	}
-
-	if reachedMax {
-		slog.Warn("磁盘清理达到批次上限，2 分钟后重试", "max_batches", maxBatches, "deleted", deletedCount, "failed", failedCount)
+	full := sweep.completed == diskBatchLimit
+	if full {
+		slog.Warn("磁盘清理达到批次上限，2 分钟后重试", "max_batches", diskBatchLimit, "deleted", sweep.deleted, "failed", len(sweep.skipped))
 	}
-
-	// 清理空目录
 	cleanupEmptyDirs(absStorageDir)
-
-	// 预标记已释放量的 2 倍，为下次清理预留缓冲，避免下次刚触发就立刻要删大量文件
-	c.markNextDeletionCandidates(ctx, totalFreed*2, conditions...)
-
-	if deletedCount > 0 || failedCount > 0 {
-		slog.Info("磁盘清理完成",
-			"reason", "disk_threshold_exceeded",
-			"current_usage", usage,
-			"threshold", c.conf.DiskUsageThreshold,
-			"recordings_deleted", deletedCount,
-			"failed_files", failedCount,
-			"freed_bytes", totalFreed,
-		)
+	c.markNextDeletionCandidates(ctx, 2*sweep.freed, conditions...)
+	if sweep.deleted != 0 || len(sweep.skipped) != 0 {
+		slog.Info("磁盘清理完成", "reason", "disk_threshold_exceeded", "current_usage", usage, "threshold", c.conf.DiskUsageThreshold, "recordings_deleted", sweep.deleted, "failed_files", len(sweep.skipped), "freed_bytes", sweep.freed)
 	}
-
-	finalUsage, err := diskUsage(absStorageDir)
-	if err != nil || finalUsage < c.conf.DiskUsageThreshold {
+	final, err := diskUsage(absStorageDir)
+	if err != nil || final < c.conf.DiskUsageThreshold {
 		return false
 	}
-	if !reachedMax {
-		slog.Warn("磁盘仍超标但清理无法继续推进，恢复常规检查", "current_usage", finalUsage, "threshold", c.conf.DiskUsageThreshold)
-		notify.Warn(fmt.Sprintf("磁盘使用率超标 (阈值: %.0f%%)，暂无可继续清理的录像或删除失败，10 分钟后再次检查", c.conf.DiskUsageThreshold))
+	if full {
+		return true
 	}
-	return reachedMax
+	slog.Warn("磁盘仍超标但清理无法继续推进，恢复常规检查", "current_usage", final, "threshold", c.conf.DiskUsageThreshold)
+	notify.Warn(fmt.Sprintf("磁盘使用率超标 (阈值: %.0f%%)，暂无可继续清理的录像或删除失败，10 分钟后再次检查", c.conf.DiskUsageThreshold))
+	return false
 }
 
 // markNextDeletionCandidates 预标记即将被删除的录像
@@ -337,124 +231,113 @@ func (c Core) markNextDeletionCandidates(ctx context.Context, targetSize int64, 
 		return
 	}
 
-	// 查询未被标记的最旧录像
 	var candidates []*Recording
-	pager := web.PagerFilter{Page: 1, Size: 200}
-	opts := append(append([]orm.QueryOption{}, conditions...), orm.Where("delete_flag = ?", false), orm.OrderBy("started_at ASC"))
-	_, err := c.store.Recording().List(ctx, &candidates, &pager, opts...)
+	filters := append(slices.Clone(conditions), orm.Where("delete_flag = ?", false), orm.OrderBy("started_at ASC"))
+	_, err := c.store.Recording().List(ctx, &candidates, &web.PagerFilter{Page: 1, Size: 200}, filters...)
 	if err != nil || len(candidates) == 0 {
 		return
 	}
-
-	// 计算需要标记的录像
-	var markedSize int64
-	var markIDs []int64
-	for _, rec := range candidates {
-		if markedSize >= targetSize {
+	var ids []int64
+	var accumulated int64
+	for _, entry := range candidates {
+		ids = append(ids, entry.ID)
+		accumulated += entry.Size
+		if accumulated >= targetSize {
 			break
 		}
-		markIDs = append(markIDs, rec.ID)
-		markedSize += rec.Size
 	}
-
-	// 批量更新标记
-	if len(markIDs) > 0 {
-		_ = c.store.Recording().Session(ctx, func(tx *gorm.DB) error {
-			return tx.Model(&Recording{}).Where("id IN ?", markIDs).Update("delete_flag", true).Error
-		})
-	}
+	_ = c.store.Recording().Session(ctx, func(tx *gorm.DB) error {
+		return tx.Model(new(Recording)).Where("id IN ?", ids).Update("delete_flag", true).Error
+	})
 }
 
-// batchDeleteRecordings 批量删除录像（文件+数据库记录）
-// 只有文件成功删除（或已不存在）才删数据库记录，避免孤儿文件
-func (c Core) batchDeleteRecordings(ctx context.Context, reason string, conditions ...orm.QueryOption) (totalDeleted, filesDeleted, failedFiles int, freedBytes int64) {
-	batchSize := 100
-	var cursor int64
+type removalDetail struct {
+	ID        int64  `json:"id"`
+	CID       string `json:"cid"`
+	Path      string `json:"path"`
+	StartedAt string `json:"started_at"`
+	Size      int64  `json:"size"`
+	Status    string `json:"status"`
+}
+type removalBatch struct {
+	ready, failed []int64
+	files         int
+	bytes         int64
+	details       []removalDetail
+}
 
+// 只有文件已删除或确认不存在才允许清理索引。挂载和路径错误必须保留索引。
+func (c Core) removeBatchFiles(ctx context.Context, rows []*Recording) removalBatch {
+	var batch removalBatch
+	for _, row := range rows {
+		detail := removalDetail{ID: row.ID, CID: row.CID, StartedAt: row.StartedAt.Format(time.DateTime), Size: row.Size, Path: row.Path}
+		path, err := c.ResolveRecordingPath(ctx, row)
+		if err != nil {
+			detail.Status = "invalid_path"
+			slog.Warn("无法解析所属节点录像文件，保留记录", "path", row.Path, "err", err)
+		} else {
+			detail.Path = path
+			removed, removeErr := c.removeRecordingFile(ctx, row)
+			switch {
+			case removeErr != nil:
+				detail.Status = "failed"
+				slog.Warn("文件删除失败，跳过", "path", path, "err", removeErr)
+			case removed:
+				detail.Status = "deleted"
+				batch.files++
+				batch.bytes += row.Size
+			default:
+				detail.Status = "not_exist"
+			}
+		}
+		if detail.Status == "deleted" || detail.Status == "not_exist" {
+			batch.ready = append(batch.ready, row.ID)
+		} else {
+			batch.failed = append(batch.failed, row.ID)
+		}
+		batch.details = append(batch.details, detail)
+	}
+	return batch
+}
+
+func (c Core) purgeIndexes(ctx context.Context, ids []int64) (int64, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	var removed int64
+	err := c.store.Recording().Session(ctx, func(tx *gorm.DB) error {
+		result := tx.Where("id IN ?", ids).Delete(new(Recording))
+		removed = result.RowsAffected
+		return result.Error
+	})
+	if err != nil {
+		return 0, err
+	}
+	return removed, nil
+}
+
+func (c Core) batchDeleteRecordings(ctx context.Context, reason string, conditions ...orm.QueryOption) (totalDeleted, filesDeleted, failedFiles int, freedBytes int64) {
+	const size = 100
+	var cursor int64
 	for {
-		var recordings []*Recording
-		pager := web.PagerFilter{Page: 1, Size: batchSize}
-		opts := append(append([]orm.QueryOption{}, conditions...), orm.Where("id > ?", cursor), orm.OrderBy("id ASC"))
-		_, err := c.store.Recording().List(ctx, &recordings, &pager, opts...)
-		if err != nil || len(recordings) == 0 {
+		var rows []*Recording
+		filters := append(slices.Clone(conditions), orm.Where("id > ?", cursor), orm.OrderBy("id ASC"))
+		_, err := c.store.Recording().List(ctx, &rows, &web.PagerFilter{Page: 1, Size: size}, filters...)
+		if err != nil || len(rows) == 0 {
 			break
 		}
-
-		var deleteIDs []int64
-		var batchFreed int64
-		var batchFilesDeleted, batchFailed int
-		var fileNames []string
-
-		// 收集本批待删除的录像明细，用于一条日志汇总
-		type deleteDetail struct {
-			ID        int64  `json:"id"`
-			CID       string `json:"cid"`
-			Path      string `json:"path"`
-			StartedAt string `json:"started_at"`
-			Size      int64  `json:"size"`
-			Status    string `json:"status"` // deleted / not_exist / failed
+		cursor = rows[len(rows)-1].ID
+		result := c.removeBatchFiles(ctx, rows)
+		slog.Info("录像清理批次", "reason", reason, "total", len(rows), "to_delete", len(result.ready), "failed", len(result.failed), "freed_bytes", result.bytes, "details", result.details)
+		affected, err := c.purgeIndexes(ctx, result.ready)
+		if err != nil {
+			slog.Warn("数据库记录删除失败", "count", len(result.ready), "err", err)
 		}
-		var details []deleteDetail
-
-		for _, rec := range recordings {
-			cursor = rec.ID
-			filePath, pathErr := c.ResolveRecordingPath(ctx, rec)
-			if pathErr != nil {
-				batchFailed++
-				details = append(details, deleteDetail{rec.ID, rec.CID, rec.Path, rec.StartedAt.Format(time.DateTime), rec.Size, "invalid_path"})
-				slog.Warn("无法解析所属节点录像文件，保留记录", "path", rec.Path, "err", pathErr)
-				continue
-			}
-			removed, removeErr := c.removeRecordingFile(ctx, rec)
-			if removeErr != nil || !removed {
-				if removeErr == nil {
-					deleteIDs = append(deleteIDs, rec.ID)
-					fileNames = append(fileNames, filepath.Base(filePath))
-					details = append(details, deleteDetail{rec.ID, rec.CID, filePath, rec.StartedAt.Format(time.DateTime), rec.Size, "not_exist"})
-				} else {
-					batchFailed++
-					details = append(details, deleteDetail{rec.ID, rec.CID, filePath, rec.StartedAt.Format(time.DateTime), rec.Size, "failed"})
-					slog.Warn("文件删除失败，跳过", "path", filePath, "err", removeErr)
-				}
-			} else {
-				batchFilesDeleted++
-				batchFreed += rec.Size
-				deleteIDs = append(deleteIDs, rec.ID)
-				fileNames = append(fileNames, filepath.Base(filePath))
-				details = append(details, deleteDetail{rec.ID, rec.CID, filePath, rec.StartedAt.Format(time.DateTime), rec.Size, "deleted"})
-			}
-		}
-
-		// 一条日志汇总本批所有删除明细
-		slog.Info("录像清理批次",
-			"reason", reason,
-			"total", len(recordings),
-			"to_delete", len(deleteIDs),
-			"failed", batchFailed,
-			"freed_bytes", batchFreed,
-			"details", details,
-		)
-
-		// 批量删除数据库记录
-		var deletedRows int64
-		if len(deleteIDs) > 0 {
-			if err := c.store.Recording().Session(ctx, func(tx *gorm.DB) error {
-				result := tx.Where("id IN ?", deleteIDs).Delete(&Recording{})
-				deletedRows = result.RowsAffected
-				return result.Error
-			}); err != nil {
-				slog.Warn("数据库记录删除失败", "count", len(deleteIDs), "err", err)
-				deletedRows = 0
-			} else {
-				totalDeleted += int(deletedRows)
-			}
-		}
-
-		filesDeleted += batchFilesDeleted
-		failedFiles += batchFailed
-		freedBytes += batchFreed
-		// 游标跳过本轮失败记录，避免离线节点挡住后续可清理节点。
-		if ctx.Err() != nil || (deletedRows == 0 && len(recordings) < batchSize) {
+		totalDeleted += int(affected)
+		filesDeleted += result.files
+		failedFiles += len(result.failed)
+		freedBytes += result.bytes
+		if ctx.Err() != nil || affected == 0 && len(rows) < size {
 			break
 		}
 	}
@@ -473,40 +356,32 @@ func (c Core) batchDeleteRecordings(ctx context.Context, reason string, conditio
 
 // getDiskUsage 获取指定路径所在磁盘的使用率（百分比）
 func getDiskUsage(path string) (float64, error) {
-	var stat syscall.Statfs_t
-	if err := syscall.Statfs(path, &stat); err != nil {
+	var fs syscall.Statfs_t
+	if err := syscall.Statfs(path, &fs); err != nil {
 		return 0, err
 	}
-
-	total := stat.Blocks * uint64(stat.Bsize)
-	free := stat.Bavail * uint64(stat.Bsize)
-	used := total - free
-
-	if total == 0 {
+	block := uint64(fs.Bsize)
+	capacity := fs.Blocks * block
+	if capacity == 0 {
 		return 0, nil
 	}
-
-	usage := float64(used) / float64(total) * 100
-	return usage, nil
+	return float64(capacity-fs.Bavail*block) / float64(capacity) * 100, nil
 }
 
-// cleanupEmptyDirs 递归删除空目录
-func cleanupEmptyDirs(dir string) {
-	entries, err := os.ReadDir(dir)
+// 后序遍历，只删除已确认为空的子目录，不跟随符号链接，不删除存储根。
+func cleanupEmptyDirs(root string) {
+	children, err := os.ReadDir(root)
 	if err != nil {
 		return
 	}
-
-	for _, entry := range entries {
-		if entry.IsDir() {
-			subDir := filepath.Join(dir, entry.Name())
-			cleanupEmptyDirs(subDir)
-
-			// 检查子目录是否为空
-			subEntries, err := os.ReadDir(subDir)
-			if err == nil && len(subEntries) == 0 {
-				_ = os.Remove(subDir)
-			}
+	for _, child := range children {
+		if !child.IsDir() {
+			continue
+		}
+		path := filepath.Join(root, child.Name())
+		cleanupEmptyDirs(path)
+		if left, err := os.ReadDir(path); err == nil && len(left) == 0 {
+			_ = os.Remove(path)
 		}
 	}
 }

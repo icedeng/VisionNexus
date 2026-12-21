@@ -42,46 +42,41 @@ type gbMediaLifecycle interface {
 }
 
 func NewWebHookAPI(core sms.Core, conf *conf.Bootstrap, gbs *gbs.Server, ipcBundle IPCBundle, recordingCore recording.Core, eventCore event.Core) WebHookAPI {
-	return WebHookAPI{
-		smsCore:       core,
-		ipcCore:       ipcBundle.Core,
-		recordingCore: recordingCore,
-		eventCore:     eventCore,
-		conf:          conf,
-		log:           slog.With("hook", "zlm"),
-		gbs:           gbs,
-		protocols:     ipcBundle.Protocols,
-	}
+	return WebHookAPI{conf: conf, gbs: gbs, smsCore: core, ipcCore: ipcBundle.Core, protocols: ipcBundle.Protocols, log: slog.With("hook", "zlm"), eventCore: eventCore, recordingCore: recordingCore}
 }
-
 func registerZLMWebhookAPI(r gin.IRouter, api WebHookAPI, handler ...gin.HandlerFunc) {
-	{
-		group := r.Group("/webhook", handler...)
-		zlmGroup := group.Group("", api.mediaServerWebhookAuth())
-		zlmGroup.POST("/on_server_started", web.WrapH(api.onServerStarted))
-		zlmGroup.POST("/on_server_keepalive", web.WrapH(api.onServerKeepalive))
-		zlmGroup.POST("/on_stream_changed", web.WrapH(api.onStreamChanged))
-		zlmGroup.POST("/on_publish", web.WrapH(api.onPublish))
-		zlmGroup.POST("/on_play", web.WrapH(api.onPlay))
-		zlmGroup.POST("/on_stream_none_reader", web.WrapH(api.onStreamNoneReader))
-		zlmGroup.POST("/on_rtp_server_timeout", web.WrapH(api.onRTPServerTimeout))
-		zlmGroup.POST("/on_stream_not_found", web.WrapH(api.onStreamNotFound))
-		zlmGroup.POST("/on_record_mp4", web.WrapH(api.onRecordMP4))
-		// VisionNexus 实例间事件转发
-		group.POST("/events", sharedSecretAuth(func() string { return api.conf.Server.Webhook.RecvSecret }), api.onWebhookEvents)
+	hooks := r.Group("/webhook", handler...)
+	media := hooks.Group("", api.mediaServerWebhookAuth())
+	for _, route := range []struct {
+		path   string
+		handle gin.HandlerFunc
+	}{
+		{"on_server_started", web.WrapH(api.onServerStarted)}, {"on_server_keepalive", web.WrapH(api.onServerKeepalive)},
+		{"on_stream_changed", web.WrapH(api.onStreamChanged)}, {"on_publish", web.WrapH(api.onPublish)}, {"on_play", web.WrapH(api.onPlay)},
+		{"on_stream_none_reader", web.WrapH(api.onStreamNoneReader)}, {"on_rtp_server_timeout", web.WrapH(api.onRTPServerTimeout)},
+		{"on_stream_not_found", web.WrapH(api.onStreamNotFound)}, {"on_record_mp4", web.WrapH(api.onRecordMP4)},
+	} {
+		media.POST("/"+route.path, route.handle)
 	}
+	receive := sharedSecretAuth(func() string { return api.conf.Server.Webhook.RecvSecret })
+	hooks.POST("/events", receive, api.onWebhookEvents)
+}
+func hookChannelType(ch *ipc.Channel, stream string) string {
+	if ch == nil {
+		return ipc.GetType(stream)
+	}
+	return ch.GetType()
 }
 
-// getChannelType 通过 app+stream 查询通道获取类型
-// 支持自定义 app/stream 的 RTMP/RTSP 通道：先按 app+stream 查询，查不到再按 id=stream 查询
-// 如果都找不到，则回退到使用 stream 前缀判断类型
-func (w WebHookAPI) getChannelType(ctx context.Context, app, stream string) string {
-	ch, err := w.ipcCore.GetChannelByAppStreamOrID(ctx, app, stream)
-	if err == nil {
-		return ch.GetType()
+// 节点已通过鉴权仍可能上报同名流。录像和播放状态变更前先核对通道归属。
+func ignoreChannelHook(ch *ipc.Channel, node, app, stream string) bool {
+	switch hookChannelType(ch, stream) {
+	case ipc.TypeOnvif:
+		return ch == nil || app != "live" || stream != ch.ID || sms.ResolveMediaServerID(node) != channelMediaServerID(ch)
+	case ipc.TypeRTSP, ipc.TypeRTMP:
+		return !ch.MatchesStream(node, app, stream)
 	}
-	// 回退：使用 stream 前缀判断类型（兼容旧逻辑）
-	return ipc.GetType(stream)
+	return false
 }
 
 // onServerStarted godoc
@@ -140,51 +135,41 @@ func (w WebHookAPI) onPublish(c *gin.Context, in *onPublishInput) (*onPublishOut
 	ctx := c.Request.Context()
 	w.log.Info("webhook onPublish", "app", in.App, "stream", in.Stream, "schema", in.Schema, "mediaServerID", in.MediaServerID)
 
-	// 通过 app+stream 查询通道获取类型，支持自定义 app/stream
-	channelType := w.getChannelType(ctx, in.App, in.Stream)
-
-	// 获取协议适配器，检查是否实现了 OnPublisher 接口
-	protocol, ok := w.protocols[channelType]
+	result := &onPublishOutput{DefaultOutput: newDefaultOutputOK()}
+	ch, _ := w.ipcCore.GetChannelByAppStreamOrID(ctx, in.App, in.Stream)
+	driver := w.protocols[hookChannelType(ch, in.Stream)]
+	publisher, ok := driver.(ipc.OnPublisher)
 	if !ok {
-		return &onPublishOutput{DefaultOutput: newDefaultOutputOK()}, nil
+		return result, nil
 	}
-
-	publisher, ok := protocol.(ipc.OnPublisher)
-	if !ok {
-		// 协议不需要推流鉴权，直接通过
-		return &onPublishOutput{DefaultOutput: newDefaultOutputOK()}, nil
-	}
-
-	// 解析参数
-	params, err := url.ParseQuery(in.Params)
-	if err != nil {
-		return &onPublishOutput{DefaultOutput: DefaultOutput{Code: 1, Msg: err.Error()}}, nil
-	}
-
-	// 将 url.Values 转换为 map[string]string
-	paramsMap := make(map[string]string)
-	for k, v := range params {
-		if len(v) > 0 {
-			paramsMap[k] = v[0]
+	values, err := url.ParseQuery(in.Params)
+	if err == nil {
+		attrs := make(map[string]string, len(values)+1)
+		for key := range values {
+			attrs[key] = values.Get(key)
+		}
+		attrs["media_server_id"] = in.MediaServerID
+		var allowed bool
+		allowed, err = publisher.OnPublish(ctx, in.App, in.Stream, attrs)
+		if !allowed && err == nil {
+			err = fmt.Errorf("鉴权失败")
 		}
 	}
-	paramsMap["media_server_id"] = in.MediaServerID
-
-	// 调用协议适配器的 OnPublish 方法
-	allowed, err := publisher.OnPublish(ctx, in.App, in.Stream, paramsMap)
 	if err != nil {
-		return &onPublishOutput{DefaultOutput: DefaultOutput{Code: 1, Msg: err.Error()}}, nil
+		result.DefaultOutput = DefaultOutput{Code: 1, Msg: err.Error()}
 	}
-	if !allowed {
-		return &onPublishOutput{DefaultOutput: DefaultOutput{Code: 1, Msg: "鉴权失败"}}, nil
-	}
-
-	return &onPublishOutput{DefaultOutput: newDefaultOutputOK()}, nil
+	return result, nil
 }
 
-// onStreamChanged rtsp/rtmp 流注册或注销时触发此事件；此事件对回复不敏感。
-// 流注册时自动启动录制，流注销时停止录制并更新通道状态
-// https://docs.zlmediakit.com/zh/guide/media_server/web_hook_api.html#_12%E3%80%81on-stream-changed
+// Lalmax 使用成对的 app_name 和 stream_name，不能混用两套字段。
+func hookStream(app, stream, appName, streamName string) (string, string) {
+	if streamName != "" {
+		return appName, streamName
+	}
+	return app, stream
+}
+
+// onStreamChanged 由流注册和注销通知驱动录像与通道状态。
 // onStreamChanged godoc
 // @Summary ZLM 流注册变更回调
 // @Tags ZLMWebhook
@@ -198,16 +183,13 @@ func (w WebHookAPI) onStreamChanged(c *gin.Context, in *onStreamChangedInput) (D
 	ctx := c.Request.Context()
 	w.log.InfoContext(ctx, "webhook onStreamChanged", "app", in.App, "stream", in.Stream, "schema", in.Schema, "mediaServerID", in.MediaServerID, "regist", in.Regist)
 
-	stream := in.Stream
-	app := in.App
-	// lalmax 兼容
-	if in.StreamName != "" {
-		stream = in.StreamName
-		app = in.AppName
-	}
-
+	app, stream := hookStream(in.App, in.Stream, in.AppName, in.StreamName)
 	// 通过 app+stream 查询通道获取类型，支持自定义 app/stream
-	channelType := w.getChannelType(ctx, app, stream)
+	ch, lookupErr := w.ipcCore.GetChannelByAppStreamOrID(ctx, app, stream)
+	if ignoreChannelHook(ch, in.MediaServerID, app, stream) {
+		return newDefaultOutputOK(), nil
+	}
+	channelType := hookChannelType(ch, stream)
 	// 指定路径级联和语音级联使用独立的 cascade-* 流 ID，不对应持久化通道，
 	// 因此不能依赖 channelType 才把媒体生命周期事件交给 GB28181 会话层。
 	if channelType != ipc.TypeGB28181 && w.gbs != nil {
@@ -227,9 +209,8 @@ func (w WebHookAPI) onStreamChanged(c *gin.Context, in *onStreamChangedInput) (D
 			}
 		}
 		// 流注册时根据录像模式决定是否启动录制
-		ch, err := w.ipcCore.GetChannelByAppStreamOrID(ctx, app, stream)
-		if err != nil {
-			w.log.WarnContext(ctx, "获取通道信息失败，不自动启动录制", "stream", stream, "err", err)
+		if lookupErr != nil {
+			w.log.WarnContext(ctx, "获取通道信息失败，不自动启动录制", "stream", stream, "err", lookupErr)
 			return newDefaultOutputOK(), nil
 		}
 
@@ -248,12 +229,16 @@ func (w WebHookAPI) onStreamChanged(c *gin.Context, in *onStreamChangedInput) (D
 		w.log.WarnContext(ctx, "停止录制失败", "stream", stream, "err", err)
 	}
 
-	// 流注销时通过 Protocoler 接口统一处理所有协议的状态更新
-	// 每个协议适配器在 OnStreamChanged 中处理自己的状态逻辑
+	// 注销时由各协议适配器更新状态。
 	protocol, ok := w.protocols[channelType]
 	if ok {
 		var err error
-		if aware, supported := protocol.(ipc.MediaServerAwareHooker); supported {
+		// 录像停止期间通道可能已经改绑，应使用回调开始时的通道快照。
+		if stopped, ok := protocol.(interface {
+			OnStreamStopped(context.Context, *ipc.Channel) error
+		}); ok && ch != nil {
+			err = stopped.OnStreamStopped(ctx, ch)
+		} else if aware, supported := protocol.(ipc.MediaServerAwareHooker); supported {
 			err = aware.OnStreamChangedOnMediaServer(ctx, in.MediaServerID, app, stream)
 		} else {
 			err = protocol.OnStreamChanged(ctx, app, stream)
@@ -282,21 +267,18 @@ func (w WebHookAPI) onPlay(c *gin.Context, in *onPublishInput) (DefaultOutput, e
 	ctx := c.Request.Context()
 	w.log.InfoContext(ctx, "webhook onPlay", "app", in.App, "stream", in.Stream, "schema", in.Schema)
 
-	// 更新通道的播放状态（所有协议统一处理）
-	if _, err := w.ipcCore.UpdateChannelPlaying(ctx, in.Stream, true); err != nil {
-		w.log.WarnContext(ctx, "更新播放状态失败", "stream", in.Stream, "err", err)
+	ch, _ := w.ipcCore.GetChannelByAppStreamOrID(ctx, in.App, in.Stream)
+	if !ignoreChannelHook(ch, in.MediaServerID, in.App, in.Stream) {
+		w.playing(ctx, ch, in.Stream, true)
 	}
-
 	return newDefaultOutputOK(), nil
 }
+func (w WebHookAPI) playing(ctx context.Context, ch *ipc.Channel, stream string, active bool) {
+	if err := w.ipcCore.UpdateStreamPlaying(ctx, ch, stream, active); err != nil {
+		w.log.WarnContext(ctx, "更新播放状态失败", "stream", stream, "err", err)
+	}
+}
 
-// onStreamNoneReader 流无人观看时事件，用户可以通过此事件选择是否关闭无人看的流。
-// 一个直播流注册上线了，如果一直没人观看也会触发一次无人观看事件，触发时的协议 schema 是随机的，
-// 看哪种协议最晚注册(一般为 hls)。
-// 后续从有人观看转为无人观看，触发协议 schema 为最后一名观看者使用何种协议。
-// 目前 mp4/hls 录制不当做观看人数(mp4 录制可以通过配置文件 mp4_as_player 控制，
-// 但是 rtsp/rtmp/rtp 转推算观看人数，也会触发该事件。
-// https://docs.zlmediakit.com/zh/guide/media_server/web_hook_api.html#_12%E3%80%81on-stream-changed
 // onStreamNoneReader godoc
 // @Summary ZLM 无人观看回调
 // @Tags ZLMWebhook
@@ -310,42 +292,24 @@ func (w WebHookAPI) onStreamNoneReader(c *gin.Context, in *onStreamNoneReaderInp
 	ctx := c.Request.Context()
 	w.log.InfoContext(ctx, "webhook onStreamNoneReader", "app", in.App, "stream", in.Stream, "mediaServerID", in.MediaServerID)
 
-	// 禁用录像时，直接关闭流
-	if w.uc.Conf.Server.Recording.Disabled {
-		// 更新通道的播放状态为未播放（所有协议统一处理）
-		if _, err := w.ipcCore.UpdateChannelPlaying(ctx, in.Stream, false); err != nil {
-			w.log.WarnContext(ctx, "更新播放状态失败", "stream", in.Stream, "err", err)
-		}
-		return onStreamNoneReaderOutput{Close: true}, nil
-	}
-
-	// 根据录像模式判断是否关闭流：
-	// - none(不录制): 无人观看时关闭流
-	// - always(有录像计划): 无人观看时保持流不关闭
 	ch, err := w.ipcCore.GetChannelByAppStreamOrID(ctx, in.App, in.Stream)
-	if err != nil {
-		// 找不到通道时默认关闭流
-		w.log.WarnContext(ctx, "获取通道失败，默认关闭流", "stream", in.Stream, "err", err)
-		return onStreamNoneReaderOutput{Close: true}, nil
+	if ignoreChannelHook(ch, in.MediaServerID, in.App, in.Stream) {
+		return onStreamNoneReaderOutput{}, nil
 	}
-
-	// 如果录像模式为 none，则关闭流；否则保持流不关闭以继续录制
-	shouldClose := ch.Ext.IsNoneRecord()
-	w.log.InfoContext(ctx, "无人观看判断", "stream", in.Stream, "record_mode", ch.Ext.GetRecordMode(), "close", shouldClose)
-	if shouldClose {
-		// 更新通道的播放状态为未播放（所有协议统一处理）
-		if _, err := w.ipcCore.UpdateChannelPlaying(ctx, in.Stream, false); err != nil {
-			w.log.WarnContext(ctx, "更新播放状态失败", "stream", in.Stream, "err", err)
+	closeStream := w.uc.Conf.Server.Recording.Disabled
+	if !closeStream {
+		if err != nil {
+			w.log.WarnContext(ctx, "获取通道失败，默认关闭流", "stream", in.Stream, "err", err)
+			return onStreamNoneReaderOutput{Close: true}, nil
 		}
-		return onStreamNoneReaderOutput{Close: true}, nil
+		closeStream = ch.Ext.IsNoneRecord()
 	}
-
-	return onStreamNoneReaderOutput{Close: false}, nil
+	if closeStream {
+		w.playing(ctx, ch, in.Stream, false)
+	}
+	return onStreamNoneReaderOutput{Close: closeStream}, nil
 }
 
-// onRTPServerTimeout RTP 服务器超时事件
-// 调用 openRtpServer 接口，rtp server 长时间未收到数据,执行此 web hook,对回复不敏感
-// https://docs.zlmediakit.com/zh/guide/media_server/web_hook_api.html#_17%E3%80%81on-rtp-server-timeout
 // onRTPServerTimeout godoc
 // @Summary ZLM RTP 服务器超时回调
 // @Tags ZLMWebhook
@@ -379,32 +343,26 @@ func (w WebHookAPI) onStreamNotFound(c *gin.Context, in *onStreamNotFoundInput) 
 	ctx := c.Request.Context()
 	w.log.InfoContext(ctx, "webhook onStreamNotFound", "app", in.App, "stream", in.Stream, "schema", in.Schema, "mediaServerID", in.MediaServerID)
 
-	stream := in.StreamName
-	app := in.AppName
-	// 确保不是 lalmax 的流
-	if in.StreamName == "" {
-		stream = in.Stream
-		app = in.App
-		if !(in.Schema == "rtmp" || in.Schema == "rtsp") {
-			return newDefaultOutputOK(), nil
+	if in.StreamName == "" && in.Schema != "rtmp" && in.Schema != "rtsp" {
+		return newDefaultOutputOK(), nil
+	}
+	app, stream := hookStream(in.App, in.Stream, in.AppName, in.StreamName)
+	ch, _ := w.ipcCore.GetChannelByAppStreamOrID(ctx, app, stream)
+	if ignoreChannelHook(ch, in.MediaServerID, app, stream) {
+		return newDefaultOutputOK(), nil
+	}
+	if driver, ok := w.protocols[hookChannelType(ch, stream)]; ok {
+		var failure error
+		switch d := driver.(type) {
+		case ipc.MediaServerAwareHooker:
+			failure = d.OnStreamNotFoundOnMediaServer(ctx, in.MediaServerID, app, stream)
+		default:
+			failure = driver.OnStreamNotFound(ctx, app, stream)
+		}
+		if failure != nil {
+			slog.InfoContext(ctx, "webhook onStreamNotFound", "err", failure)
 		}
 	}
-
-	// 通过 app+stream 查询通道获取类型，支持自定义 app/stream
-	channelType := w.getChannelType(ctx, app, stream)
-	protocol, ok := w.protocols[channelType]
-	if ok {
-		var err error
-		if aware, supported := protocol.(ipc.MediaServerAwareHooker); supported {
-			err = aware.OnStreamNotFoundOnMediaServer(ctx, in.MediaServerID, app, stream)
-		} else {
-			err = protocol.OnStreamNotFound(ctx, app, stream)
-		}
-		if err != nil {
-			slog.InfoContext(ctx, "webhook onStreamNotFound", "err", err)
-		}
-	}
-
 	return newDefaultOutputOK(), nil
 }
 
@@ -449,22 +407,14 @@ func (w WebHookAPI) onRecordMP4(c *gin.Context, in *onRecordMP4Input) (DefaultOu
 		return DefaultOutput{}, err
 	}
 
-	// 计算开始和结束时间
 	startTime := time.Unix(in.StartTime, 0)
-	endTime := startTime.Add(time.Duration(in.TimeLen * float64(time.Second)))
-
-	// 通过 app+stream 查找 channel ID，支持自定义 app/stream
-	var cid string
-	ch, err := w.ipcCore.GetChannelByAppStreamOrID(ctx, in.App, in.Stream)
-	if err == nil {
-		cid = ch.ID
+	endTime := startTime.Add(time.Duration(float64(time.Second) * in.TimeLen))
+	cid := in.Stream
+	if channel, lookupErr := w.ipcCore.GetChannelByAppStreamOrID(ctx, in.App, in.Stream); lookupErr == nil {
+		cid = channel.ID
 	} else {
-		// 如果找不到通道，使用 stream 作为 CID 的标识
-		cid = in.Stream
 		w.log.WarnContext(ctx, "未找到对应通道，使用 stream 作为 CID", "app", in.App, "stream", in.Stream)
 	}
-
-	// 入库
 
 	location.CID, location.App, location.Stream = cid, in.App, in.Stream
 	location.StartedAt, location.EndedAt = orm.Time{Time: startTime}, orm.Time{Time: endTime}

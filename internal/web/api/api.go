@@ -36,12 +36,10 @@ import (
 var startRuntime = time.Now()
 
 func setupRouter(r *gin.Engine, uc *Usecase) {
-	uc.GB28181API.uc = uc
-	uc.SMSAPI.uc = uc
-	uc.WebHookAPI.uc = uc
+	uc.GB28181API.uc, uc.SMSAPI.uc, uc.WebHookAPI.uc = uc, uc, uc
 	const staticPrefix = "/web"
-
 	go stat.LoadTop(system.Getwd())
+
 	r.Use(
 		// 格式化输出到控制台，然后记录到日志
 		// 此处不做 recover，底层 http.server 也会 recover，但不会输出方便查看的格式
@@ -111,23 +109,7 @@ func setupRouter(r *gin.Engine, uc *Usecase) {
 	if uc.Conf.LegacyAPI.Enabled {
 		r.Use(uc.legacyEntry)
 	}
-	const staticDir = "www"
-	r.GET(staticPrefix, redirectWebRoot)
-	r.HEAD(staticPrefix, redirectWebRoot)
-	admin := r.Group(staticPrefix, gzip.Gzip(gzip.DefaultCompression))
-	admin.Static("/", filepath.Join(system.Getwd(), staticDir))
-	r.NoRoute(func(c *gin.Context) {
-		// 管理端路由回退到 Vue 应用入口。
-		if strings.HasPrefix(c.Request.URL.Path, staticPrefix) {
-			c.File(filepath.Join(system.Getwd(), staticDir, "index.html"))
-			return
-		}
-		c.JSON(404, gin.H{"msg": "来到了无人的荒漠"})
-	})
-	// 访问根路径时重定向到前端资源
-	r.GET("/", func(ctx *gin.Context) {
-		ctx.Redirect(http.StatusPermanentRedirect, staticPrefix+"/"+"index.html")
-	})
+	mountAdminAssets(r, staticPrefix)
 
 	// Swagger 文档入口。
 	docs.SwaggerInfo.BasePath = "/"
@@ -155,13 +137,28 @@ func setupRouter(r *gin.Engine, uc *Usecase) {
 	RegisterUser(r, uc.UserAPI, auth)
 
 	registerWS(r, uc)
-
-	// 反向代理流媒体数据
 	r.Any("/proxy/sms/*path", uc.proxySMS)
-
+	registerHistory(r, uc, auth)
+}
+func registerHistory(r *gin.Engine, uc *Usecase, auth gin.HandlerFunc) {
 	RegisterEvent(r, uc.EventAPI, auth)
 	RegisterRecording(r, uc.RecordingAPI, auth)
 	metadataapi.RegisterMetadata(r, uc.MetadataAPI, auth)
+}
+func mountAdminAssets(r *gin.Engine, prefix string) {
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		r.Handle(method, prefix, redirectWebRoot)
+	}
+	root := filepath.Join(system.Getwd(), "www")
+	r.Group(prefix, gzip.Gzip(gzip.DefaultCompression)).Static("/", root)
+	r.NoRoute(func(c *gin.Context) {
+		if !strings.HasPrefix(c.Request.URL.Path, prefix) {
+			c.JSON(http.StatusNotFound, gin.H{"msg": "来到了无人的荒漠"})
+			return
+		}
+		c.File(filepath.Join(root, "index.html"))
+	})
+	r.GET("/", func(c *gin.Context) { c.Redirect(http.StatusPermanentRedirect, prefix+"/index.html") })
 }
 
 type playOutput struct {
@@ -185,12 +182,10 @@ type getHealthOutput struct {
 // @Success 200 {object} getHealthOutput
 // @Router /health [get]
 func (uc *Usecase) getHealth(_ *gin.Context, _ *struct{}) (getHealthOutput, error) {
-	return getHealthOutput{
-		Version:   uc.Conf.BuildVersion,
-		GitBranch: strings.Trim(expvar.Get("git_branch").String(), `"`),
-		GitHash:   strings.Trim(expvar.Get("git_hash").String(), `"`),
-		StartAt:   startRuntime,
-	}, nil
+	build := func(key string) string { return strings.Trim(expvar.Get(key).String(), `"`) }
+	result := getHealthOutput{StartAt: startRuntime, Version: uc.Conf.BuildVersion}
+	result.GitBranch, result.GitHash = build("git_branch"), build("git_hash")
+	return result, nil
 }
 
 // 数据库探测仅供管理端使用，失败时不返回驱动错误或连接地址。
@@ -248,30 +243,17 @@ type getMetricsAPIOutput struct {
 // @Failure 400 {object} SwaggerErrorResponse
 // @Router /app/metrics/api [get]
 func (uc *Usecase) getMetricsAPI(_ *gin.Context, _ *struct{}) (*getMetricsAPIOutput, error) {
-	req := expvar.Get("request").(*expvar.Int).Value()
-	reqs := expvar.Get("requests").(*expvar.Int).Value()
-	resps := expvar.Get("responses").(*expvar.Int).Value()
-	urls := expvar.Get(`requestURLs`).(*expvar.Map)
-	status := expvar.Get(`statusCodes`).(*expvar.Map)
-	u := sortExpvarMap(urls, 10)
-	s := sortExpvarMap(status, 10)
-	g := expvar.Get("goroutine_num").(expvar.Func)
-
-	var stats runtime.MemStats
-	runtime.ReadMemStats(&stats)
-
-	return &getMetricsAPIOutput{
-		RealTimeRequests: req,
-		TotalRequests:    reqs,
-		TotalResponses:   resps,
-		RequestTop10:     u,
-		StatusCodeTop10:  s,
-		Goroutines:       g(),
-		GoroutineCount:   runtime.NumGoroutine(),
-		NumGC:            stats.NumGC,
-		SysAlloc:         stats.Sys,
-		StartAt:          startRuntime.Format(time.DateTime),
-	}, nil
+	count := func(name string) int64 { return expvar.Get(name).(*expvar.Int).Value() }
+	top := func(name string) []KV { return sortExpvarMap(expvar.Get(name).(*expvar.Map), 10) }
+	out := &getMetricsAPIOutput{RealTimeRequests: count("request"), TotalRequests: count("requests"), TotalResponses: count("responses")}
+	out.RequestTop10, out.StatusCodeTop10 = top("requestURLs"), top("statusCodes")
+	history := expvar.Get("goroutine_num").(expvar.Func)
+	var mem runtime.MemStats
+	runtime.ReadMemStats(&mem)
+	out.Goroutines, out.GoroutineCount = history(), runtime.NumGoroutine()
+	out.NumGC, out.SysAlloc = mem.NumGC, mem.Sys
+	out.StartAt = startRuntime.Format(time.DateTime)
+	return out, nil
 }
 
 type KV struct {
@@ -280,23 +262,13 @@ type KV struct {
 }
 
 func sortExpvarMap(data *expvar.Map, top int) []KV {
-	kvs := make([]KV, 0, 8)
-	data.Do(func(kv expvar.KeyValue) {
-		kvs = append(kvs, KV{
-			Key:   kv.Key,
-			Value: kv.Value.(*expvar.Int).Value(),
-		})
+	entries := []KV{}
+	data.Do(func(pair expvar.KeyValue) {
+		count := pair.Value.(*expvar.Int)
+		entries = append(entries, KV{Key: pair.Key, Value: count.Value()})
 	})
-
-	sort.Slice(kvs, func(i, j int) bool {
-		return kvs[i].Value > kvs[j].Value
-	})
-
-	idx := top
-	if l := len(kvs); l < top {
-		idx = len(kvs)
-	}
-	return kvs[:idx]
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Value > entries[j].Value })
+	return entries[:min(len(entries), top)]
 }
 
 // proxySMS godoc
@@ -329,10 +301,10 @@ func (uc *Usecase) proxySMS(c *gin.Context) {
 		return
 	}
 
-	rc := http.NewResponseController(c.Writer)
-	exp := time.Now().AddDate(99, 0, 0)
-	_ = rc.SetReadDeadline(exp)
-	_ = rc.SetWriteDeadline(exp)
+	controller := http.NewResponseController(c.Writer)
+	deadline := time.Now().AddDate(99, 0, 0)
+	_ = controller.SetReadDeadline(deadline)
+	_ = controller.SetWriteDeadline(deadline)
 
 	mediaServerID := c.GetString("play_media_server_id")
 	upstreamPath := path

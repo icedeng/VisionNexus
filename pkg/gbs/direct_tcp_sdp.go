@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	sdp "github.com/panjjo/gosdp"
+	sdp "github.com/icedeng/VisionNexus/pkg/gbs/internal/sdp"
 )
 
 type directTCPDownloadOffer struct {
@@ -137,19 +137,29 @@ func sdpPayloadFormat(media *sdp.Media, payload int) (string, error) {
 		return "", nil
 	}
 	mapping := ""
-	for _, value := range media.Attributes.Values("rtpmap") {
-		fields := strings.Fields(value)
-		if len(fields) == 0 {
+	for value := range media.Attributes.ValuesSeq("rtpmap") {
+		// 只校验当前负载对应的映射，忽略其他负载的格式问题。
+		var candidate string
+		n := 0
+		for field := range strings.FieldsSeq(value) {
+			if n == 0 {
+				number, err := strconv.Atoi(field)
+				if err != nil || number != payload {
+					break
+				}
+			}
+			n++
+			if n > 2 {
+				break
+			}
+			candidate = field
+		}
+		if n == 0 {
 			continue
 		}
-		mappedPayload, err := strconv.Atoi(fields[0])
-		if err != nil || mappedPayload != payload {
-			continue
-		}
-		if len(fields) != 2 {
+		if n != 2 {
 			return "", fmt.Errorf("invalid SDP rtpmap for payload %d", payload)
 		}
-		candidate := strings.TrimSpace(fields[1])
 		if mapping != "" && !strings.EqualFold(mapping, candidate) {
 			return "", fmt.Errorf("conflicting SDP rtpmap for payload %d", payload)
 		}

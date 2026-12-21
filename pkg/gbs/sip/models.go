@@ -3,109 +3,49 @@ package sip
 import (
 	"encoding/xml"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
 
-// DefaultProtocol DefaultProtocol
-var DefaultProtocol = "udp"
+var (
+	DefaultProtocol   = "udp"
+	DefaultSipVersion = "SIP/2.0"
+	ContentTypeSDP    = ContentType("application/sdp")
+	ContentTypeXML    = ContentType("Application/MANSCDP+xml")
+)
 
-// DefaultSipVersion DefaultSipVersion
-var DefaultSipVersion = "SIP/2.0"
-
-// Port number
 type Port uint16
 
-// NewPort NewPort
-func NewPort(port int) *Port {
-	newPort := Port(port)
-	return &newPort
-}
-
-// Clone clone
-func (port *Port) Clone() *Port {
-	if port == nil {
-		return nil
-	}
-	newPort := *port
-	return &newPort
-}
-
-func (port *Port) String() string {
-	if port == nil {
+func NewPort(number int) *Port        { value := Port(number); return &value }
+func (p *Port) Clone() *Port          { return cloneValue(p) }
+func (p *Port) Equals(value any) bool { return equalPointer(p, value) }
+func (p *Port) String() string {
+	if p == nil {
 		return ""
 	}
-	return fmt.Sprintf("%d", *port)
+	return strconv.FormatUint(uint64(*p), 10)
 }
 
-// Equals Equals
-func (port *Port) Equals(other any) bool {
-	if p, ok := other.(*Port); ok {
-		return Uint16PtrEq((*uint16)(port), (*uint16)(p))
-	}
-
-	return false
-}
-
-// MaybeString  wrapper
 type MaybeString interface {
-	String() string
-	Equals(other any) bool
+	fmt.Stringer
+	Equals(any) bool
 }
+type String struct{ Str string }
 
-// String string
-type String struct {
-	Str string
+func (s String) String() string        { return s.Str }
+func (s String) Equals(value any) bool { right, ok := value.(String); return ok && s == right }
+
+// 保留公开格式串和换行。设备端校验使用编码后的原始字节。
+func queryPattern(command, fields string) string {
+	return `<?xml version="1.0" encoding="GB2312"?>` + "\n<Query>\n<CmdType>" + command + "</CmdType>\n" +
+		"<SN>%d</SN>\n<DeviceID>%s</DeviceID>\n" + fields + "</Query>\n"
 }
-
-func (str String) String() string {
-	return str.Str
-}
-
-// Equals Equals
-func (str String) Equals(other any) bool {
-	if v, ok := other.(String); ok {
-		return str.Str == v.Str
-	}
-
-	return false
-}
-
-// ContentTypeSDP SDP contenttype
-var ContentTypeSDP = ContentType("application/sdp")
-
-// ContentTypeXML XML contenttype
-var ContentTypeXML = ContentType("Application/MANSCDP+xml")
 
 var (
-	// CatalogXML 获取设备列表xml样式
-	CatalogXML = `<?xml version="1.0" encoding="GB2312"?>
-<Query>
-<CmdType>Catalog</CmdType>
-<SN>%d</SN>
-<DeviceID>%s</DeviceID>
-</Query>
-`
-	// RecordInfoXML 获取录像文件列表xml样式
-	RecordInfoXML = `<?xml version="1.0" encoding="GB2312"?>
-<Query>
-<CmdType>RecordInfo</CmdType>
-<SN>%d</SN>
-<DeviceID>%s</DeviceID>
-<StartTime>%s</StartTime>
-<EndTime>%s</EndTime>
-<Secrecy>0</Secrecy>
-<Type>%s</Type>
-</Query>
-`
-	// DeviceInfoXML 查询设备详情xml样式
-	DeviceInfoXML = `<?xml version="1.0" encoding="GB2312"?>
-<Query>
-<CmdType>DeviceInfo</CmdType>
-<SN>%d</SN>
-<DeviceID>%s</DeviceID>
-</Query>
-`
+	CatalogXML    = queryPattern("Catalog", "")
+	DeviceInfoXML = queryPattern("DeviceInfo", "")
+	RecordInfoXML = queryPattern("RecordInfo", "<StartTime>%s</StartTime>\n<EndTime>%s</EndTime>\n<Secrecy>0</Secrecy>\n<Type>%s</Type>\n")
 )
 
 // GetDeviceInfoXML 获取设备详情指令
@@ -204,10 +144,4 @@ func GetRecordInfoXMLWithFilters(id string, sceqNo int, start, end int64, filter
 // RFC3261BranchMagicCookie RFC3261BranchMagicCookie
 const RFC3261BranchMagicCookie = "z9hG4bK"
 
-// GenerateBranch returns random unique branch ID.
-func GenerateBranch() string {
-	return strings.Join([]string{
-		RFC3261BranchMagicCookie,
-		RandString(32),
-	}, "")
-}
+func GenerateBranch() string { return RFC3261BranchMagicCookie + RandString(32) }

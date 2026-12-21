@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	sdp "github.com/panjjo/gosdp"
+	sdp "github.com/icedeng/VisionNexus/pkg/gbs/internal/sdp"
 )
 
 const historyModePlay = "Play"
@@ -176,7 +176,7 @@ func buildGBSDP(in gbSDPInput) ([]byte, error) {
 		message.URI = strings.TrimSpace(in.URI)
 	}
 
-	body := message.Append(nil).AppendTo(nil)
+	body := message.Encode()
 	if in.MediaDescription != "" {
 		body = append(body, "f="...)
 		body = append(body, in.MediaDescription...)

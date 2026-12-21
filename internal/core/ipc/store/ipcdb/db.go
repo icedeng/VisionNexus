@@ -30,12 +30,12 @@ func NewDBWithHistory(db *gorm.DB, cfg ipc.DeviceHistoryConfig) DB {
 
 // Device Get business instance
 func (d DB) Device() ipc.DeviceStorer {
-	return Device(d)
+	return NewDevice(d.db)
 }
 
 // Channel Get business instance
 func (d DB) Channel() ipc.ChannelStorer {
-	return Channel(d)
+	return NewChannel(d.db)
 }
 
 func (d DB) DeviceHistory() *ipc.DeviceHistoryStore {

@@ -7,6 +7,23 @@ import (
 	"strings"
 )
 
+// 手动录像只关心流是否在线，未录制的在线流也无需再次拉流。
+type recordingStreamLookup interface {
+	HasRecordingStream(nodeID, key string) (bool, error)
+}
+
+func (c Core) hasRecordingStream(channel ChannelInfo) (bool, error) {
+	if lookup, ok := c.smsProvider.(recordingStreamLookup); ok {
+		return lookup.HasRecordingStream(channel.NodeID(), channel.StreamKey())
+	}
+	streams, err := c.smsProvider.ListRecordingStreams(channel.NodeID())
+	if err != nil {
+		return false, err
+	}
+	_, exists := streams[channel.StreamKey()]
+	return exists, nil
+}
+
 // StartRequestedRecording 手动开启录像时立即拉流，不等待下一次五分钟策略同步。
 func (c Core) StartRequestedRecording(ctx context.Context, channel ChannelInfo) error {
 	if !c.IsEnabled() || c.smsProvider == nil {
@@ -15,11 +32,11 @@ func (c Core) StartRequestedRecording(ctx context.Context, channel ChannelInfo) 
 	if _, err := c.StorageFor(ctx, channel.NodeID()); err != nil {
 		return err
 	}
-	streams, err := c.smsProvider.ListRecordingStreams(channel.NodeID())
+	exists, err := c.hasRecordingStream(channel)
 	if err != nil {
 		return err
 	}
-	if _, exists := streams[channel.StreamKey()]; !exists {
+	if !exists {
 		if c.playProvider == nil {
 			return fmt.Errorf("未配置录像拉流服务")
 		}
@@ -37,36 +54,28 @@ func (c Core) StartRecording(ctx context.Context, channelType, app, stream strin
 }
 
 func (c Core) StartRecordingOnNode(ctx context.Context, info ChannelInfo) error {
-	app, stream := info.App, info.Stream
-	if !c.IsEnabled() {
-		slog.DebugContext(ctx, "录制未启用", "app", app, "stream", stream)
+	log := slog.With("app", info.App, "stream", info.Stream)
+	switch {
+	case !c.IsEnabled():
+		log.DebugContext(ctx, "录制未启用")
+		return nil
+	case c.smsProvider == nil:
+		log.WarnContext(ctx, "SMS provider 未配置，无法启动录制")
 		return nil
 	}
-
-	if c.smsProvider == nil {
-		slog.WarnContext(ctx, "SMS provider 未配置，无法启动录制")
-		return nil
-	}
-
-	// 构建自定义存储路径：直接使用 storageDir
-	// ZLM 会在此基础上创建 record/{app}/{stream}/{date}/ 目录结构
-	storage, err := c.StorageFor(ctx, info.NodeID())
+	node := info.NodeID()
+	location, err := c.StorageFor(ctx, node)
 	if err != nil {
 		return err
 	}
-	customPath := storage.Root
-	maxSecond := c.conf.SegmentSeconds
-	// 限制切片时长在 60 秒到 3600 秒之间
-	maxSecond = max(maxSecond, 60)
-	maxSecond = min(maxSecond, 3600)
-
-	if err := c.smsProvider.StartRecord(info.NodeID(), normalizeVhost(info.Vhost), app, stream, customPath, maxSecond); err != nil {
-		slog.ErrorContext(ctx, "启动录制失败", "app", app, "stream", stream, "err", err)
-		return err
+	seconds := min(max(c.conf.SegmentSeconds, 60), 3600)
+	err = c.smsProvider.StartRecord(node, normalizeVhost(info.Vhost), info.App, info.Stream, location.Root, seconds)
+	if err == nil {
+		log.InfoContext(ctx, "启动录制成功", "path", location.Root)
+	} else {
+		log.ErrorContext(ctx, "启动录制失败", "err", err)
 	}
-
-	slog.InfoContext(ctx, "启动录制成功", "app", app, "stream", stream, "path", customPath)
-	return nil
+	return err
 }
 
 // StopRecording 停止录制，在流注销时调用
@@ -76,21 +85,19 @@ func (c Core) StopRecording(ctx context.Context, app, stream string) error {
 }
 
 func (c Core) StopRecordingOnNode(ctx context.Context, info ChannelInfo) error {
-	app, stream := info.App, info.Stream
 	if c.smsProvider == nil {
 		return nil
 	}
-
-	if err := c.smsProvider.StopRecord(info.NodeID(), normalizeVhost(info.Vhost), app, stream); err != nil {
-		// ZLM 的 stopRecord 接口在流不存在时返回此错误，属于正常的幂等语义
-		if strings.Contains(err.Error(), "can not find the stream") {
-			slog.DebugContext(ctx, "流已不存在，无需停止录制", "app", app, "stream", stream)
-			return nil
-		}
-		slog.ErrorContext(ctx, "停止录制失败", "app", app, "stream", stream, "err", err)
+	log := slog.With("app", info.App, "stream", info.Stream)
+	err := c.smsProvider.StopRecord(info.NodeID(), normalizeVhost(info.Vhost), info.App, info.Stream)
+	switch {
+	case err == nil:
+		log.InfoContext(ctx, "停止录制成功")
+	case strings.Contains(err.Error(), "can not find the stream"):
+		log.DebugContext(ctx, "流已不存在，无需停止录制")
+	default:
+		log.ErrorContext(ctx, "停止录制失败", "err", err)
 		return err
 	}
-
-	slog.InfoContext(ctx, "停止录制成功", "app", app, "stream", stream)
 	return nil
 }

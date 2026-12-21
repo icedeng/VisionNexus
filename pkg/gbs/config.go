@@ -15,31 +15,7 @@ import (
 	"github.com/icedeng/VisionNexus/pkg/gbs/sip"
 )
 
-// 配置参数类型常量定义
-const (
-	// basicParam 基本参数配置
-	basicParam = "BasicParam"
-	// videoParamOpt 视频参数范围配置
-	// videoParamOpt = "VideoParamOpt"
-	// // SVACEncodeConfig SVAC编码配置
-	// SVACEncodeConfig = "SVACEncodeConfig"
-	// // SVACDecodeConfig SVAC解码配置
-	// SVACDecodeConfig = "SVACDecodeConfig"
-	// // videoParamAttribute 视频参数属性配置
-	// videoParamAttribute = "VideoParamAttribute"
-	// // videoRecordPlan 录像计划
-	// videoRecordPlan = "VideoRecordPlan"
-	// // videoAlarmRecord 报警录像
-	// videoAlarmRecord = "VideoAlarmRecord"
-	// // pictureMask 视频画面遮挡
-	// pictureMask = "PictureMask"
-	// // frameMirror 画面翻转
-	// frameMirror = "FrameMirror"
-	// // AlarmReport 报警上报开关
-	// AlarmReport = "AlarmReport"
-	// // OSDConfig 前端OSD设置
-	// OSDConfig = "OSDConfig"
-)
+const basicParam = "BasicParam"
 
 type ConfigDownloadRequest struct {
 	XMLName        xml.Name  `xml:"Query"`
@@ -281,14 +257,9 @@ type pendingDeviceConfig struct {
 const CMDTypeConfigDownload = "ConfigDownload"
 
 func NewBasicParamRequest(sn int32, deviceID string) []byte {
-	c := ConfigDownloadRequest{
-		CmdType:    CMDTypeConfigDownload,
-		SN:         sn,
-		DeviceID:   deviceID,
-		ConfigType: basicParam,
-	}
-	xmlData, _ := sip.XMLEncode(c)
-	return xmlData
+	query := ConfigDownloadRequest{DeviceID: deviceID, SN: sn, ConfigType: basicParam, CmdType: CMDTypeConfigDownload}
+	data, _ := sip.XMLEncode(query)
+	return data
 }
 
 func (g *GB28181API) newBasicParamRequest(deviceID string) []byte {
@@ -890,11 +861,10 @@ func (g *GB28181API) sipMessageConfigDownload(ctx *sip.Context) {
 	slog.Debug("sipMessageConfigDownload", "deviceID", ctx.DeviceID)
 
 	var msg ConfigDownloadResponse
-	if err := sip.XMLDecode(ctx.Request.Body(), &msg); err != nil {
-		ctx.Log.Error("sipMessageConfigDownload", "err", err, "body", hex.EncodeToString(ctx.Request.Body()))
-		ctx.String(400, ErrXMLDecode.Error())
+	if !decodeDeviceReply(ctx, "sipMessageConfigDownload", &msg, hex.EncodeToString) {
 		return
 	}
+
 	version := g.getDeviceGBProtocolVersion(ctx.DeviceID)
 	if err := validateConfigDownloadResponseSingletonsWithCompatibility(ctx.Request.Body(), version.AtLeast(GBVersion20)); err != nil {
 		ctx.String(400, err.Error())

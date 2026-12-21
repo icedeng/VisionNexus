@@ -23,114 +23,86 @@ func AuthMiddleware(secret string, authURL string, handler ...HandlerOption) gin
 	return authMiddleware(secret, authURL, nil, handler...)
 }
 
-func authMiddleware(secret string, authURL string, validSession func(*web.Claims) bool, handler ...HandlerOption) gin.HandlerFunc {
-	client := http.Client{Timeout: 10 * time.Second}
+// requestCredential 保留原串供下游使用。提供了请求头时，查询串不得替换它。
+func requestCredential(c *gin.Context) (raw, token string) {
+	raw = c.GetHeader("Authorization")
+	if raw == "" {
+		raw = c.Query("token")
+		token = raw
+	}
+	prefix, value, ok := strings.Cut(raw, " ")
+	if ok && value != "" && strings.EqualFold(prefix, "Bearer") {
+		token = value
+	}
+	return raw, token
+}
+
+func authMiddleware(secret, authURL string, validSession func(*web.Claims) bool, options ...HandlerOption) gin.HandlerFunc {
+	client := &http.Client{Timeout: 10 * time.Second}
 	return func(c *gin.Context) {
-		for _, h := range handler {
-			if h(c) {
+		for _, allow := range options {
+			if allow(c) {
 				c.Next()
 				return
 			}
 		}
-
-		auth := c.Request.Header.Get("Authorization")
-		queryAuth := false
-		// header 中没有时，尝试从 query 参数中取
-		if auth == "" {
-			auth = c.Query("token")
-			queryAuth = auth != ""
-		}
-
-		const prefix = "Bearer "
-		tokenStr := ""
-		if len(auth) > len(prefix) && strings.EqualFold(auth[:len(prefix)], prefix) {
-			tokenStr = auth[len(prefix):]
-		} else if queryAuth {
-			tokenStr = auth
-		}
-		if tokenStr != "" {
-			claims, err := web.ParseToken(tokenStr, secret)
-			if err == nil {
-				// JWT 解析成功，检查有效期
-				if err := claims.Valid(); err != nil {
-					// token 有效但过期，直接返回需要重新登录，不降级到 authURL
+		raw, token := requestCredential(c)
+		if token != "" {
+			if claims, err := web.ParseToken(token, secret); err == nil {
+				// 已签发的过期或撤销会话不能回退到外部认证。
+				switch {
+				case claims.Valid() != nil:
 					web.AbortWithStatusJSON(c, reason.ErrUnauthorizedToken.WithMsg("请重新登录"))
-					return
-				}
-				// 本平台签发但已撤销的会话必须直接拒绝，不能由第三方鉴权重新放行。
-				if validSession != nil && !validSession(claims) {
+				case validSession != nil && !validSession(claims):
 					web.AbortWithStatusJSON(c, reason.ErrUnauthorizedToken.WithMsg("登录已失效，请重新登录"))
-					return
+				default:
+					c.Set(web.KeyTokenString, raw)
+					for key, value := range claims.Data {
+						c.Set(key, value)
+					}
+					c.Next()
 				}
-				// JWT 鉴权通过
-				c.Set(web.KeyTokenString, auth)
-				for k, v := range claims.Data {
-					c.Set(k, v)
-				}
-				c.Next()
 				return
 			}
-			// JWT 解析失败，继续尝试 authURL
 		}
-
-		// 无有效 token，检查是否配置了 authURL
-		if authURL == "" {
+		switch {
+		case authURL == "":
 			web.AbortWithStatusJSON(c, reason.ErrUnauthorizedToken.WithMsg("身份验证失败"))
-			return
-		}
-
-		// 尝试第三方鉴权，失败时响应已直接写给客户端
-		code := forwardToAuthURL(&client, c, authURL)
-		if code == http.StatusOK {
-			c.Set(web.KeyTokenString, auth)
+		case forwardToAuthURL(client, c, authURL) != http.StatusOK:
+			c.Abort()
+		default:
+			c.Set(web.KeyTokenString, raw)
 			c.Next()
-			return
 		}
-		c.Abort()
 	}
 }
 
-// forwardToAuthURL 将原始请求透传给第三方鉴权服务
-// 为什么: 需要将客户端的全部请求信息（header、body）原样转发，让第三方服务自行判断鉴权
-// 非 200 时直接流式写回客户端，避免缓冲响应体；返回状态码供调用方判断
-func forwardToAuthURL(client *http.Client, c *gin.Context, authURL string) int {
-	// 读取原始请求 body，用于透传
-	var bodyBytes []byte
-	if c.Request.Body != nil {
-		bodyBytes, _ = io.ReadAll(c.Request.Body)
-		// 恢复 body，让后续 handler 仍能读取
-		c.Request.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+func forwardToAuthURL(client *http.Client, c *gin.Context, endpoint string) int {
+	original := c.Request
+	var data []byte
+	if original.Body != nil {
+		data, _ = io.ReadAll(original.Body)
+		original.Body = io.NopCloser(bytes.NewReader(data))
 	}
-
-	req, err := http.NewRequestWithContext(c.Request.Context(), http.MethodPost, authURL, bytes.NewReader(bodyBytes))
+	req, err := http.NewRequestWithContext(original.Context(), http.MethodPost, endpoint, bytes.NewReader(data))
 	if err != nil {
-		slog.ErrorContext(c.Request.Context(), "构建 authURL 请求失败", "err", err, "authURL", authURL)
+		slog.ErrorContext(original.Context(), "构建鉴权请求失败")
 		web.Fail(c, reason.ErrServer.WithHTTPStatus(http.StatusInternalServerError).WithMsg("鉴权服务请求失败"))
 		return http.StatusInternalServerError
 	}
-
-	// 透传原始请求的所有 header
-	for key, values := range c.Request.Header {
-		for _, v := range values {
-			req.Header.Add(key, v)
-		}
-	}
-
-	resp, err := client.Do(req)
+	req.Header = original.Header.Clone()
+	response, err := client.Do(req)
 	if err != nil {
-		slog.ErrorContext(c.Request.Context(), "请求 authURL 失败", "err", err, "authURL", authURL)
+		slog.ErrorContext(original.Context(), "鉴权服务不可达")
 		web.Fail(c, reason.ErrServiceUnavailable.WithHTTPStatus(http.StatusBadGateway).WithMsg("鉴权服务不可达: "+err.Error()))
 		return http.StatusBadGateway
 	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode == http.StatusOK {
-		return http.StatusOK
+	defer response.Body.Close()
+	status := response.StatusCode
+	if status != http.StatusOK {
+		c.Header("Content-Type", response.Header.Get("Content-Type"))
+		c.Status(status)
+		_, _ = io.Copy(c.Writer, response.Body)
 	}
-
-	// 非 200，流式写回客户端，不缓冲响应体
-	c.Status(resp.StatusCode)
-	c.Header("Content-Type", resp.Header.Get("Content-Type"))
-	io.Copy(c.Writer, resp.Body)
-	return resp.StatusCode
+	return status
 }

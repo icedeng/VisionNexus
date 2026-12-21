@@ -180,30 +180,7 @@ func (g *GB28181API) finishRTPDownload(stream *Streams, status, reason string) {
 	if session.snapshot().SessionID != stream.CallID {
 		return
 	}
-	_ = g.refreshRTPDownload(session)
-	now := time.Now()
-	session.mu.Lock()
-	if !allowRTPDownloadTerminalTransition(session.state, reason) {
-		session.mu.Unlock()
-		return
-	}
-	if status == rtpDownloadStopped && session.state.FileSizeKnown && session.state.Received >= session.state.FileSize {
-		status = rtpDownloadCompleted
-	}
-	session.state.Status = status
-	session.state.EndReason = reason
-	session.state.UpdatedAt = now
-	session.state.CompletedAt = now
-	if status == rtpDownloadCompleted && session.state.FileSizeKnown && session.state.Received >= session.state.FileSize {
-		session.state.ProgressKnown = true
-		session.state.ProgressPercent = 100
-	}
-	session.stateRevision++
-	session.persistencePending = true
-	session.mu.Unlock()
-	if err := g.persistRTPDownloadState(session); err != nil && !g.serviceStopped() {
-		slog.Warn("persist RTP download terminal state failed", "device_id", stream.DeviceID, "channel_id", stream.ChannelID, "session_id", stream.CallID, "err", err)
-	}
+	g.finishRTPDownloadSession(session, status, reason)
 }
 
 // finishRTPDownloadByCallID 收敛流索引已被并发 BYE 删除、但 MediaStatus/121 随后到达的下载。
@@ -235,28 +212,41 @@ func (g *GB28181API) finishRTPDownloadByCallID(deviceID, targetID, callID, statu
 	if matched == nil {
 		return false
 	}
-	_ = g.refreshRTPDownload(matched)
-	now := time.Now()
-	matched.mu.Lock()
-	if !allowRTPDownloadTerminalTransition(matched.state, reason) {
-		matched.mu.Unlock()
-		return true
-	}
-	matched.state.Status = status
-	matched.state.EndReason = reason
-	matched.state.UpdatedAt = now
-	matched.state.CompletedAt = now
-	if status == rtpDownloadCompleted && matched.state.FileSizeKnown && matched.state.Received >= matched.state.FileSize {
-		matched.state.ProgressKnown = true
-		matched.state.ProgressPercent = 100
-	}
-	matched.stateRevision++
-	matched.persistencePending = true
-	matched.mu.Unlock()
-	if err := g.persistRTPDownloadState(matched); err != nil && !g.serviceStopped() {
-		slog.Warn("persist RTP download terminal state failed", "device_id", deviceID, "channel_id", targetID, "session_id", callID, "err", err)
-	}
+	g.finishRTPDownloadSession(matched, status, reason)
 	return true
+}
+
+// 流清理前后的结束通知共用同一条提交路径。媒体查询期间可能收到并发 BYE 或 121，
+// 因此写入前必须在锁内重新检查。重复确认只允许重试尚未落库的原终态。
+func (g *GB28181API) finishRTPDownloadSession(session *rtpDownloadSession, status, reason string) {
+	if reason != "media_status" || session.snapshot().EndReason != "media_status" {
+		_ = g.refreshRTPDownload(session)
+	}
+	session.mu.Lock()
+	if allowRTPDownloadTerminalTransition(session.state, reason) {
+		now := time.Now()
+		if status == rtpDownloadStopped && session.state.FileSizeKnown && session.state.Received >= session.state.FileSize {
+			status = rtpDownloadCompleted
+		}
+		session.state.Status = status
+		session.state.EndReason = reason
+		session.state.UpdatedAt = now
+		session.state.CompletedAt = now
+		if status == rtpDownloadCompleted && session.state.FileSizeKnown && session.state.Received >= session.state.FileSize {
+			session.state.ProgressKnown = true
+			session.state.ProgressPercent = 100
+		}
+		session.stateRevision++
+		session.persistencePending = true
+	} else if reason != "media_status" || session.state.EndReason != "media_status" || !session.persistencePending {
+		session.mu.Unlock()
+		return
+	}
+	state := session.state
+	session.mu.Unlock()
+	if err := g.persistRTPDownloadState(session); err != nil && !g.serviceStopped() {
+		slog.Warn("persist RTP download terminal state failed", "device_id", state.DeviceID, "channel_id", state.ChannelID, "session_id", state.SessionID, "err", err)
+	}
 }
 
 func rtpDownloadTaskIdentity(key string, state RTPDownloadState) (kind, sessionID string, ok bool) {
@@ -322,6 +312,10 @@ func (g *GB28181API) persistRTPDownloadState(session *rtpDownloadSession) error 
 		return fmt.Errorf("invalid RTP download persistence identity")
 	}
 	terminal := !state.CompletedAt.IsZero() && (state.Status == rtpDownloadCompleted || state.Status == rtpDownloadStopped)
+	// 进度轮询也会刷新 UpdatedAt。首次确认写库失败后，重试仍按首次完成时间排序和过期。
+	if terminal && state.EndReason == "media_status" {
+		state.UpdatedAt = state.CompletedAt
+	}
 	payload, err := json.Marshal(rtpDownloadPersistentState{Key: key, Terminal: terminal, State: state})
 	if err != nil {
 		return fmt.Errorf("encode RTP download task state: %w", err)
@@ -448,7 +442,7 @@ func allowRTPDownloadTerminalTransition(current RTPDownloadState, nextReason str
 	if current.CompletedAt.IsZero() {
 		return true
 	}
-	return nextReason == "media_status" && (current.EndReason == "remote_bye" || current.EndReason == "media_status")
+	return nextReason == "media_status" && current.EndReason == "remote_bye"
 }
 
 type rtpDownloadTerminalEntry struct {

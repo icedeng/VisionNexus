@@ -15,18 +15,18 @@ func (c Core) resolveDevice(ctx context.Context, id string) (*Device, error) {
 		return nil, reason.ErrBadRequest.SetMsg("device id is required")
 	}
 
-	var out Device
-	if err := c.store.Device().Get(ctx, &out, orm.Where("id=?", id)); err == nil {
-		return &out, nil
-	} else if !orm.IsErrRecordNotFound(err) {
-		return nil, reason.ErrDB.Withf(`Get err[%s]`, err.Error())
+	store := c.store.Device()
+	dev := new(Device)
+	err := store.Get(ctx, dev, orm.Where("id=?", id))
+	if orm.IsErrRecordNotFound(err) {
+		err = store.Get(ctx, dev, orm.Where("device_id=?", id))
 	}
-
-	if err := c.store.Device().Get(ctx, &out, orm.Where("device_id=?", id)); err != nil {
-		if orm.IsErrRecordNotFound(err) {
-			return nil, reason.ErrNotFound.Withf(`Get err[%s]`, err.Error())
-		}
-		return nil, reason.ErrDB.Withf(`Get err[%s]`, err.Error())
+	switch {
+	case err == nil:
+		return dev, nil
+	case orm.IsErrRecordNotFound(err):
+		return nil, reason.ErrNotFound.Withf("Get err[%s]", err.Error())
+	default:
+		return nil, reason.ErrDB.Withf("Get err[%s]", err.Error())
 	}
-	return &out, nil
 }

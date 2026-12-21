@@ -3,219 +3,118 @@ package recording
 import (
 	"context"
 	"fmt"
+	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/icedeng/VisionNexus/internal/conf"
 )
 
-type mockSMS struct {
-	streams      map[string]bool
-	startedCount atomic.Int32
-	stoppedCount atomic.Int32
-	startedKeys  []string
-	stoppedKeys  []string
+type mockIPC struct{ channels []ChannelInfo }
+
+func (m mockIPC) ListOnlineChannels(context.Context) ([]ChannelInfo, error) { return m.channels, nil }
+
+type syncRecorder struct {
+	mu      sync.Mutex
+	calls   []string
+	streams map[string]bool
 }
 
-func (m *mockSMS) StartRecord(nodeID, vhost, app, stream, customPath string, maxSecond int) error {
-	m.startedCount.Add(1)
-	m.startedKeys = append(m.startedKeys, app+"/"+stream)
+func (r *syncRecorder) log(action string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, action)
 	return nil
 }
-
-func (m *mockSMS) StopRecord(nodeID, vhost, app, stream string) error {
-	m.stoppedCount.Add(1)
-	m.stoppedKeys = append(m.stoppedKeys, app+"/"+stream)
-	return nil
+func (r *syncRecorder) ListRecordingStreams(string) (map[string]bool, error) { return r.streams, nil }
+func (r *syncRecorder) StartRecord(_, _, app, stream, _ string, _ int) error {
+	return r.log("start " + app + "/" + stream)
+}
+func (r *syncRecorder) StopRecord(_, _, app, stream string) error {
+	return r.log("stop " + app + "/" + stream)
+}
+func (r *syncRecorder) TriggerStream(_ context.Context, ch ChannelInfo) error {
+	return r.log("pull " + ch.ID)
 }
 
-func (m *mockSMS) ListRecordingStreams(nodeID string) (map[string]bool, error) {
-	return m.streams, nil
-}
-
-type mockIPC struct {
-	channels []ChannelInfo
-}
-
-func (m *mockIPC) ListOnlineChannels(_ context.Context) ([]ChannelInfo, error) {
-	return m.channels, nil
-}
-
-type mockPlay struct {
-	triggeredCount atomic.Int32
-	triggeredIDs   []string
-}
-
-func (m *mockPlay) TriggerStream(_ context.Context, info ChannelInfo) error {
-	m.triggeredCount.Add(1)
-	m.triggeredIDs = append(m.triggeredIDs, info.ID)
-	return nil
-}
-
-func newTestCore(sms *mockSMS, ipc *mockIPC, play *mockPlay) Core {
-	return NewCore(nil,
-		WithConfig(&conf.ServerRecording{StorageDir: "/tmp/test"}),
-		WithSMSProvider(sms),
-		WithIPCProvider(ipc),
-		WithPlayProvider(play),
-	)
-}
-
-func TestSync_UnconfiguredChannelsDoNotPullOrRecord(t *testing.T) {
-	sms := &mockSMS{streams: map[string]bool{"rtp/existing": true}}
-	channels := &mockIPC{channels: []ChannelInfo{
-		{ID: "new", App: "rtp", Stream: "new"},
-		{ID: "existing", App: "rtp", Stream: "existing"},
-	}}
-	play := &mockPlay{}
-	c := newTestCore(sms, channels, play)
-	c.syncRecordingTasks(context.Background())
-	if sms.startedCount.Load() != 0 || play.triggeredCount.Load() != 0 || sms.stoppedCount.Load() != 1 {
-		t.Fatalf("未配置通道被自动拉流/录像，或旧录制未停止: start=%d trigger=%d stop=%d", sms.startedCount.Load(), play.triggeredCount.Load(), sms.stoppedCount.Load())
+func TestRecordingDecisions(t *testing.T) {
+	for _, scenario := range []struct {
+		name    string
+		modes   []string
+		streams map[string]bool
+		want    []string
+	}{
+		{"未配置", []string{"", ""}, map[string]bool{"rtp/b": true}, []string{"stop rtp/b"}},
+		{"开始", []string{"always"}, map[string]bool{"rtp/a": false}, []string{"start rtp/a"}},
+		{"停止", []string{"none"}, map[string]bool{"rtp/a": true}, []string{"stop rtp/a"}},
+		{"缺流", []string{"always"}, nil, []string{"pull a"}},
+		{"已录制", []string{"always"}, map[string]bool{"rtp/a": true}, nil},
+		{"空模式", []string{""}, map[string]bool{"rtp/a": false}, nil},
+		{"混合", []string{"always", "always", "none", "always"}, map[string]bool{"rtp/a": true, "rtp/b": false, "rtp/c": true}, []string{"start rtp/b", "stop rtp/c", "pull d"}},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			source := mockIPC{}
+			for i, mode := range scenario.modes {
+				id := string(rune('a' + i))
+				source.channels = append(source.channels, ChannelInfo{ID: id, App: "rtp", Stream: id, RecordMode: mode})
+			}
+			recorder := &syncRecorder{streams: scenario.streams}
+			c := NewCore(nil, WithConfig(&conf.ServerRecording{StorageDir: t.TempDir()}), WithSMSProvider(recorder), WithIPCProvider(source), WithPlayProvider(recorder))
+			c.syncRecordingTasks(t.Context())
+			if !slices.Equal(recorder.calls, scenario.want) {
+				t.Fatalf("同步调用 %v，期望 %v", recorder.calls, scenario.want)
+			}
+		})
 	}
 }
-
 func TestStartRequestedRecordingPullsMissingStreamImmediately(t *testing.T) {
-	sms := &mockSMS{streams: map[string]bool{}}
-	play := &mockPlay{}
-	c := newTestCore(sms, &mockIPC{}, play)
-	if err := c.StartRequestedRecording(context.Background(), ChannelInfo{ID: "ch1", App: "rtp", Stream: "ch1"}); err != nil {
-		t.Fatal(err)
-	}
-	if play.triggeredCount.Load() != 1 || sms.startedCount.Load() != 1 {
-		t.Fatal("手动开启录像未立即拉流并开始录制")
+	recorder := new(syncRecorder)
+	c := NewCore(nil, WithConfig(&conf.ServerRecording{StorageDir: t.TempDir()}), WithSMSProvider(recorder), WithPlayProvider(recorder))
+	err := c.StartRequestedRecording(t.Context(), ChannelInfo{ID: "ch1", App: "rtp", Stream: "ch1"})
+	if err != nil || !slices.Equal(recorder.calls, []string{"pull ch1", "start rtp/ch1"}) {
+		t.Fatalf("手动录像调用 %v %v", recorder.calls, err)
 	}
 }
 
-// TestSync_StartRecording 应录制+流在但未录制 → startRecord
-func TestSync_StartRecording(t *testing.T) {
-	sms := &mockSMS{streams: map[string]bool{"rtp/ch1": false}}
-	ipc := &mockIPC{channels: []ChannelInfo{
-		{ID: "ch1", App: "rtp", Stream: "ch1", RecordMode: "always"},
-	}}
-	play := &mockPlay{}
-	c := newTestCore(sms, ipc, play)
+type delayedPull struct{ active, peak atomic.Int32 }
 
-	c.syncRecordingTasks(context.Background())
-
-	if got := sms.startedCount.Load(); got != 1 {
-		t.Fatalf("startRecord 调用次数: got %d, want 1", got)
+func (p *delayedPull) TriggerStream(ctx context.Context, info ChannelInfo) error {
+	current := p.active.Add(1)
+	defer p.active.Add(-1)
+	for old := p.peak.Load(); old < current; old = p.peak.Load() {
+		if p.peak.CompareAndSwap(old, current) {
+			break
+		}
 	}
-	if got := sms.stoppedCount.Load(); got != 0 {
-		t.Fatalf("stopRecord 不应被调用: got %d", got)
+	deadline, ok := ctx.Deadline()
+	if !ok || time.Until(deadline) != 30*time.Second {
+		return fmt.Errorf("单路超时错误")
 	}
-	if got := play.triggeredCount.Load(); got != 0 {
-		t.Fatalf("triggerStream 不应被调用: got %d", got)
+	time.Sleep(time.Second)
+	if info.ID == "offline" {
+		return fmt.Errorf("offline")
 	}
+	return nil
 }
-
-// TestSync_StopRecording 不应录制但正在录制 → stopRecord
-func TestSync_StopRecording(t *testing.T) {
-	sms := &mockSMS{streams: map[string]bool{"rtp/ch1": true}}
-	ipc := &mockIPC{channels: []ChannelInfo{
-		{ID: "ch1", App: "rtp", Stream: "ch1", RecordMode: "none"},
-	}}
-	play := &mockPlay{}
-	c := newTestCore(sms, ipc, play)
-
-	c.syncRecordingTasks(context.Background())
-
-	if got := sms.stoppedCount.Load(); got != 1 {
-		t.Fatalf("stopRecord 调用次数: got %d, want 1", got)
-	}
-	if got := sms.startedCount.Load(); got != 0 {
-		t.Fatalf("startRecord 不应被调用: got %d", got)
-	}
-}
-
-// TestSync_TriggerStream 应录制但流不在 ZLM → 快照拉流
-func TestSync_TriggerStream(t *testing.T) {
-	sms := &mockSMS{streams: map[string]bool{}}
-	ipc := &mockIPC{channels: []ChannelInfo{
-		{ID: "ch1", App: "rtp", Stream: "ch1", RecordMode: "always"},
-	}}
-	play := &mockPlay{}
-	c := newTestCore(sms, ipc, play)
-
-	c.syncRecordingTasks(context.Background())
-
-	if got := play.triggeredCount.Load(); got != 1 {
-		t.Fatalf("triggerStream 调用次数: got %d, want 1", got)
-	}
-	if got := sms.startedCount.Load(); got != 0 {
-		t.Fatalf("startRecord 不应被调用: got %d", got)
-	}
-}
-
-// TestSync_Skip 应录制且已在录制 → 跳过
-func TestSync_Skip(t *testing.T) {
-	sms := &mockSMS{streams: map[string]bool{"rtp/ch1": true}}
-	ipc := &mockIPC{channels: []ChannelInfo{
-		{ID: "ch1", App: "rtp", Stream: "ch1", RecordMode: "always"},
-	}}
-	play := &mockPlay{}
-	c := newTestCore(sms, ipc, play)
-
-	c.syncRecordingTasks(context.Background())
-
-	if got := sms.startedCount.Load(); got != 0 {
-		t.Fatalf("startRecord 不应被调用: got %d", got)
-	}
-	if got := sms.stoppedCount.Load(); got != 0 {
-		t.Fatalf("stopRecord 不应被调用: got %d", got)
-	}
-	if got := play.triggeredCount.Load(); got != 0 {
-		t.Fatalf("triggerStream 不应被调用: got %d", got)
-	}
-}
-
-// TestSync_Mixed 混合场景：多通道同时存在不同状态
-func TestSync_Mixed(t *testing.T) {
-	sms := &mockSMS{streams: map[string]bool{
-		"rtp/ch1": true,  // 应录+在录 → skip
-		"rtp/ch2": false, // 应录+流在但未录 → start
-		"rtp/ch3": true,  // 不应录+在录 → stop
-	}}
-	ipc := &mockIPC{channels: []ChannelInfo{
-		{ID: "ch1", App: "rtp", Stream: "ch1", RecordMode: "always"},
-		{ID: "ch2", App: "rtp", Stream: "ch2", RecordMode: "always"},
-		{ID: "ch3", App: "rtp", Stream: "ch3", RecordMode: "none"},
-		{ID: "ch4", App: "rtp", Stream: "ch4", RecordMode: "always"},
-	}}
-	play := &mockPlay{}
-	c := newTestCore(sms, ipc, play)
-
-	c.syncRecordingTasks(context.Background())
-
-	if got := sms.startedCount.Load(); got != 1 {
-		t.Fatalf("startRecord 调用次数: got %d, want 1 (ch2)", got)
-	}
-	if got := sms.stoppedCount.Load(); got != 1 {
-		t.Fatalf("stopRecord 调用次数: got %d, want 1 (ch3)", got)
-	}
-	if got := play.triggeredCount.Load(); got != 1 {
-		t.Fatalf("triggerStream 调用次数: got %d, want 1 (ch4)", got)
-	}
-}
-
-// TestSync_EmptyRecordMode 空串 RecordMode 不自动录像。
-func TestSync_EmptyRecordMode(t *testing.T) {
-	sms := &mockSMS{streams: map[string]bool{"rtp/ch1": false}}
-	ipc := &mockIPC{channels: []ChannelInfo{
-		{ID: "ch1", App: "rtp", Stream: "ch1", RecordMode: ""},
-	}}
-	play := &mockPlay{}
-	c := newTestCore(sms, ipc, play)
-
-	c.syncRecordingTasks(context.Background())
-
-	if got := sms.startedCount.Load(); got != 0 {
-		t.Fatalf("空串不应开启录像, startRecord 调用次数: got %d, want 0", got)
-	}
+func TestRecordingPullLimits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		pull := new(delayedPull)
+		c := NewCore(nil, WithPlayProvider(pull))
+		jobs := make([]*ChannelInfo, 13)
+		for i := range jobs {
+			jobs[i] = &ChannelInfo{}
+		}
+		jobs[0].ID = "offline"
+		if got := c.triggerStreamsBatch(t.Context(), jobs); got != 12 || pull.peak.Load() != 5 || pull.active.Load() != 0 {
+			t.Fatalf("成功 %d 峰值 %d 仍在执行 %d", got, pull.peak.Load(), pull.active.Load())
+		}
+	})
 }
 
 type routedSMS struct {
-	mockSMS
 	lists         map[string]map[string]bool
 	starts, stops []string
 }

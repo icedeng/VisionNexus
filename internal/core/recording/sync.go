@@ -3,7 +3,9 @@ package recording
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -43,159 +45,144 @@ func (c Core) StartRecordingSyncLoop(ctx context.Context) <-chan struct{} {
 
 	go func() {
 		defer close(done)
-		initialTimer := time.NewTimer(syncInitialDelay)
+		first := time.NewTimer(syncInitialDelay)
+		defer first.Stop()
 		select {
 		case <-ctx.Done():
-			initialTimer.Stop()
 			return
-		case <-initialTimer.C:
+		case <-first.C:
 			c.syncRecordingTasks(ctx)
 		}
-
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
-
+		// 周期从首次同步结束算起，避免慢设备查询与下次任务重叠。
+		ticks := time.NewTicker(interval)
+		defer ticks.Stop()
 		for {
 			select {
+			case <-ticks.C:
+				c.syncRecordingTasks(ctx)
 			case <-ctx.Done():
 				slog.Info("recording sync loop stopped")
 				return
-			case <-ticker.C:
-				c.syncRecordingTasks(ctx)
 			}
 		}
 	}()
 	return done
 }
 
-// syncRecordingTasks 执行一次录制状态同步
-// 1. 查询所有在线通道（含 RecordMode）
-// 2. 一次 getMediaList 批量获取 ZLM 上所有流的录制状态
-// 3. 三路分类后分别处理：
-//   - needStart:   应录制 + 流在 ZLM 但未录制 → startRecord
-//   - needTrigger: 应录制 + 流不在 ZLM → 快照拉流
-//   - needStop:    不应录制 + 正在录制 → stopRecord
 func (c Core) syncRecordingTasks(ctx context.Context) {
-	allChannels, err := c.ipcProvider.ListOnlineChannels(ctx)
+	online, err := c.ipcProvider.ListOnlineChannels(ctx)
 	if err != nil {
 		slog.ErrorContext(ctx, "sync: 查询在线通道失败", "err", err)
 		return
 	}
-
-	if len(allChannels) == 0 {
+	if len(online) == 0 {
 		slog.DebugContext(ctx, "sync: 无在线通道")
 		return
 	}
-
-	groups := make(map[string][]ChannelInfo)
-	for _, ch := range allChannels {
-		groups[ch.NodeID()] = append(groups[ch.NodeID()], ch)
-	}
-	for id, channels := range groups {
-		recordingMap, err := c.smsProvider.ListRecordingStreams(id)
+	// 读取媒体状态前固定通道快照，避免后续调用复用在线列表。
+	syncNode := func(id string, members []ChannelInfo) {
+		streams, err := c.smsProvider.ListRecordingStreams(id)
 		if err != nil {
 			slog.WarnContext(ctx, "sync: 获取节点录制状态失败", "node", id, "err", err)
-			continue
+			return
 		}
-		c.syncNodeRecordingTasks(ctx, channels, recordingMap)
+		c.syncNodeRecordingTasks(ctx, members, streams)
+	}
+	// 单节点直接复制整批，多节点按实际数量分配，保持节点内的通道顺序。
+	counts := make(map[string]int)
+	for i := range online {
+		counts[online[i].NodeID()]++
+	}
+	if len(counts) == 1 {
+		syncNode(online[0].NodeID(), slices.Clone(online))
+		return
+	}
+	nodes := make(map[string][]ChannelInfo, len(counts))
+	for id, count := range counts {
+		nodes[id] = make([]ChannelInfo, 0, count)
+	}
+	for i := range online {
+		id := online[i].NodeID()
+		nodes[id] = append(nodes[id], online[i])
+	}
+	for id, members := range nodes {
+		syncNode(id, members)
 	}
 }
 
-func (c Core) syncNodeRecordingTasks(ctx context.Context, allChannels []ChannelInfo, recordingMap map[string]bool) {
+type recordingPlan struct{ start, stop, pull []*ChannelInfo }
 
-	var needStart, needTrigger, needStop []ChannelInfo
-	var skipped int
-
-	for _, ch := range allChannels {
+func planRecordings(channels []ChannelInfo, streams map[string]bool) recordingPlan {
+	var plan recordingPlan
+	// 动作队列仅引用当前节点的快照，调用服务时仍按值传递。
+	for i := range channels {
+		ch := &channels[i]
 		if ch.App == "" || ch.Stream == "" {
-			skipped++
 			continue
 		}
-
-		key := ch.StreamKey()
-		isRecording, streamExists := recordingMap[key]
-		// 仅显式开启的通道维持录制，未配置的通道不自动拉流。
-		shouldRecord := ch.RecordMode == "always"
-
+		active, exists := streams[ch.StreamKey()]
+		wanted := ch.RecordMode == "always"
+		if active == wanted {
+			continue
+		}
 		switch {
-		case !shouldRecord && isRecording:
-			needStop = append(needStop, ch)
-		case shouldRecord && isRecording:
-			skipped++
-		case shouldRecord && streamExists:
-			needStart = append(needStart, ch)
-		case shouldRecord && !streamExists:
-			needTrigger = append(needTrigger, ch)
+		case active:
+			plan.stop = append(plan.stop, ch)
+		case exists:
+			plan.start = append(plan.start, ch)
 		default:
-			skipped++
+			plan.pull = append(plan.pull, ch)
 		}
 	}
-
-	var synced int
-	for _, ch := range needStart {
-		if err := c.StartRecordingOnNode(ctx, ch); err != nil {
-			slog.WarnContext(ctx, "sync: startRecord 失败",
-				"channel", ch.ID, "app", ch.App, "stream", ch.Stream, "err", err)
-		} else {
-			synced++
-		}
-	}
-
-	var stopped int
-	for _, ch := range needStop {
-		if err := c.StopRecordingOnNode(ctx, ch); err != nil {
-			slog.WarnContext(ctx, "sync: stopRecord 失败",
-				"channel", ch.ID, "app", ch.App, "stream", ch.Stream, "err", err)
-		} else {
-			stopped++
-		}
-	}
-
-	triggered := c.triggerStreamsBatch(ctx, needTrigger)
-
-	slog.Info("sync: 录制同步完成",
-		"total", len(allChannels),
-		"synced", synced,
-		"skipped", skipped,
-		"stopped", stopped,
-		"triggered", triggered,
-	)
+	return plan
 }
 
-// triggerStreamsBatch 批量取快照触发拉流
-// 最多 snapshotConcurrency(5) 个协程并行，每个快照请求最长 snapshotTimeout(30s)
-func (c Core) triggerStreamsBatch(ctx context.Context, channels []ChannelInfo) int {
+func (c Core) syncNodeRecordingTasks(ctx context.Context, channels []ChannelInfo, streams map[string]bool) {
+	plan := planRecordings(channels, streams)
+	run := func(batch []*ChannelInfo, action func(context.Context, ChannelInfo) error, message string) int {
+		completed := 0
+		for _, ch := range batch {
+			if err := action(ctx, *ch); err != nil {
+				slog.WarnContext(ctx, message, "channel", ch.ID, "app", ch.App, "stream", ch.Stream, "err", err)
+				continue
+			}
+			completed++
+		}
+		return completed
+	}
+	started := run(plan.start, c.StartRecordingOnNode, "sync: startRecord 失败")
+	stopped := run(plan.stop, c.StopRecordingOnNode, "sync: stopRecord 失败")
+	pulled := c.triggerStreamsBatch(ctx, plan.pull)
+	skipped := len(channels) - len(plan.start) - len(plan.stop) - len(plan.pull)
+	slog.Info("sync: 录制同步完成", "total", len(channels), "synced", started, "skipped", skipped, "stopped", stopped, "triggered", pulled)
+}
+
+// 只创建固定数量的工作协程，排队中的通道不占用单路超时预算。
+func (c Core) triggerStreamsBatch(ctx context.Context, channels []*ChannelInfo) int {
 	if c.playProvider == nil || len(channels) == 0 {
 		return 0
 	}
-
-	sem := make(chan struct{}, snapshotConcurrency)
-	var wg sync.WaitGroup
-	var triggered int
-	var mu sync.Mutex
-
-	for _, ch := range channels {
-		wg.Add(1)
-		go func(ch ChannelInfo) {
-			defer wg.Done()
-
-			sem <- struct{}{}
-			defer func() { <-sem }()
-
-			snapCtx, cancel := context.WithTimeout(ctx, snapshotTimeout)
-			defer cancel()
-
-			if err := c.playProvider.TriggerStream(snapCtx, ch); err != nil {
-				slog.DebugContext(ctx, "sync: 快照拉流失败（设备可能离线）",
-					"channel", ch.ID, "type", ch.Type, "err", err)
-				return
+	jobs := make(chan ChannelInfo)
+	var workers sync.WaitGroup
+	var completed atomic.Int64
+	for range min(snapshotConcurrency, len(channels)) {
+		workers.Go(func() {
+			for ch := range jobs {
+				request, cancel := context.WithTimeout(ctx, snapshotTimeout)
+				err := c.playProvider.TriggerStream(request, ch)
+				cancel()
+				if err == nil {
+					completed.Add(1)
+					continue
+				}
+				slog.DebugContext(ctx, "sync: 快照拉流失败（设备可能离线）", "channel", ch.ID, "type", ch.Type, "err", err)
 			}
-			mu.Lock()
-			triggered++
-			mu.Unlock()
-		}(ch)
+		})
 	}
-
-	wg.Wait()
-	return triggered
+	for _, ch := range channels {
+		jobs <- *ch
+	}
+	close(jobs)
+	workers.Wait()
+	return int(completed.Load())
 }

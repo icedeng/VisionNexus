@@ -25,6 +25,33 @@
 
 本次管理功能不引入自动负载均衡或故障切换；各协议继续沿用已有节点选择能力。国标通道可在通道详情中绑定节点，停用节点不可作为新绑定目标。
 
+## Lalmax 接入前检查
+
+先核对所用版本提供的 HTTP 接口。节点能播放 RTMP 视频或返回单流状态，仍可能因缺少配置接口而一直显示离线。
+
+| 操作 | [视枢驱动](../../internal/core/sms/driver_lalmax.go)调用的接口 | 排查重点 |
+| --- | --- | --- |
+| 连接与心跳 | `GET /api/config/svr_config` | 检查 API 地址、端口和路径是否正确。若返回 404，先确认节点版本和反向代理路由 |
+| 配置回调与收流参数 | `POST /api/config/set_server_config?merge=true` | 由平台在连接成功后调用，会写入节点配置。核对版本是否支持合并更新 |
+| 单流状态 | `GET /api/stat/group` | 核对应用名 `app_name` 和流名 `stream_name` |
+| 快照与关键帧 | `GET /api/stat/key_frame` | 快照带 `type=image`，关键帧不带。使用下方命令分别验证 |
+
+例如，在 `gowvp/lalmax` 的 `72dd671b` 版本上，单流状态查询成功，配置读取和两种取帧请求均返回 404。该版本的 `POST /index/api/getServerConfig` 和 `POST /index/api/getSnap` 可以分别返回配置与 JPEG，但视枢的 Lalmax 驱动不会自动切换到这两个接口。对于已确认存在的测试流，若两项取帧都返回 404，请先核对路由，再排查流名。
+
+## Lalmax 实流取帧检查
+
+在已授权的测试节点上准备一条正在推送的 H.264 或 H.265 流。确认节点支持 `GET /api/stat/key_frame`，并在运行测试的机器上准备 Go 和 `ffprobe`。在项目根目录运行以下命令，将地址和流名换成测试值。
+
+```sh
+VISIONNEXUS_TEST_LALMAX_URL=http://127.0.0.1:8080 \
+VISIONNEXUS_TEST_LALMAX_STREAM=live/test \
+go test -count=1 -v -run '^TestLiveFrameEndpoints$' ./pkg/lalmax
+```
+
+- 使用不带凭据和查询参数的服务地址。流名直接传给 `stream_name`，请使用不含空格及 `& # ? + %` 的测试流名。取帧请求沿用现有接口，不附加控制接口的 token。
+- `image` 检查 PNG 或 JPEG 能否完整解码，图像上限为 3,200 万像素。`keyframe` 通过标准输入将响应交给 `ffprobe`，核对首帧能否独立解码为 H.264 或 H.265 关键帧。测试不保存媒体文件。
+- 显式设置任一变量后，连接、接口或解码错误都会让测试失败。未设置的地址或流名使用示例默认值。两项子测试都要显示 `PASS` 并输出格式和尺寸。仅运行普通测试时，本机未取得测试流可能显示 `SKIP`，此时实流验收仍待完成。
+
 ## 管理接口
 
 全部接口沿用管理端登录鉴权。

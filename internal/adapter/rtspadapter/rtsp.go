@@ -19,21 +19,8 @@ type Adapter struct {
 	smsCore sms.Core
 }
 
-// DeleteDevice implements ipc.Protocoler.
-func (a *Adapter) DeleteDevice(ctx context.Context, device *ipc.Device) error {
-	return nil
-}
-
-func NewAdapter(ipcCore ipc.Core, smsCore sms.Core) *Adapter {
-	return &Adapter{
-		ipcCore: ipcCore,
-		smsCore: smsCore,
-	}
-}
-
-// InitDevice implements ipc.Protocoler.
-func (a *Adapter) InitDevice(ctx context.Context, device *ipc.Device) error {
-	return nil
+func NewAdapter(channels ipc.Core, nodes sms.Core) *Adapter {
+	return &Adapter{ipcCore: channels, smsCore: nodes}
 }
 
 // OnStreamChanged implements ipc.Protocoler.
@@ -49,21 +36,19 @@ func (a *Adapter) OnStreamChangedOnMediaServer(ctx context.Context, node, app, s
 	if !matches(ch, node, app, stream) {
 		return fmt.Errorf("拉流通道不匹配")
 	}
-	_, err = a.ipcCore.UpdateChannelConfigAndOnline(ctx, ch.ID, false, func(cfg *ipc.StreamConfig) { cfg.StreamKey = "" })
-	return err
+	return a.OnStreamStopped(ctx, ch)
+}
+func (a *Adapter) OnStreamStopped(ctx context.Context, ch *ipc.Channel) error {
+	return a.ipcCore.UpdateStreamState(ctx, ch, func(row *ipc.Channel) {
+		row.IsOnline, row.IsPlaying = false, false
+		row.Config.StreamKey = ""
+	})
 }
 func matches(ch *ipc.Channel, node, app, stream string) bool {
-	actual := ch.Config.MediaServerID
-	if actual == "" {
-		actual = sms.DefaultMediaServerID
+	if node == "" {
+		node = ch.Config.MediaServerID
 	}
-	if ch.GetType() != ipc.TypeRTSP || node != "" && node != actual {
-		return false
-	}
-	if !ch.Config.LegacyPull && ch.ID == stream {
-		return true
-	}
-	return ch.App == app && ch.Stream == stream
+	return ch.GetType() == ipc.TypeRTSP && ch.MatchesStream(node, app, stream)
 }
 func (a *Adapter) OnStreamNotFound(ctx context.Context, app, stream string) error {
 	return a.OnStreamNotFoundOnMediaServer(ctx, "", app, stream)
@@ -79,10 +64,7 @@ func (a *Adapter) OnStreamNotFoundOnMediaServer(ctx context.Context, node, app, 
 		return fmt.Errorf("拉流通道未启用或节点不匹配")
 	}
 	app, stream = ch.App, ch.Stream
-	node = ch.Config.MediaServerID
-	if node == "" {
-		node = sms.DefaultMediaServerID
-	}
+	node = sms.ResolveMediaServerID(ch.Config.MediaServerID)
 	svr, err := a.smsCore.GetMediaServer(ctx, node)
 	if err != nil {
 		return err
@@ -94,7 +76,10 @@ func (a *Adapter) OnStreamNotFoundOnMediaServer(ctx context.Context, node, app, 
 	if err != nil || resp == nil || resp.Data.Key == "" {
 		return fmt.Errorf("媒体节点拉流失败")
 	}
-	_, err = a.ipcCore.UpdateChannelConfigAndOnline(ctx, ch.ID, true, func(cfg *ipc.StreamConfig) { cfg.StreamKey = resp.Data.Key })
+	err = a.ipcCore.UpdateStreamState(ctx, ch, func(row *ipc.Channel) {
+		row.IsOnline = true
+		row.Config.StreamKey = resp.Data.Key
+	})
 	if err != nil {
 		if _, closeErr := a.smsCore.CloseStreams(svr, zlm.CloseStreamsRequest{App: app, Stream: stream, Vhost: "__defaultVhost__", Force: true}); closeErr != nil {
 			slog.ErrorContext(ctx, "拉流失败后释放资源异常", "channel", ch.ID)
@@ -103,22 +88,12 @@ func (a *Adapter) OnStreamNotFoundOnMediaServer(ctx context.Context, node, app, 
 	return err
 }
 
-// QueryCatalog implements ipc.Protocoler.
-func (a *Adapter) QueryCatalog(ctx context.Context, device *ipc.Device) error {
-	return nil
-}
-
-// StartPlay implements ipc.Protocoler.
-func (a *Adapter) StartPlay(ctx context.Context, device *ipc.Device, channel *ipc.Channel) (*ipc.PlayResponse, error) {
+// 代理的启停由媒体回调负责。设备管理不直接对源地址发起请求。
+func (*Adapter) ValidateDevice(context.Context, *ipc.Device) error { return nil }
+func (*Adapter) InitDevice(context.Context, *ipc.Device) error     { return nil }
+func (*Adapter) QueryCatalog(context.Context, *ipc.Device) error   { return nil }
+func (*Adapter) DeleteDevice(context.Context, *ipc.Device) error   { return nil }
+func (*Adapter) StartPlay(context.Context, *ipc.Device, *ipc.Channel) (*ipc.PlayResponse, error) {
 	return nil, nil
 }
-
-// StopPlay implements ipc.Protocoler.
-func (a *Adapter) StopPlay(ctx context.Context, device *ipc.Device, channel *ipc.Channel) error {
-	return nil
-}
-
-// ValidateDevice implements ipc.Protocoler.
-func (a *Adapter) ValidateDevice(ctx context.Context, device *ipc.Device) error {
-	return nil
-}
+func (*Adapter) StopPlay(context.Context, *ipc.Device, *ipc.Channel) error { return nil }

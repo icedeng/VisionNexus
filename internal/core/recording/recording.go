@@ -4,73 +4,40 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
-	"log/slog"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/icedeng/VisionNexus/internal/core/records"
 	"github.com/ixugo/goddd/pkg/orm"
 	"github.com/ixugo/goddd/pkg/reason"
-	"github.com/jinzhu/copier"
 	"gorm.io/gorm"
 )
 
-// RecordingStorer Instantiation interface
-type RecordingStorer interface {
-	List(context.Context, *[]*Recording, orm.Pager, ...orm.QueryOption) (int64, error)
-	Get(context.Context, *Recording, ...orm.QueryOption) error
-	Create(context.Context, *Recording) error
-	Update(context.Context, *Recording, func(*Recording), ...orm.QueryOption) error
-	Delete(context.Context, *Recording, ...orm.QueryOption) error
-	Count(context.Context, ...orm.QueryOption) (int64, error)
-
-	Session(context.Context, ...func(*gorm.DB) error) error
-	UpdateWithSession(*gorm.DB, *Recording, func(b *Recording) error, ...orm.QueryOption) error
-}
+type RecordingStorer interface{ records.History[Recording] }
 
 // ListRecordings 分页查询录像列表，支持通道ID和时间范围筛选
 func (c Core) ListRecordings(ctx context.Context, in *FindRecordingInput) ([]*Recording, int64, error) {
-	query := orm.NewQuery(4).OrderBy("started_at DESC")
-
-	if in.CID != "" {
-		query.Where("cid = ?", in.CID)
-	}
-	if in.App != "" {
-		query.Where("app = ?", in.App)
-	}
-	if in.Stream != "" {
-		query.Where("stream = ?", in.Stream)
+	filters := []orm.QueryOption{orm.OrderBy("started_at DESC")}
+	for _, field := range []struct{ condition, value string }{{"cid = ?", in.CID}, {"app = ?", in.App}, {"stream = ?", in.Stream}} {
+		if field.value != "" {
+			filters = append(filters, orm.Where(field.condition, field.value))
+		}
 	}
 	if in.StartMs > 0 && in.EndMs > 0 {
-		query.Where("started_at >= ? AND ended_at <= ?", in.StartAt(), in.EndAt())
+		filters = append(filters, orm.Where("started_at >= ? AND ended_at <= ?", in.StartAt(), in.EndAt()))
 	}
-
-	items := make([]*Recording, 0, in.Limit())
-	total, err := c.store.Recording().List(ctx, &items, in, query.Encode()...)
-	if err != nil {
-		return nil, 0, reason.ErrDB.Withf(`Find in[%+v] err[%s]`, in, err.Error())
-	}
-	return items, total, nil
+	return records.HistoryPage(ctx, c.store.Recording(), in, filters...)
 }
 
-// GetRecording Query a single object
 func (c Core) GetRecording(ctx context.Context, id int64) (*Recording, error) {
-	out := Recording{ID: id}
-	if err := c.store.Recording().Get(ctx, &out, orm.Where("id=?", id)); err != nil {
-		if orm.IsErrRecordNotFound(err) {
-			return nil, reason.ErrNotFound.Withf(`Get id[%v] err[%s]`, id, err.Error())
-		}
-		return nil, reason.ErrDB.Withf(`Get id[%v] err[%s]`, id, err.Error())
-	}
-	return &out, nil
+	return records.ByID(ctx, c.store.Recording(), id, &Recording{ID: id})
 }
 
 // CreateRecording Insert into database
 func (c Core) CreateRecording(ctx context.Context, in *AddRecordingInput) (*Recording, error) {
 	var out Recording
-	if err := copier.Copy(&out, in); err != nil {
-		slog.ErrorContext(ctx, "Copy", "err", err)
-	}
+	records.Apply[Recording](ctx, in)(&out)
 
 	if out.MediaServerID != "" && out.FilePath != "" {
 		key := fmt.Sprintf("%x", sha256.Sum256([]byte(out.MediaServerID+"\x00"+normalizeVhost(out.Vhost)+"\x00"+out.FilePath+"\x00"+strconv.FormatInt(out.StartedAt.Unix(), 10))))
@@ -82,17 +49,13 @@ func (c Core) CreateRecording(ctx context.Context, in *AddRecordingInput) (*Reco
 	return &out, nil
 }
 
-// UpdateRecording Update object information
 func (c Core) UpdateRecording(ctx context.Context, in *EditRecordingInput, id int64) (*Recording, error) {
-	var out Recording
-	if err := c.store.Recording().Update(ctx, &out, func(b *Recording) {
-		if err := copier.Copy(b, in); err != nil {
-			slog.ErrorContext(ctx, "Copy", "err", err)
-		}
-	}, orm.Where("id=?", id)); err != nil {
-		return nil, reason.ErrDB.Withf(`Edit id[%v] err[%s]`, id, err.Error())
+	row := new(Recording)
+	err := c.store.Recording().Update(ctx, row, records.Apply[Recording](ctx, in), orm.Where("id=?", id))
+	if err != nil {
+		return nil, reason.ErrDB.Withf("Edit id[%v] err[%s]", id, err.Error())
 	}
-	return &out, nil
+	return row, nil
 }
 
 // DeleteRecording Delete object
@@ -131,15 +94,15 @@ func (c Core) GetTimeline(ctx context.Context, in *TimelineInput) ([]TimeRange, 
 			return err
 		}
 		defer rows.Close()
+		// 扫描目标可复用，追加时按值复制，不保留数据库行的引用。
+		var item TimeRange
+		var start, end orm.Time
 		for rows.Next() {
-			var r Recording
-			if err := rows.Scan(&r.ID, &r.StartedAt, &r.EndedAt, &r.Duration, &r.ObjectCount, &r.DeleteFlag); err != nil {
+			if err := rows.Scan(&item.ID, &start, &end, &item.Duration, &item.ObjectCount, &item.DeleteFlag); err != nil {
 				return err
 			}
-			result = append(result, TimeRange{
-				ID: r.ID, StartMs: r.StartedAt.UnixMilli(), EndMs: r.EndedAt.UnixMilli(),
-				Duration: r.Duration, ObjectCount: r.ObjectCount, DeleteFlag: r.DeleteFlag,
-			})
+			item.StartMs, item.EndMs = start.UnixMilli(), end.UnixMilli()
+			result = append(result, item)
 		}
 		return rows.Err()
 	})
@@ -149,84 +112,77 @@ func (c Core) GetTimeline(ctx context.Context, in *TimelineInput) ([]TimeRange, 
 	return result, nil
 }
 
-// cidCount 用于接收 GROUP BY 查询结果
-type cidCount struct {
-	CID   string `gorm:"column:cid"`
-	Count int64  `gorm:"column:cnt"`
-}
-
-// HasRecordings 批量检查通道是否有录像
-// 使用 WHERE IN + GROUP BY 一次性查询所有通道是否有录像
+// 只返回有分组的通道，未查到的通道不添加键。
 func (c Core) HasRecordings(ctx context.Context, cids []string) (map[string]bool, error) {
-	result := make(map[string]bool, len(cids))
+	available := make(map[string]bool, len(cids))
 	if len(cids) == 0 {
-		return result, nil
+		return available, nil
 	}
-
-	// 使用 Session 执行自定义 SQL：SELECT cid, COUNT(*) as cnt FROM recordings WHERE cid IN (?) GROUP BY cid
-	var counts []cidCount
-	err := c.store.Recording().Session(ctx, func(db *gorm.DB) error {
-		return db.Model(&Recording{}).
-			Select("cid, COUNT(*) as cnt").
-			Where("cid IN ?", cids).
-			Group("cid").
-			Find(&counts).Error
+	// 只需判断录像是否存在。直接读取去重后的 cid，避免按结构体字段名推断成 c_id。
+	var found []string
+	err := c.store.Recording().Session(ctx, func(tx *gorm.DB) error {
+		return tx.Model(new(Recording)).Where("cid IN ?", cids).Distinct().Pluck("cid", &found).Error
 	})
 	if err != nil {
-		return result, err
+		return available, err
 	}
-
-	// 转换结果
-	for _, c := range counts {
-		result[c.CID] = c.Count > 0
+	for _, id := range found {
+		available[id] = true
 	}
-	return result, nil
+	return available, nil
 }
 
-// GetMonthlyStats 获取月度录像统计
-// 返回指定月份每天是否有录像的位图字符串
+// monthlyQuery 按服务时区分别计算每天的起点，跨夏令时仍使用日历日。
+func monthlyQuery(first time.Time, days int, cid string) (string, []any) {
+	const prefix = "SELECT "
+	const union = " UNION ALL "
+	condition := " AS day WHERE EXISTS (SELECT 1 FROM recordings WHERE started_at >= ? AND started_at < ?"
+	if cid != "" {
+		condition += " AND cid = ?"
+	}
+	condition += ")"
+
+	var query strings.Builder
+	query.Grow(days * (len(union) + len(prefix) + 2 + len(condition)))
+	args := make([]any, 0, days*3)
+	for offset := range days {
+		if offset > 0 {
+			query.WriteString(union)
+		}
+		query.WriteString(prefix)
+		query.WriteString(strconv.Itoa(offset + 1))
+		query.WriteString(condition)
+		start := first.AddDate(0, 0, offset)
+		args = append(args, orm.Time{Time: start}, orm.Time{Time: start.AddDate(0, 0, 1)})
+		if cid != "" {
+			args = append(args, cid)
+		}
+	}
+	return query.String(), args
+}
+
+// GetMonthlyStats 按录像起始日期生成月度位图，首位对应当月第一天。
 func (c Core) GetMonthlyStats(ctx context.Context, in *MonthlyStatsInput) (*MonthlyStatsOutput, error) {
-	if in.Year <= 0 || in.Month < 1 || in.Month > 12 {
+	month := time.Month(in.Month)
+	if in.Year < 1 || month < time.January || month > time.December {
 		return nil, reason.ErrBadRequest.Withf("invalid year or month")
 	}
-
-	// 按服务所在时区生成半开日期范围，不依赖数据库会话时区或时间字符串格式。
-	firstDay := time.Date(in.Year, time.Month(in.Month), 1, 0, 0, 0, 0, time.Local)
-	daysInMonth := firstDay.AddDate(0, 1, -1).Day()
-	queries := make([]string, 0, daysInMonth)
-	args := make([]any, 0, daysInMonth*3)
-	for day := 1; day <= daysInMonth; day++ {
-		start := firstDay.AddDate(0, 0, day-1)
-		query := "SELECT " + strconv.Itoa(day) + " AS day WHERE EXISTS (SELECT 1 FROM recordings WHERE started_at >= ? AND started_at < ?"
-		args = append(args, orm.Time{Time: start}, orm.Time{Time: start.AddDate(0, 0, 1)})
-		if in.CID != "" {
-			query += " AND cid = ?"
-			args = append(args, in.CID)
-		}
-		queries = append(queries, query+")")
-	}
+	first := time.Date(in.Year, month, 1, 0, 0, 0, 0, time.Local)
+	daysInMonth := first.AddDate(0, 1, -1).Day()
+	query, args := monthlyQuery(first, daysInMonth, in.CID)
 	// 一次查询最多返回 31 个日期。每个 EXISTS 命中首条即停止，兼容 PG、MySQL 和 SQLite。
 	var days []struct{ Day int }
 	err := c.store.Recording().Session(ctx, func(db *gorm.DB) error {
-		return db.Raw(strings.Join(queries, " UNION ALL "), args...).Scan(&days).Error
+		return db.Raw(query, args...).Scan(&days).Error
 	})
 	if err != nil {
 		return nil, reason.ErrDB.Withf(`GetMonthlyStats err[%s]`, err.Error())
 	}
-	bitmap := make([]byte, daysInMonth)
-	for i := range bitmap {
-		bitmap[i] = '0'
+	bitmap := []byte(strings.Repeat("0", daysInMonth))
+	for _, hit := range days {
+		bitmap[hit.Day-1] = '1'
 	}
-	for _, item := range days {
-		bitmap[item.Day-1] = '1'
-	}
-
-	return &MonthlyStatsOutput{
-		Year:     in.Year,
-		Month:    in.Month,
-		Days:     daysInMonth,
-		HasVideo: string(bitmap),
-	}, nil
+	return &MonthlyStatsOutput{Year: in.Year, Month: in.Month, Days: daysInMonth, HasVideo: string(bitmap)}, nil
 }
 
 func (c Core) RecordingsInRange(ctx context.Context, cid string, startMs, endMs int64) ([]*Recording, error) {

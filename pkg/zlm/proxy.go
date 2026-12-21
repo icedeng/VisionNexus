@@ -1,5 +1,7 @@
 package zlm
 
+import "context"
+
 const (
 	addStreamProxy = "/index/api/addStreamProxy"
 )
@@ -44,16 +46,5 @@ type AddStreamProxyResponse struct {
 // AddStreamProxy 添加流代理
 // https://docs.zlmediakit.com/zh/guide/media_server/restful_api.html#_12%E3%80%81-index-api-addstreamproxy
 func (e *Engine) AddStreamProxy(in AddStreamProxyRequest) (*AddStreamProxyResponse, error) {
-	body, err := struct2map(in)
-	if err != nil {
-		return nil, err
-	}
-	var resp AddStreamProxyResponse
-	if err := e.post(addStreamProxy, body, &resp); err != nil {
-		return nil, err
-	}
-	if err := e.ErrHandle(resp.Code, resp.Msg); err != nil {
-		return nil, err
-	}
-	return &resp, nil
+	return command[AddStreamProxyResponse](e, context.Background(), addStreamProxy, in)
 }

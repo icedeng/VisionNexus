@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/url"
 	"time"
@@ -20,24 +21,11 @@ type Engine struct {
 }
 
 func NewEngine() Engine {
-	return Engine{
-		cli: &http.Client{
-			Timeout: 5 * time.Second,
-			Transport: &http.Transport{
-				MaxIdleConns:        30,
-				MaxIdleConnsPerHost: 30,
-				MaxConnsPerHost:     100,
-			},
-		},
-	}
+	pool := &http.Transport{MaxConnsPerHost: 100, MaxIdleConnsPerHost: 30, MaxIdleConns: 30}
+	return Engine{cli: &http.Client{Transport: pool, Timeout: 5 * time.Second}}
 }
+func (e Engine) SetConfig(settings Config) Engine { return Engine{cfg: settings, cli: e.cli} }
 
-func (e Engine) SetConfig(cfg Config) Engine {
-	e.cfg = cfg
-	return e
-}
-
-// SetHTTPClient 注入自定义 HTTP 客户端，供代理、链路追踪和无监听测试使用。
 func (e Engine) SetHTTPClient(client *http.Client) Engine {
 	if client != nil {
 		e.cli = client
@@ -58,45 +46,56 @@ func (e *Engine) endpoint(path string) (string, error) {
 	return u.String(), nil
 }
 
-// post 发送 POST 请求到 lalmax API
-// 用法示例：e.post(ctx, "/api/path", map[string]any{"key": "value"}, &response)
+// 统计与控制接口都使用 endpoint 组装节点 token，关键帧接口保持独立。
+func (e *Engine) exchange(ctx context.Context, method, path string, body io.Reader, out any) error {
+	target, err := e.endpoint(path)
+	if err != nil {
+		return err
+	}
+	request, err := http.NewRequestWithContext(ctx, method, target, body)
+	if err != nil {
+		return err
+	}
+	if body != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	reply, err := e.cli.Do(request)
+	if err != nil {
+		return err
+	}
+	defer reply.Body.Close()
+	return json.NewDecoder(reply.Body).Decode(out)
+}
+func (e *Engine) get(ctx context.Context, path string, out any) error {
+	return e.exchange(ctx, http.MethodGet, path, nil, out)
+}
 func (e *Engine) post(ctx context.Context, path string, data map[string]any, out any) error {
-	body, err := json.Marshal(data)
+	payload, err := json.Marshal(data)
 	if err != nil {
 		return err
 	}
-	endpoint, err := e.endpoint(path)
-	if err != nil {
-		return err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := e.cli.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	return json.NewDecoder(resp.Body).Decode(out)
+	return e.exchange(ctx, http.MethodPost, path, bytes.NewReader(payload), out)
 }
 
-// get 发送 GET 请求到 lalmax API
-// 用法示例：e.get(ctx, "/api/path", &response)
-func (e *Engine) get(ctx context.Context, path string, out any) error {
-	endpoint, err := e.endpoint(path)
+// 控制接口的业务错误由调用方按具体操作判定。停止收流需要保留会话不存在的响应。
+func control[T any](ctx context.Context, e *Engine, path string, in any) (*T, error) {
+	params, err := struct2map(in)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return err
+	result := new(T)
+	if err = e.post(ctx, path, params, result); err != nil {
+		return nil, err
 	}
-	resp, err := e.cli.Do(req)
-	if err != nil {
-		return err
+	return result, nil
+}
+
+func struct2map(input any) (map[string]any, error) {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(input); err != nil {
+		return nil, err
 	}
-	defer resp.Body.Close()
-	return json.NewDecoder(resp.Body).Decode(out)
+	var fields map[string]any
+	err := json.NewDecoder(&buf).Decode(&fields)
+	return fields, err
 }

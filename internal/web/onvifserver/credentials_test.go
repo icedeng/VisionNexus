@@ -6,15 +6,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gowvp/onvif/server"
 	"github.com/icedeng/VisionNexus/internal/conf"
 )
 
 type credentialTestProvider struct{}
 
-func (credentialTestProvider) ListStreamProfiles() []server.StreamProfile { return nil }
-func (credentialTestProvider) GetStreamURI(string, string) string         { return "" }
-func (credentialTestProvider) GetSnapshotURI(string, string) string       { return "" }
+func (credentialTestProvider) ListStreamProfiles() []streamProfile  { return nil }
+func (credentialTestProvider) GetStreamURI(string, string) string   { return "" }
+func (credentialTestProvider) GetSnapshotURI(string, string) string { return "" }
 
 func TestSOAPUsesIndependentCredentialsAndFailsClosed(t *testing.T) {
 	cfg := conf.DefaultConfig()

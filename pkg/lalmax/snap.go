@@ -1,6 +1,7 @@
 package lalmax
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -9,115 +10,87 @@ import (
 	"strings"
 )
 
-const (
-	apiStatKeyFrame = "/api/stat/key_frame"
-)
+const apiStatKeyFrame = "/api/stat/key_frame"
 
-// SnapType 快照类型
 type SnapType string
 
 const (
-	// SnapTypeImage 返回 PNG 图片
-	SnapTypeImage SnapType = "image"
-	// SnapTypeKeyFrame 返回关键帧数据（默认）
 	SnapTypeKeyFrame SnapType = "keyframe"
+	SnapTypeImage    SnapType = "image"
 )
 
-// GetKeyFrameImage 获取流的关键帧图片（PNG 格式）
-// 用法示例：
-//
-//	engine := lalmax.NewEngine().SetConfig(lalmax.Config{URL: "http://localhost:8080"})
-//	imageData, err := engine.GetKeyFrameImage(ctx, "live/test")
-//	if err != nil {
-//	    log.Fatal(err)
-//	}
-//	// imageData 是 PNG 图片的二进制数据
-//	os.WriteFile("snapshot.png", imageData, 0644)
-func (e *Engine) GetKeyFrameImage(ctx context.Context, streamName string) ([]byte, error) {
-	return e.getKeyFrame(ctx, streamName, SnapTypeImage)
+func (e *Engine) GetSnapshot(ctx context.Context, stream string) ([]byte, error) {
+	return e.GetKeyFrameImage(ctx, stream)
+}
+func (e *Engine) GetKeyFrameData(ctx context.Context, stream string) ([]byte, error) {
+	return e.getKeyFrame(ctx, stream, SnapTypeKeyFrame)
+}
+func (e *Engine) GetKeyFrameImage(ctx context.Context, stream string) ([]byte, error) {
+	return e.getKeyFrame(ctx, stream, SnapTypeImage)
 }
 
-// GetKeyFrameData 获取流的关键帧数据
-// 用法示例：
-//
-//	engine := lalmax.NewEngine().SetConfig(lalmax.Config{URL: "http://localhost:8080"})
-//	keyframeData, err := engine.GetKeyFrameData(ctx, "live/test")
-//	if err != nil {
-//	    log.Fatal(err)
-//	}
-func (e *Engine) GetKeyFrameData(ctx context.Context, streamName string) ([]byte, error) {
-	return e.getKeyFrame(ctx, streamName, SnapTypeKeyFrame)
-}
-
-// GetSnapshot 获取流的快照图片（GetKeyFrameImage 的别名，更直观的命名）
-// 用法示例：
-//
-//	engine := lalmax.NewEngine().SetConfig(lalmax.Config{URL: "http://localhost:8080"})
-//	imageData, err := engine.GetSnapshot(ctx, "live/test")
-//	if err != nil {
-//	    log.Fatal(err)
-//	}
-func (e *Engine) GetSnapshot(ctx context.Context, streamName string) ([]byte, error) {
-	return e.GetKeyFrameImage(ctx, streamName)
-}
-
-// getKeyFrame 内部方法：获取关键帧数据或图片
-func (e *Engine) getKeyFrame(ctx context.Context, streamName string, snapType SnapType) ([]byte, error) {
-	if streamName == "" {
+// 取帧接口沿用节点的原始流名和参数顺序，不走控制接口的 token 拼接逻辑。
+func (e *Engine) getKeyFrame(ctx context.Context, stream string, kind SnapType) ([]byte, error) {
+	if stream == "" {
 		return nil, fmt.Errorf("lalmax: stream_name is required")
 	}
-
-	// 构建请求 URL
-	url := fmt.Sprintf("%s%s?stream_name=%s", e.cfg.URL, apiStatKeyFrame, streamName)
-	if snapType == SnapTypeImage {
-		url += "&type=image"
+	suffix := ""
+	if kind == SnapTypeImage {
+		suffix = "&type=image"
 	}
-
-	// 创建请求
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	target := e.cfg.URL + apiStatKeyFrame + "?stream_name=" + stream + suffix
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return nil, fmt.Errorf("lalmax: create request failed: %w", err)
 	}
+	return e.fetchFrame(request, stream)
+}
 
-	// 发送请求
-	resp, err := e.cli.Do(req)
+func (e *Engine) fetchFrame(request *http.Request, stream string) ([]byte, error) {
+	reply, err := e.cli.Do(request)
 	if err != nil {
 		return nil, fmt.Errorf("lalmax: request failed: %w", err)
 	}
-	defer resp.Body.Close()
-
-	// 读取响应体
-	body, err := io.ReadAll(resp.Body)
+	defer reply.Body.Close()
+	content, err := frameBytes(reply.Body, reply.ContentLength)
 	if err != nil {
 		return nil, fmt.Errorf("lalmax: read response failed: %w", err)
 	}
-
-	// 处理不同的 HTTP 状态码
-	switch resp.StatusCode {
-	case http.StatusOK:
-		// 检查是否是 JSON 错误响应（服务端可能在 200 状态码下返回 JSON 错误）
-		contentType := resp.Header.Get("Content-Type")
-		if strings.Contains(contentType, "application/json") || isJSONResponse(body) {
-			var errResp FixedHeader
-			if err := json.Unmarshal(body, &errResp); err == nil && errResp.Code != 0 && errResp.Code != 10000 {
-				return nil, fmt.Errorf("lalmax: %s", errResp.Msg)
-			}
-		}
-		return body, nil
-	case http.StatusTooManyRequests: // 429
-		return nil, fmt.Errorf("lalmax: keyframe is being generated, please try again later")
-	case http.StatusNotFound:
-		return nil, fmt.Errorf("lalmax: stream not found: %s", streamName)
-	default:
-		return nil, fmt.Errorf("lalmax: unexpected status code %d: %s", resp.StatusCode, string(body))
+	if problem := frameError(stream, reply, content); problem != nil {
+		return nil, problem
 	}
+	return content, nil
 }
 
-// isJSONResponse 检查响应体是否是 JSON 格式
-func isJSONResponse(body []byte) bool {
-	if len(body) == 0 {
-		return false
+// 只用已知且适中的长度预分配，避免一次按远端声明申请过多内存。
+// 多留一次 ReadFrom 所需的空间，让长度恰好匹配的帧在读到 EOF 前无需扩容。
+func frameBytes(body io.Reader, length int64) ([]byte, error) {
+	const maxPrealloc = 1 << 20
+	if length < bytes.MinRead || length > maxPrealloc {
+		return io.ReadAll(body)
 	}
-	// JSON 通常以 { 或 [ 开头
-	return body[0] == '{' || body[0] == '['
+	buf := bytes.NewBuffer(make([]byte, 0, int(length)+bytes.MinRead))
+	_, err := buf.ReadFrom(body)
+	return buf.Bytes(), err
+}
+
+func frameError(stream string, reply *http.Response, content []byte) error {
+	switch reply.StatusCode {
+	case http.StatusNotFound:
+		return fmt.Errorf("lalmax: stream not found: %s", stream)
+	case http.StatusTooManyRequests:
+		return fmt.Errorf("lalmax: keyframe is being generated, please try again later")
+	case http.StatusOK:
+		// 部分节点将业务失败作为 HTTP 200 返回，正文可能没有 MIME 声明。
+		looksJSON := len(content) > 0 && (content[0] == '{' || content[0] == '[')
+		if looksJSON || strings.Contains(reply.Header.Get("Content-Type"), "application/json") {
+			var status FixedHeader
+			if json.Unmarshal(content, &status) == nil {
+				return ErrHandle(status.Code, status.Msg)
+			}
+		}
+		return nil
+	default:
+		return fmt.Errorf("lalmax: unexpected status code %d: %s", reply.StatusCode, content)
+	}
 }

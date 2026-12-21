@@ -359,101 +359,51 @@ type LogConfig struct {
 	LevelFlag           bool   `json:"level_flag"`             // 级别标志
 }
 
-// GetServerConfig 获取服务器配置信息
-// 用法示例：
-//
-//	engine := lalmax.NewEngine().SetConfig(lalmax.Config{URL: "http://localhost:8080"})
-//	config, err := engine.GetServerConfig()
-//	if err != nil {
-//	    log.Fatal(err)
-//	}
-//	fmt.Printf("服务器ID: %s, 配置版本: %s\n", config.ServerId, config.ConfVersion)
 func (e *Engine) GetServerConfig(ctx context.Context) (*GetServerConfigResponse, error) {
-	const api = `/api/config/svr_config`
-	var resp ServerConfig
-	if err := e.get(ctx, api, &resp); err != nil {
+	config := new(ServerConfig)
+	err := e.get(ctx, "/api/config/svr_config", config)
+	if err == nil {
+		err = ErrHandle(config.Code, config.Msg)
+	}
+	if err != nil {
 		return nil, err
 	}
-	if err := ErrHandle(resp.Code, resp.Msg); err != nil {
-		return nil, err
-	}
-	return &resp.Data, nil
+	return &config.Data, nil
 }
 
 func ErrHandle(code int, msg string) error {
-	switch code {
-	case 0, 10000:
-		return nil
-	default:
+	if code != 0 && ResCode(code) != CodeSuccess {
 		return fmt.Errorf("lalmax: %s", msg)
 	}
+	return nil
 }
 
-// SetServerConfigResponse 设置服务器配置响应
-type SetServerConfigResponse struct {
-	FixedHeader
-}
+type SetServerConfigResponse struct{ FixedHeader }
 
-// SetHttpNotifyConfig 设置 HTTP 通知配置（合并模式，只更新传入的字段）
-// 用法示例：
-//
-//	engine := lalmax.NewEngine().SetConfig(lalmax.Config{URL: "http://localhost:8080"})
-//	err := engine.SetHttpNotifyConfig(ctx, lalmax.HttpNotifyConfig{
-//	    Enable:        true,
-//	    OnPubStart:    "http://your-server/callback/on_pub_start",
-//	    OnPubStop:     "http://your-server/callback/on_pub_stop",
-//	})
-//	if err != nil {
-//	    log.Fatal(err)
-//	}
-func (e *Engine) SetHttpNotifyConfig(ctx context.Context, config HttpNotifyConfig, gb28181 MediaConfig) error {
-	// 使用合并模式，只更新 http_notify 配置
-	data := map[string]any{
-		"http_notify": config,
-		"rtsp": map[string]any{
-			"pub_not_sub_auto_close_sec": 30,
-		},
-		"gb28181": map[string]any{
-			"enable":                     false,
-			"pub_not_sub_auto_close_sec": 30,
-			"media_config":               gb28181,
-		},
+// 只合并回调和收流相关选项，国标信令由平台处理。
+func (e *Engine) SetHttpNotifyConfig(ctx context.Context, notify HttpNotifyConfig, media MediaConfig) error {
+	const idleSeconds = 30
+	const idle = "pub_not_sub_auto_close_sec"
+	patch := map[string]any{
+		"gb28181":     map[string]any{"media_config": media, "enable": false, idle: idleSeconds},
+		"rtsp":        map[string]any{idle: idleSeconds},
+		"http_notify": notify,
 	}
-	return e.setServerConfig(ctx, data, true)
+	return e.SetServerConfigMerge(ctx, patch)
 }
 
-// SetServerConfig 设置服务器配置（完整替换模式）
-// 用法示例：
-//
-//	engine := lalmax.NewEngine().SetConfig(lalmax.Config{URL: "http://localhost:8080"})
-//	err := engine.SetServerConfig(ctx, map[string]any{
-//	    "http_notify": lalmax.HttpNotifyConfig{Enable: true},
-//	})
-func (e *Engine) SetServerConfig(ctx context.Context, config map[string]any) error {
-	return e.setServerConfig(ctx, config, false)
-}
+const configEndpoint = "/api/config/set_server_config"
 
-// SetServerConfigMerge 设置服务器配置（合并模式，只更新传入的字段）
-// 用法示例：
-//
-//	engine := lalmax.NewEngine().SetConfig(lalmax.Config{URL: "http://localhost:8080"})
-//	err := engine.SetServerConfigMerge(ctx, map[string]any{
-//	    "rtmp": map[string]any{"enable": false},
-//	})
-func (e *Engine) SetServerConfigMerge(ctx context.Context, config map[string]any) error {
-	return e.setServerConfig(ctx, config, true)
+func (e *Engine) SetServerConfig(ctx context.Context, settings map[string]any) error {
+	return e.writeConfig(ctx, configEndpoint, settings)
 }
-
-// setServerConfig 内部方法：设置服务器配置
-// merge: true=合并模式（只更新传入的字段），false=替换模式（完整配置替换）
-func (e *Engine) setServerConfig(ctx context.Context, config map[string]any, merge bool) error {
-	api := `/api/config/set_server_config`
-	if merge {
-		api += "?merge=true"
-	}
-	var resp SetServerConfigResponse
-	if err := e.post(ctx, api, config, &resp); err != nil {
+func (e *Engine) SetServerConfigMerge(ctx context.Context, settings map[string]any) error {
+	return e.writeConfig(ctx, configEndpoint+"?merge=true", settings)
+}
+func (e *Engine) writeConfig(ctx context.Context, path string, data map[string]any) error {
+	var reply SetServerConfigResponse
+	if err := e.post(ctx, path, data, &reply); err != nil {
 		return err
 	}
-	return ErrHandle(resp.Code, resp.Msg)
+	return ErrHandle(reply.Code, reply.Msg)
 }

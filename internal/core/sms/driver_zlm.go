@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"net"
-	"net/url"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -16,26 +14,22 @@ import (
 	"github.com/icedeng/VisionNexus/pkg/zlm"
 )
 
-// splitFirstPort 将 "20000-20100" 拆为首端口与剩余段。
-//
-// 为什么: ZLM WebRTC 默认占 UDP/TCP 8000, 线上部署每加一台机器就要单独放行安全组一个端口;
-// 将 rtc.port 合并到 GB28181 RTP 端口段的首位, 运维只需开放一段区间, 其余端口仍给
-// rtp_proxy 做 GB28181 随机收流; ZLM 自己从 port_range 里挑, 无需 go 层管端口池。
-//
-// 返回: firstPort 字符串, 剩余 "start+1-end", 是否解析成功。解析失败由调用方回退。
-func splitFirstPort(rng string) (string, string, bool) {
-	i := strings.Index(rng, "-")
-	if i <= 0 || i == len(rng)-1 {
+// 给 WebRTC 预留首端口，其余端口供国标收流。首端口保留原始数字格式。
+func splitFirstPort(value string) (string, string, bool) {
+	left, right, found := strings.Cut(value, "-")
+	if !found {
 		return "", "", false
 	}
-	startStr := strings.TrimSpace(rng[:i])
-	endStr := strings.TrimSpace(rng[i+1:])
-	start, err1 := strconv.Atoi(startStr)
-	end, err2 := strconv.Atoi(endStr)
-	if err1 != nil || err2 != nil || start <= 0 || start >= end {
+	first := strings.TrimSpace(left)
+	low, err := strconv.Atoi(first)
+	if err != nil || low < 1 {
 		return "", "", false
 	}
-	return startStr, fmt.Sprintf("%d-%d", start+1, end), true
+	high, err := strconv.Atoi(strings.TrimSpace(right))
+	if err != nil || high <= low {
+		return "", "", false
+	}
+	return first, strconv.Itoa(low+1) + "-" + strconv.Itoa(high), true
 }
 
 var _ Driver = (*ZLMDriver)(nil)
@@ -63,15 +57,6 @@ func (d *ZLMDriver) setNoneReaderDelay(ms *MediaServer, seconds int) error {
 
 // GetStreamLiveAddr implements Driver.
 func (d *ZLMDriver) GetStreamLiveAddr(ctx context.Context, ms *MediaServer, httpPrefix, host, app, stream, token string) StreamLiveAddr {
-	var out StreamLiveAddr
-	out.Label = "ZLM"
-	mediaRoute := MediaServerProxyRoute(ms.ID)
-	wsPrefix := strings.Replace(strings.Replace(httpPrefix, "https", "wss", 1), "http", "ws", 1)
-	out.WSFLV = fmt.Sprintf("%s/proxy/sms/%s/%s/%s.live.flv?token=%s", wsPrefix, mediaRoute, app, stream, token)
-	out.FLV = fmt.Sprintf("%s/proxy/sms/%s/%s/%s.live.flv?token=%s", httpPrefix, mediaRoute, app, stream, token)
-	out.HLS = fmt.Sprintf("%s/proxy/sms/%s/%s/%s/hls.fmp4.m3u8?token=%s", httpPrefix, mediaRoute, app, stream, token)
-	rtcPrefix := strings.Replace(strings.Replace(httpPrefix, "https", "webrtc", 1), "http", "webrtc", 1)
-	out.WebRTC = fmt.Sprintf("%s/proxy/sms/%s/index/api/webrtc?app=%s&stream=%s&type=play&token=%s", rtcPrefix, mediaRoute, app, stream, token)
 	rtmp, rtsp := ms.Ports.RTMP, ms.Ports.RTSP
 	if l := d.legacy.Load(); l != nil && ms.ID == DefaultMediaServerID {
 		if l.PublicRTMP > 0 {
@@ -81,9 +66,11 @@ func (d *ZLMDriver) GetStreamLiveAddr(ctx context.Context, ms *MediaServer, http
 			rtsp = l.PublicRTSP
 		}
 	}
-	out.RTMP = fmt.Sprintf("rtmp://%s:%d/%s/%s", host, rtmp, app, stream)
-	out.RTSP = fmt.Sprintf("rtsp://%s:%d/%s/%s", host, rtsp, app, stream)
-	return out
+	route := playbackRoute{
+		label: "ZLM", path: app + "/" + stream, flvSuffix: ".live.flv",
+		rtmpPort: rtmp, rtspPort: rtsp,
+	}
+	return route.addresses(ms.ID, httpPrefix, host, app, stream, token)
 }
 
 func NewZLMDriver() *ZLMDriver {
@@ -97,80 +84,53 @@ func (d *ZLMDriver) Protocol() string {
 }
 
 func (d *ZLMDriver) withConfig(ms *MediaServer) zlm.Engine {
-	url := "http://" + net.JoinHostPort(ms.IP, strconv.Itoa(ms.Ports.HTTP))
-	return d.engine.SetConfig(zlm.Config{
-		URL:    url,
-		Secret: ms.Secret,
-	})
+	return d.engine.SetConfig(zlm.Config{URL: ms.controlURL(), Secret: ms.Secret})
 }
 
 func (d *ZLMDriver) Connect(ctx context.Context, ms *MediaServer) error {
-	engine := d.withConfig(ms)
-	resp, err := engine.GetServerConfig()
+	client := d.withConfig(ms)
+	config, err := client.GetServerConfig()
 	if err != nil {
 		return err
 	}
-	if len(resp.Data) == 0 {
+	if len(config.Data) == 0 {
 		return fmt.Errorf("ZLM 服务节点配置为空")
 	}
-
-	// 更新端口信息等
-	// 注意：这里我们不直接修改数据库，而是修改传入的 ms 对象，调用者负责持久化或使用
-	zlmConfig := resp.Data[0]
-	http := ms.Ports.HTTP
-	ms.Ports.FLV = http
-	ms.Ports.WsFLV = http
-	ms.Ports.HTTPS = zlmConfig.HTTPSslport
-	ms.Ports.RTMP = zlmConfig.RtmpPort
-	ms.Ports.RTMPs = zlmConfig.RtmpSslport
-	ms.Ports.RTSP = zlmConfig.RtspPort
-	ms.Ports.RTSPs = zlmConfig.RtspSslport
-	ms.Ports.RTPPorxy = zlmConfig.RtpProxyPort
-	ms.Ports.FLVs = zlmConfig.HTTPSslport
-	ms.Ports.WsFLVs = zlmConfig.HTTPSslport
-	ms.HookAliveInterval = 10
-	ms.Status = true
-
+	node := config.Data[0]
+	ports := &ms.Ports
+	ports.FLV, ports.WsFLV = ports.HTTP, ports.HTTP
+	ports.HTTPS, ports.FLVs, ports.WsFLVs = node.HTTPSslport, node.HTTPSslport, node.HTTPSslport
+	ports.RTMP, ports.RTMPs = node.RtmpPort, node.RtmpSslport
+	ports.RTSP, ports.RTSPs = node.RtspPort, node.RtspSslport
+	ports.RTPPorxy = node.RtpProxyPort
+	ms.HookAliveInterval, ms.Status = 10, true
 	return nil
 }
 
-func (d *ZLMDriver) Setup(ctx context.Context, ms *MediaServer, webhookURL string) error {
-	engine := d.withConfig(ms)
-	hookURL := func(path string) string {
-		u, err := url.Parse(webhookURL)
-		if err != nil {
-			return webhookURL
-		}
-		u.Path = strings.TrimRight(u.Path, "/") + path
-		return u.String()
+// 默认节点优先保留已有端口约定；其他节点将首端口留给 WebRTC。
+func (d *ZLMDriver) mediaPorts(ms *MediaServer) (rtc, rtp string) {
+	if legacy := d.legacy.Load(); ms.ID == DefaultMediaServerID && legacy != nil && legacy.RTCPort > 0 {
+		return strconv.Itoa(legacy.RTCPort), legacy.RTPRange
 	}
-
-	// 拼接 IP 但是不要空格
-	ips := make([]string, 0, 2)
-	for _, ip := range []string{ms.SDPIP, ms.IP} {
-		if ip != "" {
-			ips = append(ips, ip)
-		}
-	}
-	_ = ips
-
-	// 为什么: 把 WebRTC 的 UDP/TCP 端口合并到 RTP 端口段首位, 云安全组只需开放一段区间。
-	// 剩余端口(start+1..end)下发给 rtp_proxy.port_range, GB28181 随机收流自动避开首端口。
-	portRange := ms.RTPPortRange
-	rtcPort := ""
-	if l := d.legacy.Load(); l != nil && ms.ID == DefaultMediaServerID && l.RTCPort > 0 {
-		rtcPort = strconv.Itoa(l.RTCPort)
-		portRange = l.RTPRange
-	} else if p, rest, ok := splitFirstPort(ms.RTPPortRange); ok {
-		rtcPort = p
-		portRange = rest
-		slog.Info("ZLM 将 rtc 端口合并到 RTP 段首位",
-			"rtc.port", rtcPort, "rtp_proxy.port_range", portRange)
-	} else {
+	rtc, rtp, valid := splitFirstPort(ms.RTPPortRange)
+	if !valid {
 		slog.Warn("ZLM RTPPortRange 解析失败, 保持 rtc 默认端口", "range", ms.RTPPortRange)
+		return "", ms.RTPPortRange
 	}
+	slog.Info("ZLM 将 rtc 端口合并到 RTP 段首位", "rtc.port", rtc, "rtp_proxy.port_range", rtp)
+	return rtc, rtp
+}
 
-	// 构造配置请求
+// 在每个节点独立生成配置。空字符串用于清空旧值，nil 表示保持节点原设置。
+func (d *ZLMDriver) serverSettings(ms *MediaServer, webhookURL string) zlm.SetServerConfigRequest {
+	hookURL := mediaHooks(webhookURL)
+	var ips []string
+	for _, host := range []string{ms.SDPIP, ms.IP} {
+		if host != "" {
+			ips = append(ips, host)
+		}
+	}
+	rtcPort, portRange := d.mediaPorts(ms)
 	req := zlm.SetServerConfigRequest{
 		RtcExternIP: new(strings.Join(ips, ",")),
 
@@ -223,75 +183,68 @@ func (d *ZLMDriver) Setup(ctx context.Context, ms *MediaServer, webhookURL strin
 		// 移除默认的 "record" 目录层级，简化路径结构
 		RecordAppName:    new(""),
 		RecordFastStart:  new("1"), // moov 写在开头，便于流式播放
-		RecordEnableFmp4: new("0"), // 启用 fMP4 格式，HLS.js 可直接播放
+		RecordEnableFmp4: new("0"), // 保持普通 MP4 文件，直播 HLS 单独启用 fMP4。
 	}
 	if rtcPort != "" {
-		req.RtcPort = &rtcPort
-		req.RtcTCPPort = &rtcPort
+		req.RtcPort, req.RtcTCPPort = &rtcPort, &rtcPort
 	}
+	return req
+}
 
-	// 为什么: rtc.port / rtc.tcpPort 被 SetServerConfig 修改后只更新内存配置, 不会重新 bind UDP/TCP 套接字;
-	// 若 ZLM 当前监听端口与目标不一致(常见于首次把默认 8000 改成 RTP 段首位 20000), 必须重启 ZLM 进程后
-	// 新端口才会生效, 否则 WebRTC 的 ICE 会因目标 candidate 端口无人监听而长时间 checking 最终 failed。
-	// 这里仅在端口真实变更时触发一次重启, 常规热重启不受影响。
-	needRestart := false
-	var currentRtcPort string
-	if cfg, cerr := engine.GetServerConfig(); cerr == nil && len(cfg.Data) > 0 {
-		currentRtcPort = cfg.Data[0].RtcPort
+func (d *ZLMDriver) Setup(ctx context.Context, ms *MediaServer, webhookURL string) error {
+	engine := d.withConfig(ms)
+	req := d.serverSettings(ms, webhookURL)
+	// 旧端口读取失败不阻止更新，但不能据此推断需要重启。
+	var before string
+	if snapshot, err := engine.GetServerConfig(); err == nil && len(snapshot.Data) > 0 {
+		before = snapshot.Data[0].RtcPort
 	}
-
-	resp, err := engine.SetServerConfig(&req)
+	applied, err := engine.SetServerConfig(&req)
 	if err != nil {
 		return err
 	}
-	slog.Info("ZLM 服务节点配置设置成功", "changed", resp.Changed)
-
-	if rtcPort != "" && currentRtcPort != "" && currentRtcPort != rtcPort {
-		needRestart = true
+	slog.Info("ZLM 服务节点配置设置成功", "changed", applied.Changed)
+	if req.RtcPort == nil || before == "" || before == *req.RtcPort {
+		return nil
 	}
-	if needRestart {
-		slog.Info("ZLM rtc.port 变更, 重启 MediaServer 以重绑 UDP/TCP 端口",
-			"from", currentRtcPort, "to", rtcPort)
-		if rerr := engine.RestartServer(); rerr != nil {
-			slog.Warn("ZLM 重启调用失败, WebRTC 可能因端口未重绑而黑屏, 请手动重启容器", "err", rerr)
-			notify.Warn("ZLM 重启调用失败, WebRTC 可能因端口未重绑而黑屏, 请手动重启容器")
-			return nil
-		}
-		waitZLMReady(ctx, engine, rtcPort)
+	target := *req.RtcPort
+	slog.Info("ZLM rtc.port 变更, 重启 MediaServer 以重绑 UDP/TCP 端口", "from", before, "to", target)
+	if err := engine.RestartServer(); err != nil {
+		const warning = "ZLM 重启调用失败, WebRTC 可能因端口未重绑而黑屏, 请手动重启容器"
+		slog.Warn(warning, "err", err)
+		notify.Warn(warning)
+		return nil
 	}
+	waitZLMReady(ctx, engine, target)
 	return nil
 }
 
-// waitZLMReady 轮询 ZLM 进程恢复并确认 rtc.port 已被新端口接管。
-//
-// 为什么: restartServer 接口是异步的, 重启后进程有 1~3s 不可达窗口, 直接返回会让调用方误以为配置已生效;
-// 循环探测 GetServerConfig 直到拿到预期 rtc.port 或总超时(10s), 给后续依赖 ZLM 的逻辑一个稳定的起点。
+// 重启异步完成，每次请求结束后留出半秒恢复时间。
 func waitZLMReady(ctx context.Context, engine zlm.Engine, expectRtcPort string) {
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
+	started := time.Now()
+	timer := time.NewTimer(500 * time.Millisecond)
+	defer timer.Stop()
+	for time.Since(started) < 10*time.Second {
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(500 * time.Millisecond):
-		}
-		cfg, err := engine.GetServerConfig()
-		if err != nil || len(cfg.Data) == 0 {
-			continue
-		}
-		if cfg.Data[0].RtcPort == expectRtcPort {
-			slog.Info("ZLM 重启就绪, rtc.port 已生效", "rtc.port", expectRtcPort)
-			return
+		case <-timer.C:
+			result, err := engine.GetServerConfig()
+			if err == nil && len(result.Data) > 0 && result.Data[0].RtcPort == expectRtcPort {
+				slog.Info("ZLM 重启就绪, rtc.port 已生效", "rtc.port", expectRtcPort)
+				return
+			}
+			timer.Reset(500 * time.Millisecond)
 		}
 	}
+
 	slog.Warn("等待 ZLM 重启就绪超时, 建议检查容器状态", "expect_rtc_port", expectRtcPort)
 	notify.Warn(fmt.Sprintf("等待 ZLM 重启就绪超时 (期望 rtc.port=%s), 建议检查容器状态", expectRtcPort))
 }
 
 func (d *ZLMDriver) Ping(ctx context.Context, ms *MediaServer) error {
-	// 使用 getApiList 或简单的获取配置来探测是否存活
-	engine := d.withConfig(ms)
-	// 可以使用更轻量级的接口，这里暂时复用 GetServerConfig
-	_, err := engine.GetServerConfig()
+	client := d.withConfig(ms)
+	_, err := client.GetServerConfig()
 	return err
 }
 
@@ -360,17 +313,13 @@ func (d *ZLMDriver) GetSnapshot(ctx context.Context, ms *MediaServer, req *GetSn
 
 // GetMediaInfo 获取指定流的详细音视频轨道信息
 func (d *ZLMDriver) GetMediaInfo(ctx context.Context, ms *MediaServer, app, stream string) ([]zlm.MediaItem, error) {
-	engine := d.withConfig(ms)
-	resp, err := engine.GetMediaInfoContext(ctx, zlm.GetMediaInfoRequest{
-		Schema: "rtsp",
-		Vhost:  "__defaultVhost__",
-		App:    app,
-		Stream: stream,
-	})
+	query := zlm.GetMediaInfoRequest{App: app, Stream: stream, Vhost: "__defaultVhost__", Schema: "rtsp"}
+	client := d.withConfig(ms)
+	reply, err := client.GetMediaInfoContext(ctx, query)
 	if err != nil {
 		return nil, err
 	}
-	return resp.Data, nil
+	return reply.Data, nil
 }
 
 // StartRecord 开始录制，通知 ZLM 对指定流进行 MP4 录制

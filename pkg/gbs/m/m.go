@@ -7,23 +7,25 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// 业务码用于响应正文。HTTP 映射仍可由集成方覆盖。
 const (
-	StatusSucc      = "0"
 	StatusAuthERR   = "1000"
 	StatusDBERR     = "1001"
 	StatusParamsERR = "1002"
 	StatusSysERR    = "1003"
-
-	StreamTypePull = "pull"
-	StreamTypePush = "push"
+	StatusSucc      = "0"
+	DeviceStatusON  = "ON"
+	DeviceStatusOFF = "OFF"
+	StreamTypePush  = "push"
+	StreamTypePull  = "pull"
 )
 
 var CC = map[string]int{
-	StatusSucc:      http.StatusOK,
+	StatusAuthERR:   http.StatusUnauthorized,
 	StatusDBERR:     http.StatusServiceUnavailable,
 	StatusParamsERR: http.StatusBadRequest,
-	StatusAuthERR:   http.StatusUnauthorized,
 	StatusSysERR:    http.StatusInternalServerError,
+	StatusSucc:      http.StatusOK,
 }
 
 type Response struct {
@@ -33,48 +35,25 @@ type Response struct {
 }
 
 func JsonResponse(c *gin.Context, code string, data any) {
-	switch d := data.(type) {
-	case error:
-		data = d.Error()
+	out := Response{Code: code, MsgID: c.GetString("msgid"), Data: data}
+	if cause, ok := data.(error); ok {
+		out.Data = cause.Error()
 	}
-	c.JSON(CC[code], Response{MsgID: c.GetString("msgid"), Code: code, Data: data})
+	c.JSON(CC[code], out)
 }
 
-const (
-	DeviceStatusON  = "ON"
-	DeviceStatusOFF = "OFF"
-	defaultLimit    = 20
-	defaultSort     = "-addtime"
-)
-
-func GetLimit(c *gin.Context) int {
-	value := c.Query("limit")
-	if value == "" {
-		return defaultLimit
+func pageNumber(c *gin.Context, key string, fallback int) int {
+	n, err := strconv.Atoi(c.Query(key))
+	if err != nil {
+		return fallback
 	}
-	if d, e := strconv.Atoi(value); e == nil {
-		return d
-	} else {
-		return defaultLimit
-	}
+	return n
 }
-
+func GetSkip(c *gin.Context) int  { return pageNumber(c, "skip", 0) }
+func GetLimit(c *gin.Context) int { return pageNumber(c, "limit", 20) }
 func GetSort(c *gin.Context) string {
-	value := c.Query("sort")
-	if value == "" {
-		return defaultSort
+	if sort := c.Query("sort"); sort != "" {
+		return sort
 	}
-	return value
-}
-
-func GetSkip(c *gin.Context) int {
-	value := c.Query("skip")
-	if value == "" {
-		return 0
-	}
-	if d, e := strconv.Atoi(value); e == nil {
-		return d
-	} else {
-		return 0
-	}
+	return "-addtime"
 }

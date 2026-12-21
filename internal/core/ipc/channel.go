@@ -2,12 +2,14 @@
 package ipc
 
 import (
+	"cmp"
 	"context"
+	"fmt"
 	"log/slog"
-	"strconv"
 	"strings"
 
 	"github.com/icedeng/VisionNexus/internal/core/bz"
+	"github.com/icedeng/VisionNexus/internal/core/records"
 	"github.com/icedeng/VisionNexus/internal/data/dbexpr"
 	"github.com/ixugo/goddd/pkg/orm"
 	"github.com/ixugo/goddd/pkg/reason"
@@ -28,59 +30,45 @@ type ChannelStorer interface {
 	Session(ctx context.Context, changeFns ...func(*gorm.DB) error) error
 }
 
-// FindChannel Paginated search
-func (c *Core) FindChannel(ctx context.Context, in *FindChannelInput) ([]*Channel, int64, error) {
-	items := make([]*Channel, 0)
-
-	query := orm.NewQuery(1)
-	query.OrderBy("channel_id,created_at DESC")
-
-	switch true {
-	case in.DID != "":
-		query.Where("did=?", in.DID)
-	case in.DeviceID != "":
-		query.Where("device_id = ?", in.DeviceID)
+// 只有显式的小写布尔值参与筛选，其他输入沿用未筛选语义。
+func filterFlag(q *orm.Query, condition, value string) {
+	if value == "true" || value == "false" {
+		q.Where(condition, value == "true")
 	}
-	if in.Key != "" {
-		if strings.HasPrefix(in.Key, bz.IDPrefixGBChannel) ||
-			strings.HasPrefix(in.Key, bz.IDPrefixRTMP) ||
-			strings.HasPrefix(in.Key, bz.IDPrefixRTSP) {
-			query.Where("id=?", in.Key)
+}
+
+func channelFilters(in *FindChannelInput) []orm.QueryOption {
+	q := orm.NewQuery(9).OrderBy("channel_id,created_at DESC")
+	if in.DID != "" {
+		q.Where("did=?", in.DID)
+	} else if in.DeviceID != "" {
+		q.Where("device_id = ?", in.DeviceID)
+	}
+	if key := in.Key; key != "" {
+		if strings.HasPrefix(key, bz.IDPrefixGBChannel) || bz.IsStreamID(key) {
+			q.Where("id=?", key)
 		} else {
-			query.Where("channel_id like ? OR name like ? OR app like ? OR stream like ?",
-				"%"+in.Key+"%", "%"+in.Key+"%", "%"+in.Key+"%", "%"+in.Key+"%")
+			pattern := "%" + key + "%"
+			q.Where("channel_id like ? OR name like ? OR app like ? OR stream like ?", pattern, pattern, pattern, pattern)
 		}
 	}
-
-	if in.IsOnline == "true" || in.IsOnline == "false" {
-		isOnline, _ := strconv.ParseBool(in.IsOnline)
-		query.Where("is_online = ?", isOnline)
+	filterFlag(q, "is_online = ?", in.IsOnline)
+	filterFlag(q, "is_playing = ?", in.IsPlaying)
+	for _, field := range []struct{ condition, value string }{{"type = ?", in.Type}, {"app = ?", in.App}, {"stream = ?", in.Stream}} {
+		if field.value != "" {
+			q.Where(field.condition, field.value)
+		}
 	}
-	if in.IsPlaying == "true" || in.IsPlaying == "false" {
-		isPlaying, _ := strconv.ParseBool(in.IsPlaying)
-		query.Where("is_playing = ?", isPlaying)
-	}
+	return q.Encode()
+}
 
-	// 按类型过滤
-	if in.Type != "" {
-		query.Where("type = ?", in.Type)
-	}
-
-	// 按 app 过滤
-	if in.App != "" {
-		query.Where("app = ?", in.App)
-	}
-
-	// 按 stream 过滤
-	if in.Stream != "" {
-		query.Where("stream = ?", in.Stream)
-	}
-
-	total, err := c.store.Channel().List(ctx, &items, in, query.Encode()...)
+func (c *Core) FindChannel(ctx context.Context, in *FindChannelInput) ([]*Channel, int64, error) {
+	rows := []*Channel{}
+	count, err := c.store.Channel().List(ctx, &rows, in, channelFilters(in)...)
 	if err != nil {
-		return nil, 0, reason.ErrDB.Withf(`Find err[%s]`, err.Error())
+		return nil, 0, reason.ErrDB.Withf("Find err[%s]", err.Error())
 	}
-	return items, total, nil
+	return rows, count, nil
 }
 
 // ListChannels 是升级后的命名入口，保留 FindChannel 以兼容现有调用。
@@ -88,23 +76,55 @@ func (c *Core) ListChannels(ctx context.Context, in *FindChannelInput) ([]*Chann
 	return c.FindChannel(ctx, in)
 }
 
-// GetChannel Query a single object
 func (c *Core) GetChannel(ctx context.Context, id string) (*Channel, error) {
-	var out Channel
-	if err := c.store.Channel().Get(ctx, &out, orm.Where("id=?", id)); err != nil {
-		if orm.IsErrRecordNotFound(err) {
-			return nil, reason.ErrNotFound.Withf(`Get err[%s]`, err.Error())
+	return records.One(ctx, c.store.Channel(), orm.Where("id=?", id))
+}
+
+// 为已有设备添加通道时，在通道创建成功后增加计数。新创建设备的初始计数已为 1。
+func (c *Core) channelParent(ctx context.Context, in *AddChannelInput) (string, error) {
+	if in.DeviceID != "" {
+		parent := new(Device)
+		err := c.store.Device().Get(ctx, parent, orm.Where("id=?", in.DeviceID))
+		switch {
+		case err == nil:
+			return parent.ID, nil
+		case orm.IsErrRecordNotFound(err):
+			return "", reason.ErrNotFound.SetMsg("设备不存在")
+		default:
+			return "", reason.ErrDB.Withf("Get device err[%s]", err.Error())
 		}
-		return nil, reason.ErrDB.Withf(`Get err[%s]`, err.Error())
 	}
-	return &out, nil
+	if in.DeviceName == "" {
+		return "", reason.ErrBadRequest.SetMsg("device_id 或 device_name 必须提供其一")
+	}
+	id := c.uniqueID.UniqueID(getDevicePrefix(in.Type))
+	parent := &Device{ID: id, DeviceID: id, Type: in.Type, Name: in.DeviceName, Channels: 1, IsOnline: true}
+	if err := c.store.Device().Create(ctx, parent); err != nil {
+		return "", reason.ErrDB.Withf("Add device err[%s]", err.Error())
+	}
+	return parent.ID, nil
+}
+
+func (c *Core) adjustChannelCount(ctx context.Context, id string, added bool) {
+	change := func(d *Device) error {
+		if added {
+			d.Channels++
+		} else if d.Channels > 0 {
+			d.Channels--
+		}
+		return nil
+	}
+	err := c.store.Device().Update(ctx, new(Device), change, orm.Where("id=?", id))
+	if err != nil {
+		slog.WarnContext(ctx, "更新设备通道计数失败", "deviceID", id, "err", err)
+	}
 }
 
 // AddChannel 添加 RTMP/RTSP 通道，支持自动创建虚拟设备
 // RTMP/RTSP: 支持自定义 app 和 stream，但禁止使用 app=rtp（rtp 专用于 GB28181）
 func (c *Core) AddChannel(ctx context.Context, in *AddChannelInput) (*Channel, error) {
 	// 仅支持 RTMP/RTSP 类型
-	if in.Type != TypeRTMP && in.Type != TypeRTSP {
+	if !bz.IsStreamType(in.Type) {
 		return nil, reason.ErrBadRequest.SetMsg("仅支持 RTMP/RTSP 类型通道")
 	}
 
@@ -118,65 +138,17 @@ func (c *Core) AddChannel(ctx context.Context, in *AddChannelInput) (*Channel, e
 		return nil, reason.ErrBadRequest.SetMsg("app=rtp 为 GB28181 专用，RTMP/RTSP 不可使用")
 	}
 
-	var deviceID string
-
-	var needUpdateChannelCount bool // 是否需要更新设备的通道计数
-
-	// 设备处理逻辑
-	if in.DeviceID != "" {
-		// 有 device_id，检查设备是否存在
-		var dev Device
-		if err := c.store.Device().Get(ctx, &dev, orm.Where("id=?", in.DeviceID)); err != nil {
-			if orm.IsErrRecordNotFound(err) {
-				return nil, reason.ErrNotFound.SetMsg("设备不存在")
-			}
-			return nil, reason.ErrDB.Withf(`Get device err[%s]`, err.Error())
-		}
-		deviceID = dev.ID
-		needUpdateChannelCount = true // 关联已有设备需要更新计数
-	} else if in.DeviceName != "" {
-		// 没有 device_id，但有 device_name，创建新设备
-		newDev := Device{
-			Name:     in.DeviceName,
-			Type:     in.Type,
-			IsOnline: true,
-			Channels: 1,
-		}
-		newDev.ID = c.uniqueID.UniqueID(getDevicePrefix(in.Type))
-		newDev.DeviceID = newDev.ID
-
-		if err := c.store.Device().Create(ctx, &newDev); err != nil {
-			return nil, reason.ErrDB.Withf(`Add device err[%s]`, err.Error())
-		}
-		deviceID = newDev.ID
-	} else {
-		// 既没有 device_id 也没有 device_name
-		return nil, reason.ErrBadRequest.SetMsg("device_id 或 device_name 必须提供其一")
+	existing := in.DeviceID != ""
+	parent, err := c.channelParent(ctx, in)
+	if err != nil {
+		return nil, err
 	}
-
-	// 创建通道
-	out := Channel{
-		DID:    deviceID,
-		Name:   in.Name,
-		Type:   in.Type,
-		Config: in.Config,
-	}
+	out := Channel{DID: parent, Type: in.Type, Name: in.Name, Config: in.Config}
 	out.ID = GenerateChannelID(&out, c.uniqueID)
-
-	// RTMP/RTSP 通道：支持自定义 app 和 stream，若未指定则使用默认值
-	switch in.Type {
-	case TypeRTMP:
-		out.App = in.App
-		if out.App == "" {
-			out.App = "push"
-		}
-		out.Stream = in.Stream
-		if out.Stream == "" {
-			out.Stream = out.ID
-		}
-	case TypeRTSP:
-		out.App = "pull"
-		out.Stream = out.ID
+	out.App, out.Stream = "pull", out.ID
+	if in.Type == TypeRTMP {
+		out.App = cmp.Or(in.App, "push")
+		out.Stream = cmp.Or(in.Stream, out.ID)
 	}
 
 	if err := c.store.Channel().Create(ctx, &out); err != nil {
@@ -187,29 +159,11 @@ func (c *Core) AddChannel(ctx context.Context, in *AddChannelInput) (*Channel, e
 	}
 
 	// 更新设备的通道计数
-	if needUpdateChannelCount {
-		var dev Device
-		if err := c.store.Device().Update(ctx, &dev, func(d *Device) error {
-			d.Channels++
-			return nil
-		}, orm.Where("id=?", deviceID)); err != nil {
-			slog.WarnContext(ctx, "更新设备通道计数失败", "deviceID", deviceID, "err", err)
-		}
+	if existing {
+		c.adjustChannelCount(ctx, parent, true)
 	}
 
 	return &out, nil
-}
-
-// getDevicePrefix 根据类型获取设备 ID 前缀
-func getDevicePrefix(t string) string {
-	switch t {
-	case TypeRTMP:
-		return bz.IDPrefixRTMP
-	case TypeRTSP:
-		return bz.IDPrefixRTSP
-	default:
-		return bz.IDPrefixGB
-	}
 }
 
 // EditChannel Update object information
@@ -245,104 +199,56 @@ func (c *Core) DelChannel(ctx context.Context, id string) (*Channel, error) {
 
 	// 更新设备的通道计数（-1）
 	if out.DID != "" {
-		var dev Device
-		if err := c.store.Device().Update(ctx, &dev, func(d *Device) error {
-			if d.Channels > 0 {
-				d.Channels--
-			}
-			return nil
-		}, orm.Where("id=?", out.DID)); err != nil {
-			slog.WarnContext(ctx, "更新设备通道计数失败", "deviceID", out.DID, "err", err)
+		c.adjustChannelCount(ctx, out.DID, false)
+	}
+	return &out, nil
+}
+
+func (c *Core) editByID(ctx context.Context, id string, apply func(*Channel)) (*Channel, error) {
+	row := new(Channel)
+	err := c.store.Channel().Update(ctx, row, func(ch *Channel) error { apply(ch); return nil }, orm.Where("id=?", id))
+	if err != nil {
+		return nil, reason.ErrDB.Withf("Edit err[%s]", err.Error())
+	}
+	return row, nil
+}
+
+func (c *Core) SetRecordMode(ctx context.Context, id, mode string) (*Channel, error) {
+	return c.editByID(ctx, id, func(ch *Channel) { ch.Ext.RecordMode = mode })
+}
+
+// 依次尝试旧流标识和通道 ID。首个条件失败时沿用历史回退规则，以最后一次结果为准。
+func (c *Core) lookupChannel(ctx context.Context, missing string, filters ...orm.QueryOption) (*Channel, error) {
+	row := new(Channel)
+	var err error
+	for _, filter := range filters {
+		err = c.store.Channel().Get(ctx, row, filter)
+		if err == nil {
+			return row, nil
 		}
 	}
-
-	return &out, nil
-}
-
-// SetRecordMode 设置通道的录像模式，支持 always/none 两种模式
-func (c *Core) SetRecordMode(ctx context.Context, channelID string, mode string) (*Channel, error) {
-	var out Channel
-	if err := c.store.Channel().Update(ctx, &out, func(b *Channel) error {
-		b.Ext.RecordMode = mode
-		return nil
-	}, orm.Where("id=?", channelID)); err != nil {
-		return nil, reason.ErrDB.Withf(`Edit err[%s]`, err.Error())
+	if orm.IsErrRecordNotFound(err) {
+		return nil, reason.ErrNotFound.Withf("%s", missing)
 	}
-	return &out, nil
+	return nil, reason.ErrDB.Withf("Get err[%s]", err.Error())
 }
-
-// GetChannelByAppStream 通过 app 和 stream 获取通道
+func missingStream(app, stream string) string {
+	return fmt.Sprintf("Channel not found app[%s] stream[%s]", app, stream)
+}
 func (c *Core) GetChannelByAppStream(ctx context.Context, app, stream string) (*Channel, error) {
-	var out Channel
-	if err := c.store.Channel().Get(ctx, &out, orm.Where("app=? AND stream=?", app, stream)); err != nil {
-		if orm.IsErrRecordNotFound(err) {
-			return nil, reason.ErrNotFound.Withf(`Channel not found app[%s] stream[%s]`, app, stream)
-		}
-		return nil, reason.ErrDB.Withf(`Get err[%s]`, err.Error())
-	}
-	return &out, nil
+	return c.lookupChannel(ctx, missingStream(app, stream), orm.Where("app=? AND stream=?", app, stream))
 }
-
-// GetChannelByAppStreamOrID 通过 app+stream 或 id=stream 获取通道
-// 用于 ZLM 回调时识别通道：先按 app+stream 查找，查不到再按 id=stream 查找
-// 支持自定义 app/stream 的 RTMP/RTSP 通道以及使用默认 ID 作为 stream 的旧通道
 func (c *Core) GetChannelByAppStreamOrID(ctx context.Context, app, stream string) (*Channel, error) {
-	var out Channel
-	// 先按 app+stream 查找
-	if err := c.store.Channel().Get(ctx, &out, orm.Where("app=? AND stream=?", app, stream)); err == nil {
-		return &out, nil
-	}
-	// 再按 id=stream 查找（兼容旧逻辑）
-	if err := c.store.Channel().Get(ctx, &out, orm.Where("id=?", stream)); err != nil {
-		if orm.IsErrRecordNotFound(err) {
-			return nil, reason.ErrNotFound.Withf(`Channel not found app[%s] stream[%s]`, app, stream)
-		}
-		return nil, reason.ErrDB.Withf(`Get err[%s]`, err.Error())
-	}
-	return &out, nil
+	return c.lookupChannel(ctx, missingStream(app, stream), orm.Where("app=? AND stream=?", app, stream), orm.Where("id=?", stream))
 }
-
-// GetChannelByStream 通过 stream ID 获取通道
-// 先按 stream 字段查找，找不到再按 ID 查找
 func (c *Core) GetChannelByStream(ctx context.Context, stream string) (*Channel, error) {
-	var out Channel
-	// 先按 stream 字段查找
-	if err := c.store.Channel().Get(ctx, &out, orm.Where("stream=?", stream)); err == nil {
-		return &out, nil
-	}
-	// 再按 ID 查找
-	if err := c.store.Channel().Get(ctx, &out, orm.Where("id=?", stream)); err != nil {
-		if orm.IsErrRecordNotFound(err) {
-			return nil, reason.ErrNotFound.Withf(`Channel not found stream[%s]`, stream)
-		}
-		return nil, reason.ErrDB.Withf(`Get err[%s]`, err.Error())
-	}
-	return &out, nil
+	return c.lookupChannel(ctx, fmt.Sprintf("Channel not found stream[%s]", stream), orm.Where("stream=?", stream), orm.Where("id=?", stream))
 }
-
-// EditChannelConfig 更新通道的流配置（用于 Hook 回调更新状态）
 func (c *Core) EditChannelConfig(ctx context.Context, id string, fn func(*StreamConfig)) (*Channel, error) {
-	var out Channel
-	if err := c.store.Channel().Update(ctx, &out, func(b *Channel) error {
-		fn(&b.Config)
-		return nil
-	}, orm.Where("id=?", id)); err != nil {
-		return nil, reason.ErrDB.Withf(`Edit err[%s]`, err.Error())
-	}
-	return &out, nil
+	return c.editByID(ctx, id, func(ch *Channel) { fn(&ch.Config) })
 }
-
-// EditChannelConfigAndOnline 更新通道的流配置和在线状态
-func (c *Core) EditChannelConfigAndOnline(ctx context.Context, id string, isOnline bool, fn func(*StreamConfig)) (*Channel, error) {
-	var out Channel
-	if err := c.store.Channel().Update(ctx, &out, func(b *Channel) error {
-		b.IsOnline = isOnline
-		fn(&b.Config)
-		return nil
-	}, orm.Where("id=?", id)); err != nil {
-		return nil, reason.ErrDB.Withf(`Edit err[%s]`, err.Error())
-	}
-	return &out, nil
+func (c *Core) EditChannelConfigAndOnline(ctx context.Context, id string, online bool, fn func(*StreamConfig)) (*Channel, error) {
+	return c.editByID(ctx, id, func(ch *Channel) { ch.IsOnline = online; fn(&ch.Config) })
 }
 
 func (c *Core) UpdateChannelConfigAndOnline(ctx context.Context, id string, isOnline bool, fn func(*StreamConfig)) (*Channel, error) {
@@ -353,84 +259,61 @@ func (c *Core) BatchOfflineRTMP(ctx context.Context) error {
 	return c.store.Channel().BatchEdit(ctx, "is_online", false, orm.Where("type=?", TypeRTMP))
 }
 
-// EditChannelConfigByAppStream 通过 app+stream 更新通道配置
+func (c *Core) editStreamConfig(ctx context.Context, app, stream string, online *bool, fn func(*StreamConfig)) (*Channel, error) {
+	row := new(Channel)
+	change := func(ch *Channel) error {
+		if online != nil {
+			ch.IsOnline = *online
+		}
+		fn(&ch.Config)
+		return nil
+	}
+	err := c.store.Channel().Update(ctx, row, change, orm.Where("app=? AND stream=?", app, stream))
+	if err == nil {
+		return row, nil
+	}
+	if orm.IsErrRecordNotFound(err) {
+		return nil, reason.ErrNotFound.Withf("%s", missingStream(app, stream))
+	}
+	return nil, reason.ErrDB.Withf("Edit err[%s]", err.Error())
+}
 func (c *Core) EditChannelConfigByAppStream(ctx context.Context, app, stream string, fn func(*StreamConfig)) (*Channel, error) {
-	var out Channel
-	if err := c.store.Channel().Update(ctx, &out, func(b *Channel) error {
-		fn(&b.Config)
-		return nil
-	}, orm.Where("app=? AND stream=?", app, stream)); err != nil {
-		if orm.IsErrRecordNotFound(err) {
-			return nil, reason.ErrNotFound.Withf(`Channel not found app[%s] stream[%s]`, app, stream)
-		}
-		return nil, reason.ErrDB.Withf(`Edit err[%s]`, err.Error())
-	}
-	return &out, nil
+	return c.editStreamConfig(ctx, app, stream, nil, fn)
 }
-
-// EditChannelConfigAndOnlineByAppStream 通过 app+stream 更新通道配置和在线状态
-func (c *Core) EditChannelConfigAndOnlineByAppStream(ctx context.Context, app, stream string, isOnline bool, fn func(*StreamConfig)) (*Channel, error) {
-	var out Channel
-	if err := c.store.Channel().Update(ctx, &out, func(b *Channel) error {
-		b.IsOnline = isOnline
-		fn(&b.Config)
-		return nil
-	}, orm.Where("app=? AND stream=?", app, stream)); err != nil {
-		if orm.IsErrRecordNotFound(err) {
-			return nil, reason.ErrNotFound.Withf(`Channel not found app[%s] stream[%s]`, app, stream)
-		}
-		return nil, reason.ErrDB.Withf(`Edit err[%s]`, err.Error())
-	}
-	return &out, nil
+func (c *Core) EditChannelConfigAndOnlineByAppStream(ctx context.Context, app, stream string, online bool, fn func(*StreamConfig)) (*Channel, error) {
+	return c.editStreamConfig(ctx, app, stream, &online, fn)
 }
-
-// EditChannelPlaying 更新通道播放状态
-// 任何协议的流被播放或停止播放时都需要更新此状态
-func (c *Core) EditChannelPlaying(ctx context.Context, stream string, isPlaying bool) (*Channel, error) {
-	var out Channel
-	// 先按 stream 字段查找，再按 ID 查找
-	if err := c.store.Channel().Update(ctx, &out, func(b *Channel) error {
-		b.IsPlaying = isPlaying
-		return nil
-	}, orm.Where("stream=?", stream)); err == nil {
-		return &out, nil
-	}
-	if err := c.store.Channel().Update(ctx, &out, func(b *Channel) error {
-		b.IsPlaying = isPlaying
-		return nil
-	}, orm.Where("id=?", stream)); err != nil {
-		if orm.IsErrRecordNotFound(err) {
-			return nil, reason.ErrNotFound.Withf(`Channel not found stream[%s]`, stream)
+func (c *Core) editPlayback(ctx context.Context, stream string, online *bool, playing bool) (*Channel, error) {
+	row := new(Channel)
+	change := func(ch *Channel) error {
+		if online != nil {
+			ch.IsOnline = *online
 		}
-		return nil, reason.ErrDB.Withf(`Edit err[%s]`, err.Error())
+		ch.IsPlaying = playing
+		return nil
 	}
-	return &out, nil
+	var err error
+	for _, condition := range []string{"stream=?", "id=?"} {
+		err = c.store.Channel().Update(ctx, row, change, orm.Where(condition, stream))
+		if err == nil {
+			return row, nil
+		}
+	}
+	if orm.IsErrRecordNotFound(err) {
+		return nil, reason.ErrNotFound.Withf("Channel not found stream[%s]", stream)
+	}
+	return nil, reason.ErrDB.Withf("Edit err[%s]", err.Error())
+}
+func (c *Core) EditChannelPlaying(ctx context.Context, stream string, playing bool) (*Channel, error) {
+	return c.editPlayback(ctx, stream, nil, playing)
 }
 
 func (c *Core) UpdateChannelPlaying(ctx context.Context, stream string, isPlaying bool) (*Channel, error) {
 	return c.EditChannelPlaying(ctx, stream, isPlaying)
 }
 
-// EditChannelOnlineAndPlaying 更新通道在线状态和播放状态
-// 流注销时需要同时更新 IsOnline 和 IsPlaying
-func (c *Core) EditChannelOnlineAndPlaying(ctx context.Context, stream string, isOnline, isPlaying bool) (*Channel, error) {
-	var out Channel
-	editFn := func(b *Channel) error {
-		b.IsOnline = isOnline
-		b.IsPlaying = isPlaying
-		return nil
-	}
-	// 先按 stream 字段查找，再按 ID 查找
-	if err := c.store.Channel().Update(ctx, &out, editFn, orm.Where("stream=?", stream)); err == nil {
-		return &out, nil
-	}
-	if err := c.store.Channel().Update(ctx, &out, editFn, orm.Where("id=?", stream)); err != nil {
-		if orm.IsErrRecordNotFound(err) {
-			return nil, reason.ErrNotFound.Withf(`Channel not found stream[%s]`, stream)
-		}
-		return nil, reason.ErrDB.Withf(`Edit err[%s]`, err.Error())
-	}
-	return &out, nil
+func (c *Core) EditChannelOnlineAndPlaying(ctx context.Context, stream string, online, playing bool) (*Channel, error) {
+	return c.editPlayback(ctx, stream, &online, playing)
 }
 
 func (c *Core) UpdateChannelOnlineAndPlaying(ctx context.Context, stream string, isOnline, isPlaying bool) (*Channel, error) {

@@ -178,23 +178,6 @@ func ApplyGBVersionProfile(device *ipc.Device) GBProtocolVersion {
 	return version
 }
 
-// resolveHost 将配置的 Host 解析成可用于 SIP 头的地址。
-// 保留域名解析失败时的原始值，避免因 DNS 临时异常阻断 INVITE 构造。
-func resolveHost(host string) string {
-	if host == "" {
-		return ""
-	}
-	if net.ParseIP(host) != nil {
-		return host
-	}
-	addrs, err := net.LookupHost(host)
-	if err != nil || len(addrs) == 0 {
-		slog.Warn("resolveHost failed, fallback to raw host", "host", host, "err", err)
-		return host
-	}
-	return addrs[0]
-}
-
 // NewServer 保留原有构造签名，兼容直接集成 gbs 包的调用方。
 func NewServer(cfg *conf.Bootstrap, store ipc.Adapter, sc sms.Core) (*Server, func(), error) {
 	return newServer(context.Background(), cfg, store, sc, nil, nil)
@@ -739,84 +722,42 @@ func sameOfflineSnapshotLocked(current *Device, expected deviceRuntimeState) boo
 		current.LastKeepaliveAt.Equal(expected.LastKeepaliveAt)
 }
 
-// MODDEBUG MODDEBUG
 var MODDEBUG = "DEBUG"
 
-// ActiveDevices 记录当前活跃设备，请求播放时设备必须处于活跃状态
-type ActiveDevices struct {
-	sync.Map
-}
+type ActiveDevices struct{ sync.Map }
 
-// Get Get
 func (a *ActiveDevices) Get(key string) (Devices, bool) {
-	if v, ok := a.Load(key); ok {
-		return v.(Devices), ok
+	value, exists := a.Load(key)
+	if !exists {
+		return Devices{}, false
 	}
-	return Devices{}, false
+	return value.(Devices), true
 }
 
-var _activeDevices ActiveDevices
-
-// 系统运行信息
 var (
-	_sysinfo *m.SysInfo
-	config   *m.Config
+	config         *m.Config
+	_sysinfo       *m.SysInfo
+	_activeDevices ActiveDevices
 )
 
+// LoadSYSInfo 仅供旧接入方使用。正常启动使用 NewServer 的配置与运行状态。
 func LoadSYSInfo() {
 	config = m.MConfig
-	_activeDevices = ActiveDevices{sync.Map{}}
-
-	StreamList = streamsList{Response: &sync.Map{}, Succ: &sync.Map{}}
-	RecordList = apiRecordList{items: map[string]*apiRecordItem{}, l: sync.RWMutex{}}
-
-	// init sysinfo
-	// _sysinfo = &m.SysInfo{}
-	// if err := db.Get(db.DBClient, _sysinfo); err != nil {
-	// 	if db.RecordNotFound(err) {
-	// 		//  初始不存在
-	// 		_sysinfo = m.DefaultInfo()
-
-	// 		if err = db.Create(db.DBClient, _sysinfo); err != nil {
-	// 			// logrus.Fatalf("1 init sysinfo err:%v", err)
-	// 		}
-	// 	} else {
-	// 		// logrus.Fatalf("2 init sysinfo err:%v", err)
-	// 	}
-	// }
-	m.MConfig.GB28181 = _sysinfo
-
-	// uri, _ := sip.ParseSipURI(fmt.Sprintf("sip:%s@%s", _sysinfo.LID, _sysinfo.Region))
-	_serverDevices = Devices{
-		DeviceID: _sysinfo.LID,
-		// Region:   _sysinfo.Region,
-		addr: &sip.Address{
-			DisplayName: sip.String{Str: "sipserver"},
-			// URI:         &uri,
-			Params: sip.NewParams(),
-		},
-	}
-
-	// init media
-	url, err := url.Parse(config.Media.RTP)
-	if err != nil {
-		// logrus.Fatalf("media rtp url error,url:%s,err:%v", config.Media.RTP, err)
-	}
-	ipaddr, err := net.ResolveIPAddr("ip", url.Hostname())
-	if err != nil {
-		// logrus.Fatalf("media rtp url error,url:%s,err:%v", config.Media.RTP, err)
-	}
-	_sysinfo.MediaServerRtpIP = ipaddr.IP
-	_sysinfo.MediaServerRtpPort, _ = strconv.Atoi(url.Port())
+	_activeDevices = ActiveDevices{}
+	StreamList = streamsList{Response: new(sync.Map), Succ: new(sync.Map)}
+	RecordList = apiRecordList{items: make(map[string]*apiRecordItem)}
+	config.GB28181 = _sysinfo
+	local := &sip.Address{DisplayName: sip.String{Str: "sipserver"}, Params: sip.NewParams()}
+	_serverDevices = Devices{DeviceID: _sysinfo.LID, addr: local}
+	endpoint, _ := url.Parse(config.Media.RTP)
+	resolved, _ := net.ResolveIPAddr("ip", endpoint.Hostname())
+	_sysinfo.MediaServerRtpIP = resolved.IP
+	_sysinfo.MediaServerRtpPort, _ = strconv.Atoi(endpoint.Port())
 }
 
-// zlm接收到的ssrc为16进制。发起请求的ssrc为10进制
 func ssrc2stream(ssrc string) string {
-	if ssrc[0:1] == "0" {
-		ssrc = ssrc[1:]
-	}
-	num, _ := strconv.Atoi(ssrc)
-	return fmt.Sprintf("%08X", num)
+	value, _ := strconv.Atoi(strings.TrimPrefix(ssrc, "0"))
+	return fmt.Sprintf("%08X", value)
 }
 
 func sipResponse(tx *sip.Transaction) (*sip.Response, error) {

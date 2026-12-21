@@ -32,48 +32,34 @@ type zlmGetMediaListTracks struct {
 	FPS     int `json:"fps"`
 }
 
-// zlm 获取流列表信息
-func zlmGetMediaList(req zlmGetMediaListReq) zlmGetMediaListResp {
-	res := zlmGetMediaListResp{}
-	reqStr := "/index/api/getMediaList?secret=" + config.Media.Secret
-	if req.streamID != "" {
-		reqStr += "&stream=" + req.streamID
+// 旧设备调用只读取这组接口，节点驱动及其鉴权由媒体服务维护。
+func queryMedia(action, query string, result any) error {
+	endpoint := config.Media.RESTFUL + "/index/api/" + action + "?" + query
+	raw, err := sip.GetRequest(endpoint)
+	if err != nil || result == nil {
+		return err
 	}
-	if req.app != "" {
-		reqStr += "&app=" + req.app
-	}
-	if req.schema != "" {
-		reqStr += "&schema=" + req.schema
-	}
-	if req.vhost != "" {
-		reqStr += "&vhost=" + req.vhost
-	}
-	body, err := sip.GetRequest(config.Media.RESTFUL + reqStr)
-	if err != nil {
-		// logrus.Errorln("get stream mediaList fail,", err)
-		return res
-	}
-	if err = sip.JSONDecode(body, &res); err != nil {
-		// logrus.Errorln("get stream mediaList fail,", err)
-		return res
-	}
-	// logrus.Traceln("zlmGetMediaList ", string(body), req.streamID)
-	return res
+	return sip.JSONDecode(raw, result)
 }
 
-var zlmDeviceVFMap = map[int]string{
-	0: "H264",
-	1: "H265",
-	2: "ACC",
-	3: "G711A",
-	4: "G711U",
+func zlmGetMediaList(req zlmGetMediaListReq) (result zlmGetMediaListResp) {
+	query := "secret=" + config.Media.Secret
+	filters := [][2]string{{"stream", req.streamID}, {"app", req.app}, {"schema", req.schema}, {"vhost", req.vhost}}
+	for _, field := range filters {
+		if field[1] != "" {
+			query += "&" + field[0] + "=" + field[1]
+		}
+	}
+	_ = queryMedia("getMediaList", query, &result)
+	return
 }
 
-func transZLMDeviceVF(t int) string {
-	if v, ok := zlmDeviceVFMap[t]; ok {
-		return v
+func transZLMDeviceVF(codec int) string {
+	formats := [...]string{"H264", "H265", "ACC", "G711A", "G711U"}
+	if codec < 0 || codec >= len(formats) {
+		return "undefind"
 	}
-	return "undefind"
+	return formats[codec]
 }
 
 type rtpInfo struct {
@@ -81,56 +67,24 @@ type rtpInfo struct {
 	Exist bool `json:"exist"`
 }
 
-// 获取流在zlm上的信息
-func zlmGetMediaInfo(ssrc string) rtpInfo {
-	res := rtpInfo{}
-	body, err := sip.GetRequest(config.Media.RESTFUL + "/index/api/getRtpInfo?secret=" + config.Media.Secret + "&stream_id=" + ssrc)
-	if err != nil {
-		// logrus.Errorln("get stream rtpInfo fail,", err)
-		return res
-	}
-	if err = sip.JSONDecode(body, &res); err != nil {
-		// logrus.Errorln("get stream rtpInfo fail,", err)
-		return res
-	}
-	return res
+func zlmGetMediaInfo(id string) (result rtpInfo) {
+	_ = queryMedia("getRtpInfo", "secret="+config.Media.Secret+"&stream_id="+id, &result)
+	return
+}
+func zlmCloseStream(id string) {
+	_ = queryMedia("close_streams", "secret="+config.Media.Secret+"&stream="+id, nil)
 }
 
-// zlm 关闭流
-func zlmCloseStream(ssrc string) {
-	sip.GetRequest(config.Media.RESTFUL + "/index/api/close_streams?secret=" + config.Media.Secret + "&stream=" + ssrc)
+func recordCommand(action string, params url.Values) error {
+	var response map[string]any
+	if err := queryMedia(action, params.Encode(), &response); err != nil {
+		return err
+	}
+	// 节点可能返回字符串或数字类型的状态码。
+	if fmt.Sprint(response["code"]) == "0" {
+		return nil
+	}
+	return sip.NewError(nil, response)
 }
-
-// zlm 开始录制视频流
-func zlmStartRecord(values url.Values) error {
-	body, err := sip.GetRequest(config.Media.RESTFUL + "/index/api/startRecord?" + values.Encode())
-	if err != nil {
-		return err
-	}
-	tmp := map[string]any{}
-	err = sip.JSONDecode(body, &tmp)
-	if err != nil {
-		return err
-	}
-	if code, ok := tmp["code"]; !ok || fmt.Sprint(code) != "0" {
-		return sip.NewError(nil, tmp)
-	}
-	return nil
-}
-
-// zlm 停止录制
-func zlmStopRecord(values url.Values) error {
-	body, err := sip.GetRequest(config.Media.RESTFUL + "/index/api/stopRecord?" + values.Encode())
-	if err != nil {
-		return err
-	}
-	tmp := map[string]any{}
-	err = sip.JSONDecode(body, &tmp)
-	if err != nil {
-		return err
-	}
-	if code, ok := tmp["code"]; !ok || fmt.Sprint(code) != "0" {
-		return sip.NewError(nil, tmp)
-	}
-	return nil
-}
+func zlmStartRecord(params url.Values) error { return recordCommand("startRecord", params) }
+func zlmStopRecord(params url.Values) error  { return recordCommand("stopRecord", params) }

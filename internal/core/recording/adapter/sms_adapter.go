@@ -2,6 +2,7 @@ package adapter
 
 import (
 	"context"
+	"strings"
 
 	"github.com/icedeng/VisionNexus/internal/core/recording"
 	"github.com/icedeng/VisionNexus/internal/core/sms"
@@ -54,10 +55,8 @@ func (a *SMSAdapter) StopRecord(nodeID, vhost, app, stream string) error {
 	return err
 }
 
-// ListRecordingStreams 批量获取所有在线流的录制状态
-// 调用 ZLM getMediaList 一次获取全部流，提取 isRecordingMP4 状态
-// 默认 vhost 的 key 为 app/stream，其余 vhost 单独区分。
-func (a *SMSAdapter) ListRecordingStreams(nodeID string) (map[string]bool, error) {
+// 单路判断与定时同步使用相同的节点和媒体列表，保留驱动的错误语义。
+func (a *SMSAdapter) mediaList(nodeID string) ([]zlm.MediaItem, error) {
 	ms, err := a.smsCore.GetMediaServer(context.Background(), nodeID)
 	if err != nil {
 		return nil, err
@@ -66,16 +65,40 @@ func (a *SMSAdapter) ListRecordingStreams(nodeID string) (map[string]bool, error
 	if err != nil {
 		return nil, err
 	}
-	result := make(map[string]bool, len(resp.Data))
-	for _, item := range resp.Data {
-		key := recording.StreamKey(item.Vhost, item.App, item.Stream)
-		if item.IsRecordingMP4 {
-			result[key] = true
-		} else if _, exists := result[key]; !exists {
-			result[key] = false
+	return resp.Data, nil
+}
+
+// HasRecordingStream 在首个匹配协议处返回，不为其他流构造录像状态表。
+func (a *SMSAdapter) HasRecordingStream(nodeID, key string) (bool, error) {
+	items, err := a.mediaList(nodeID)
+	if err != nil {
+		return false, err
+	}
+	for i := range items {
+		item := &items[i]
+		// 先排除流名不符的项，避免为长流名逐条分配完整键。
+		prefix, ok := strings.CutSuffix(key, item.Stream)
+		if ok && recording.StreamKey(item.Vhost, item.App, "") == prefix {
+			return true, nil
 		}
 	}
-	return result, nil
+	return false, nil
+}
+
+// ListRecordingStreams 为定时同步保留所有在线流，包括未录制的流。
+func (a *SMSAdapter) ListRecordingStreams(nodeID string) (map[string]bool, error) {
+	items, err := a.mediaList(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	// 一个流可同时通过多种协议暴露，任一条正在录制即算在录。
+	states := make(map[string]bool, len(items))
+	for i := range items {
+		item := &items[i]
+		stream := recording.StreamKey(item.Vhost, item.App, item.Stream)
+		states[stream] = states[stream] || item.IsRecordingMP4
+	}
+	return states, nil
 }
 
 func (a *SMSAdapter) RecordingStorage(ctx context.Context, id string) (recording.NodeStorage, error) {

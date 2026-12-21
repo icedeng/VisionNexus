@@ -135,13 +135,8 @@ func (s *GBCascadeTaskRouteStore) Cleanup(ctx context.Context, cutoff time.Time,
 			return nil
 		}
 		candidates := tx.Model(new(GBCascadeTaskRouteRecord)).
-			Select("id").
-			Order("updated_at DESC, id DESC").
-			Offset(limit)
-		overflow := tx.Table("(?) AS gb_cascade_task_route_overflow", candidates).Select("id")
-		// 容量裁剪使用单条语句按当前排序删除，不能让查询后刚刷新的
-		// 活跃路由仍被陈旧 overflow ID 集合删除。派生表也避免 MySQL
-		// 拒绝从正在修改的目标表直接读取。
+			Order("updated_at DESC, id DESC")
+		overflow := retentionOverflowIDs(tx, candidates, limit)
 		return tx.Where("id IN (?)", overflow).Delete(new(GBCascadeTaskRouteRecord)).Error
 	})
 }

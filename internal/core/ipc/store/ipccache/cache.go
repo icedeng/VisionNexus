@@ -11,7 +11,6 @@ import (
 	"github.com/icedeng/VisionNexus/pkg/gbs/sip"
 	"github.com/ixugo/goddd/pkg/conc"
 	"github.com/ixugo/goddd/pkg/orm"
-	"github.com/ixugo/goddd/pkg/web"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -72,7 +71,7 @@ func (c *Cache) Device() ipc.DeviceStorer {
 }
 
 func (c *Cache) Channel() ipc.ChannelStorer {
-	return (*Channel)(c)
+	return &Channel{ChannelStorer: c.Storer.Channel(), cache: c}
 }
 
 func NewCache(store ipc.Storer) *Cache {
@@ -93,8 +92,7 @@ func (c *Cache) LoadDeviceToMemoryContext(ctx context.Context, conn sip.Connecti
 		ctx = context.Background()
 	}
 	ctx = ipc.WithoutDeviceStatusNotification(ctx)
-	devices := make([]*ipc.Device, 0, 100)
-	_, err := c.Storer.Device().List(ctx, &devices, web.NewPagerFilterMaxSize(), orm.Where("type != ?", ipc.TypeOnvif))
+	devices, err := ipc.ListGBRestoreCandidates(ctx, c.Storer.Device())
 	if err != nil {
 		return fmt.Errorf("list GB28181 devices: %w", err)
 	}
@@ -144,19 +142,20 @@ func (c *Cache) LoadDeviceToMemoryContext(ctx context.Context, conn sip.Connecti
 			continue
 		}
 
-		dev := gbs.NewDevice(conn, d)
-		if dev != nil {
-			if err := dev.CheckConnection(); err != nil {
-				slog.Warn("检查设备连接失败", "err", err, "username", d.GetGB28181DeviceID(), "to", dev.To())
-				continue
-			}
-
-			slog.Debug("load device to memory", "username", d.GetGB28181DeviceID(), "to", dev.To())
-			if err := c.LoadDeviceChannelsContext(ctx, d.GetGB28181DeviceID(), dev); err != nil {
-				return err
-			}
-			c.devices.Store(d.GetGB28181DeviceID(), dev)
+		runtime := gbs.NewDevice(conn, d)
+		if runtime == nil {
+			continue
 		}
+		id := d.GetGB28181DeviceID()
+		if err := runtime.CheckConnection(); err != nil {
+			slog.Warn("检查设备连接失败", "err", err, "username", id, "to", runtime.To())
+			continue
+		}
+		slog.Debug("load device to memory", "username", id, "to", runtime.To())
+		if err := c.LoadDeviceChannelsContext(ctx, id, runtime); err != nil {
+			return err
+		}
+		c.devices.Store(id, runtime)
 	}
 	return nil
 }
@@ -170,8 +169,8 @@ func (c *Cache) LoadDeviceChannelsContext(ctx context.Context, deviceID string, 
 	if device == nil {
 		return fmt.Errorf("load GB28181 channels for %s: runtime device is nil", deviceID)
 	}
-	channels := make([]*ipc.Channel, 0, 8)
-	if _, err := c.Storer.Channel().List(ctx, &channels, web.NewPagerFilterMaxSize(), orm.Where("device_id=?", deviceID)); err != nil {
+	channels, err := ipc.ListStoredChannels(ctx, c.Storer.Channel(), deviceID)
+	if err != nil {
 		return fmt.Errorf("list GB28181 channels for %s: %w", deviceID, err)
 	}
 	device.LoadChannels(channels...)
@@ -248,12 +247,6 @@ func (c *Cache) ChangeContext(ctx context.Context, deviceID string, changeFn fun
 			return nil
 		}
 		runtime.UpdateRuntime(func(current *gbs.Device) {
-			current.IsOnline = dev.IsOnline
-			current.LastKeepaliveAt = dev.KeepaliveAt.Time
-			current.LastRegisterAt = dev.RegisteredAt.Time
-			current.Expires = dev.Expires
-			current.Password = dev.Password
-			current.Address = dev.Address
 			gbs.SyncRegistrationBindingRuntime(current, &dev)
 			if changeFn2 != nil {
 				changeFn2(current)

@@ -2,41 +2,34 @@ package ipc
 
 import "testing"
 
-func TestDeviceGetName(t *testing.T) {
-	d := &Device{Name: "", Ext: DeviceExt{Name: "上报名"}, DeviceID: "34010000001320000001"}
-	if got := d.GetName(); got != "上报名" {
-		t.Fatalf("got %q", got)
+func TestDeviceAndProfileNames(t *testing.T) {
+	device := Device{ID: "id", DeviceID: "external", Ext: DeviceExt{Name: "上报名"}, Name: "自定义"}
+	for _, want := range []string{"自定义", "上报名", "external", "id"} {
+		if got := device.GetName(); got != want {
+			t.Fatalf("设备名称 %q，期望 %q", got, want)
+		}
+		switch want {
+		case "自定义":
+			device.Name = ""
+		case "上报名":
+			device.Ext.Name = ""
+		case "external":
+			device.DeviceID = ""
+		}
 	}
-	d2 := &Device{Name: "自定义", Ext: DeviceExt{Name: "上报名"}}
-	if got := d2.GetName(); got != "自定义" {
-		t.Fatalf("got %q", got)
-	}
-}
-
-func TestProfileDisplayName(t *testing.T) {
-	ch := &Channel{Name: "通道1"}
-	if got := ProfileDisplayName(ch, "一楼NVR"); got != "通道1-一楼NVR" {
-		t.Fatalf("got %q", got)
-	}
-}
-
-func TestChannelReachable(t *testing.T) {
-	ch := &Channel{IsOnline: true}
-	if !ChannelReachable(ch, true) {
-		t.Fatal("want reachable")
-	}
-	if ChannelReachable(ch, false) {
-		t.Fatal("device offline should block")
-	}
-	ch.IsOnline = false
-	if ChannelReachable(ch, true) {
-		t.Fatal("channel offline should block")
-	}
-}
-
-func TestONVIFProfileNameRTSPNoOfflineSuffix(t *testing.T) {
-	ch := &Channel{ID: "sp1", Name: "拉流1", Type: TypeRTSP, IsOnline: false}
-	if got := ONVIFProfileName(ch, "dev", false); got != "拉流1-dev" {
-		t.Fatalf("rtsp should not suffix offline, got %q", got)
+	for _, sample := range []struct {
+		channel                 *Channel
+		deviceOnline, reachable bool
+		name, profile           string
+	}{
+		{&Channel{Name: "通道1", IsOnline: true}, true, true, "通道1", "通道1-一楼NVR"},
+		{&Channel{ChannelID: "second", IsOnline: true}, false, false, "second", "second-一楼NVR (离线)"},
+		{&Channel{ID: "third"}, true, false, "third", "third-一楼NVR (离线)"},
+		{&Channel{ID: "sp1", Type: TypeRTSP, Name: "拉流1"}, false, false, "拉流1", "拉流1-一楼NVR"},
+		{nil, true, false, "", "-一楼NVR (离线)"},
+	} {
+		if ProfileDisplayName(sample.channel, "一楼NVR") != sample.name+"-一楼NVR" || ChannelReachable(sample.channel, sample.deviceOnline) != sample.reachable || ONVIFProfileName(sample.channel, "一楼NVR", sample.deviceOnline) != sample.profile {
+			t.Errorf("展示不符 %+v", sample)
+		}
 	}
 }

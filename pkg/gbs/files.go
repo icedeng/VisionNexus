@@ -3,8 +3,7 @@ package gbs
 import (
 	"errors"
 	"net/url"
-	"os"
-	"path/filepath"
+
 	"sync"
 	"time"
 
@@ -12,99 +11,76 @@ import (
 	"github.com/icedeng/VisionNexus/pkg/gbs/sip"
 )
 
-type apiRecordList struct {
-	items map[string]*apiRecordItem
-	l     sync.RWMutex
-}
-
-func (rl *apiRecordList) Get(id string) (*apiRecordItem, bool) {
-	rl.l.RLock()
-	defer rl.l.RUnlock()
-	res, ok := rl.items[id]
-	return res, ok
-}
-
-func (rl *apiRecordList) Start(id string, values url.Values) *apiRecordItem {
-	item := &apiRecordItem{resp: make(chan string, 1), clos: make(chan bool, 1), params: values, id: sip.RandString(32)}
-	rl.l.Lock()
-	rl.items[id] = item
-	rl.l.Unlock()
-	return item
-}
-
-func (rl *apiRecordList) Stop(id string) {
-	rl.l.Lock()
-	delete(rl.items, id)
-	rl.l.Unlock()
-}
-
-// key:ssrc  value=channel
-// 记录流录制
+// RecordList 是兼容录制接口的临时索引，独立于平台录像数据库。
 var RecordList apiRecordList
 
+type apiRecordList struct {
+	l     sync.RWMutex
+	items map[string]*apiRecordItem
+}
 type apiRecordItem struct {
-	resp   chan string
-	clos   chan bool
-	params url.Values
-	req    url.Values
-	id     string
+	id          string
+	params, req url.Values
+	resp        chan string
+	clos        chan bool
 }
 
-func (ri *apiRecordItem) Start() (string, any) {
-	if config.Record.Recordmax <= 0 {
+func (index *apiRecordList) Get(id string) (item *apiRecordItem, exists bool) {
+	index.l.RLock()
+	defer index.l.RUnlock()
+	item, exists = index.items[id]
+	return
+}
+func (index *apiRecordList) Start(id string, args url.Values) *apiRecordItem {
+	item := &apiRecordItem{id: sip.RandString(32), params: args, clos: make(chan bool, 1), resp: make(chan string, 1)}
+	index.l.Lock()
+	defer index.l.Unlock()
+	index.items[id] = item
+	return item
+}
+func (index *apiRecordList) Stop(id string) {
+	index.l.Lock()
+	defer index.l.Unlock()
+	delete(index.items, id)
+}
+
+func (item *apiRecordItem) Start() (string, any) {
+	seconds := config.Record.Recordmax
+	if seconds <= 0 {
 		return m.StatusSysERR, errors.New("config record max time invalid.")
 	}
-
-	err := zlmStartRecord(ri.params)
-	if err != nil {
+	if err := zlmStartRecord(item.params); err != nil {
 		return m.StatusParamsERR, err
 	}
-
-	go func() {
-		// The duration d must be greater than zero.
-		tick := time.NewTicker(time.Duration(config.Record.Recordmax) * time.Second)
-		select {
-		case <-tick.C:
-			// 自动停止录制
-			ri.Stop()
-			url := <-ri.resp
-			notify(notifyRecordStop(url, ri.req))
-		case <-ri.clos:
-			// 调用stop接口
-		}
-	}()
-
-	// err = db.Create(db.DBClient, Files{
-	// 	FID:    ri.id,
-	// 	Stream: ri.params.Get("stream"),
-	// 	params: ri.params,
-	// 	Start:  time.Now().Unix(),
-	// })
-	// if err != nil {
-	// 	return m.StatusDBERR, err
-	// }
-	return m.StatusSucc, ri.id
+	go item.watch(time.Duration(seconds) * time.Second)
+	return m.StatusSucc, item.id
 }
-
-func (ri *apiRecordItem) Stop() (string, any) {
-	err := zlmStopRecord(ri.params)
-	if err != nil {
-		return m.StatusSysERR, ""
+func (item *apiRecordItem) watch(limit time.Duration) {
+	expiry := time.NewTimer(limit)
+	defer expiry.Stop()
+	select {
+	case <-item.clos:
+		return
+	case <-expiry.C:
+		item.Stop()
+		location := <-item.resp
+		notify(notifyRecordStop(location, item.req))
 	}
-	return m.StatusSucc, ""
 }
-
-func (ri *apiRecordItem) Down(url string) {
-	// db.UpdateAll(db.DBClient, new(Files), db.M{"id=?": ri.id}, db.M{"end": time.Now().Unix(), "status": 1, "file": url})
+func (item *apiRecordItem) Stop() (string, any) {
+	if zlmStopRecord(item.params) == nil {
+		return m.StatusSucc, ""
+	}
+	return m.StatusSysERR, ""
 }
+func (item *apiRecordItem) Resp(location string) { item.resp <- location }
 
-func (ri *apiRecordItem) Resp(data string) {
-	ri.resp <- data
-}
+// 历史文件接口未绑定存储。保留调用入口，禁止由此触发录像清理。
+func (*apiRecordItem) Down(string) {}
+func ClearFiles()                  {}
 
-// Files Files
+// Files 保留对外序列化字段。
 type Files struct {
-	// db.DBModel
 	Start  int64  `json:"start" bson:"start"`
 	End    int64  `json:"end" bson:"end"`
 	Stream string `json:"stream" bson:"stream"`
@@ -113,27 +89,4 @@ type Files struct {
 	File   string `json:"file" bson:"file"`
 	Clear  bool   `json:"clear" bson:"clear"`
 	params url.Values
-}
-
-func ClearFiles() {
-	var files []Files
-	var ids []string
-	for {
-		files = []Files{}
-		ids = []string{}
-		// db.FindT(db.DBClient, new(Files), &files, db.M{"end < ?": time.Now().Unix() - int64(config.Record.Expire)*86400, "clear=?": false}, "", 0, 100, false)
-		for _, file := range files {
-			filename := filepath.Join(config.Record.FilePath, file.File)
-			if _, err := os.Stat(filename); err == nil {
-				os.Remove(filename)
-			}
-			ids = append(ids, file.FID)
-		}
-		if len(ids) > 0 {
-			// db.UpdateAll(db.DBClient, new(Files), db.M{"id in (?)": ids}, db.M{"clear": true})
-		}
-		if len(files) != 100 {
-			break
-		}
-	}
 }

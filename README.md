@@ -60,4 +60,6 @@ Playback requires a media server. The [Linux Docker guide](docs/guides/getting-s
 
 Copyright © 2026 VisionNexus Contributors
 
+VisionNexus implements SIP signaling, SDP encoding and decoding for GB/T 28181, and ONVIF device and server interfaces in this repository.
+
 VisionNexus is distributed under the [GNU GPL v3.0](LICENSE), without warranty. See the [copyright notice](NOTICE.md) and [third-party notices](THIRD_PARTY_NOTICES.md) for attribution and licensing details.

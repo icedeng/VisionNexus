@@ -1,13 +1,15 @@
 package m
 
-import (
-	"net"
-)
+import "net"
 
-// Config Config
+// 兼容既有嵌入式配置，实际配置加载由宿主完成。
+var MConfig *Config
+
+func DefaultInfo() *SysInfo { return MConfig.GB28181 }
+func LoadConfig()           {}
+
 type Config struct {
-	MOD string `json:"mod" yaml:"mod" mapstructure:"mod"`
-	// DB        db.Config         `json:"database" yaml:"database" mapstructure:"database"`
+	MOD       string            `json:"mod" yaml:"mod" mapstructure:"mod"`
 	LogLevel  string            `json:"logger" yaml:"logger" mapstructure:"logger"`
 	UDP       string            `json:"udp" yaml:"udp" mapstructure:"udp"`
 	API       string            `json:"api" yaml:"api" mapstructure:"api"`
@@ -26,13 +28,11 @@ type RecordCfg struct {
 	Recordmax int    `json:"recordmax" yaml:"recordmax"  mapstructure:"recordmax"`
 }
 
-// Stream Stream
 type Stream struct {
 	HLS  bool `json:"hls" yaml:"hls" mapstructure:"hls"`
 	RTMP bool `json:"rtmp" yaml:"rtmp" mapstructure:"rtmp"`
 }
 
-// MediaServer MediaServer
 type MediaServer struct {
 	RESTFUL string `json:"restful" yaml:"restful" mapstructure:"restful"`
 	HTTP    string `json:"http" yaml:"http" mapstructure:"http"`
@@ -44,9 +44,6 @@ type MediaServer struct {
 }
 
 type SysInfo struct {
-	// db.DBModel
-	// Region 当前域
-	// Region string `json:"region"   yaml:"region" mapstructure:"region"`
 	// CID 通道id固定头部
 	CID string `json:"cid"   yaml:"cid" mapstructure:"cid"`
 	// CNUM 当前通道数
@@ -62,63 +59,4 @@ type SysInfo struct {
 	MediaServerRtpIP net.IP `gorm:"-" json:"-"`
 	// 媒体服务器接流端口
 	MediaServerRtpPort int `gorm:"-"  json:"-"`
-}
-
-func DefaultInfo() *SysInfo {
-	return MConfig.GB28181
-}
-
-var MConfig *Config
-
-func LoadConfig() {
-	// viper.SetConfigType("yml")
-	// viper.SetConfigName("config")
-	// viper.AddConfigPath("./")
-	// viper.SetDefault("logger", "debug")
-	// viper.SetDefault("udp", "0.0.0.0:5060")
-	// viper.SetDefault("api", "0.0.0.0:8090")
-	// viper.SetDefault("mod", "release")
-
-	// viper.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
-	// viper.AutomaticEnv()
-	// err := viper.ReadInConfig()
-	// if err != nil {
-	// 	logrus.Fatalln("init config error:", err)
-	// }
-	// logrus.Infoln("init config ok")
-	// MConfig = &Config{}
-	// err = viper.Unmarshal(&MConfig)
-	// if err != nil {
-	// 	logrus.Fatalln("init config unmarshal error:", err)
-	// }
-	// logrus.Infof("config :%+v", MConfig)
-	// level, _ := logrus.ParseLevel(MConfig.LogLevel)
-	// logrus.SetLevel(level)
-	// db.DBClient, err = db.Open(MConfig.DB)
-	// if err != nil {
-	// 	logrus.Fatalln("init db error:", err)
-	// }
-	// db.DBClient.SetNowFuncOverride(func() interface{} {
-	// 	return time.Now().Unix()
-	// })
-	// db.DBClient.LogMode(true)
-	// go db.KeepLive(db.DBClient, time.Minute)
-
-	// MConfig.MOD = strings.ToUpper(MConfig.MOD)
-	// notifyMap := map[string]string{}
-	// if MConfig.Notify != nil {
-	// 	for k, v := range MConfig.Notify {
-	// 		if v != "" {
-	// 			notifyMap[strings.ReplaceAll(k, "_", ".")] = v
-	// 		}
-	// 	}
-	// }
-	// MConfig.NotifyMap = notifyMap
-	// if MConfig.Record.Expire <= 0 {
-	// 	MConfig.Record.Expire = 7
-	// }
-
-	// if MConfig.Record.Recordmax <= 0 {
-	// 	MConfig.Record.Recordmax = 600
-	// }
 }

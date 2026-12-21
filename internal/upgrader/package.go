@@ -37,9 +37,9 @@ type Manifest struct {
 	Image           string   `json:"image"`
 	ImageID         string   `json:"image_id"`
 	ImageSHA256     string   `json:"image_sha256"`
-	ImageSize       int64    `json:"image_size"`
+	ImageSize       int64    `json:"image_size" format:"int64"`
 	FromVersions    []string `json:"from_versions"`
-	ReplacesVersion string   `json:"replaces_version,omitempty"`
+	ReplacesVersion string   `json:"replaces_version,omitempty"` // 版本编号调整时唯一指定的来源版本，普通升级为空
 	Migration       bool     `json:"migration"`
 	Notes           string   `json:"notes"`
 }

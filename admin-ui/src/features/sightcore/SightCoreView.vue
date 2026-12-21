@@ -10,7 +10,7 @@ import { initial, type Json, type Schema } from './schema'
 
 type Row = Record<string, Json>
 interface Capabilities { source_config_schema: Schema; model_manifest_schema: Schema; runtime_parameters_schema: Schema; management_schemas: Record<string, Schema>; grantable_scopes: string[] }
-interface Connection { revision: number; enabled: boolean; base_url: string; lease_seconds: number; request_timeout_seconds: number; upload_timeout_seconds: number; service_token_configured: boolean; admin_token_configured: boolean; callback_secret_configured?: boolean }
+interface Connection { single_platform?: boolean; revision: number; enabled: boolean; base_url: string; lease_seconds: number; request_timeout_seconds: number; upload_timeout_seconds: number; service_token_configured: boolean; admin_token_configured: boolean; callback_secret_configured?: boolean }
 interface Binding { channel_id: string; source_id: string; revision: number; fence: boolean; mode: string; last_error: string; deleted_at: string | null }
 interface Setting { key: string; revision: number; value: Json; schema: Schema; application: Json }
 interface Worker { id: string; epoch: number; settings_revision: number; desired_enabled: boolean; settings: Row; stale: boolean; heartbeat_at: string | null; status: string; observation: Row }
@@ -18,6 +18,7 @@ const route = useRoute(), router = useRouter()
 const tabs = [{ id: 'sources', label: '通道与分析任务' }, { id: 'models', label: '模型中心' }, { id: 'workers', label: 'Worker 管理' }, { id: 'settings', label: 'AI 系统设置' }, { id: 'subscriptions', label: '事件订阅' }, { id: 'events', label: 'AI 图片事件' }, { id: 'releases', label: '发布记录' }, { id: 'credentials', label: '服务凭据' }, { id: 'connection', label: '平台连接' }]
 const tab = computed(() => tabs.some(t => t.id === route.query.tab) ? String(route.query.tab) : 'sources')
 const connection = ref<Connection>({ revision: 1, enabled: false, base_url: 'http://127.0.0.1:8010', lease_seconds: 120, request_timeout_seconds: 15, upload_timeout_seconds: 600, service_token_configured: false, admin_token_configured: false })
+const consoleOnly = computed(() => connection.value.single_platform && ['workers', 'settings', 'credentials'].includes(tab.value))
 const connectForm = reactive({ enabled: false, base_url: 'http://127.0.0.1:8010', lease_seconds: 120, request_timeout_seconds: 15, upload_timeout_seconds: 600, service_token: '', admin_token: '', clear_admin_token: false, callback_secret: '' })
 const caps = shallowRef<Capabilities>()
 const bindings = shallowRef<Binding[]>([]), sources = shallowRef<Row[]>([]), models = shallowRef<Row[]>([]), workers = shallowRef<Worker[]>([]), settings = shallowRef<Setting[]>([]), subscriptions = shallowRef<Row[]>([]), events = shallowRef<Row[]>([]), releases = shallowRef<Row[]>([])
@@ -63,7 +64,7 @@ async function refresh() {
   } catch (e) { failed(e) } finally { loading.value = false }
 }
 async function loadTab() {
-  if (!connection.value.enabled || tab.value === 'connection') return
+  if (!connection.value.enabled || tab.value === 'connection' || consoleOnly.value) return
   if (tab.value === 'sources') {
     const list = (await remote<{ items: Row[] }>('GET', 'sources?limit=200')).items
     const sourceId = boundChannel.value?.source_id
@@ -174,8 +175,9 @@ onBeforeUnmount(() => { void endPreview(); resetImage(); if (background.value) U
       <h2>服务连接 <small>版本 {{ connection.revision }}</small></h2><label><input v-model="connectForm.enabled" type="checkbox">启用连接</label>
       <label>服务地址<input v-model="connectForm.base_url" class="sc-control" required placeholder="https://sightcore.example.com"></label>
       <label>服务令牌（{{ connection.service_token_configured ? '已配置，留空保持' : '未配置' }}）<input v-model="connectForm.service_token" class="sc-control" type="password" autocomplete="new-password"></label>
-      <label>平台管理令牌（用于 Worker 管理；{{ connection.admin_token_configured ? '已配置' : '未配置' }}）<input v-model="connectForm.admin_token" class="sc-control" type="password" autocomplete="new-password"></label>
-      <label><input v-model="connectForm.clear_admin_token" type="checkbox">清除已存平台管理令牌</label>
+      <p v-if="connection.single_platform" class="sc-note">已识别 SightCore 单平台服务。更换服务令牌时请保留原地址。Worker、系统设置和凭据由 SightCore 独立控制台管理。</p>
+      <label v-else>平台管理令牌（仅旧版接入方管理 Worker 时使用；{{ connection.admin_token_configured ? '已配置' : '未配置' }}）<input v-model="connectForm.admin_token" class="sc-control" type="password" autocomplete="new-password"></label>
+      <label v-if="!connection.single_platform"><input v-model="connectForm.clear_admin_token" type="checkbox">清除已存平台管理令牌</label>
       <label>本机接收回调签名密钥（留空保持；由订阅创建/轮换后复制，当前{{ connection.callback_secret_configured ? '已配置' : '未配置' }}）<input v-model="connectForm.callback_secret" class="sc-control" type="password" autocomplete="new-password" minlength="32"></label><p class="sc-note">平台回调路径：/integrations/sightcore/events。也有持久游标补拉，回调失败不代表事件丢失。</p>
       <label>媒体授权租约（秒）<input v-model.number="connectForm.lease_seconds" class="sc-control" type="number" min="30" max="3600" required></label>
       <label>控制请求超时（秒）<input v-model.number="connectForm.request_timeout_seconds" class="sc-control" type="number" min="3" max="60" required></label>
@@ -183,7 +185,11 @@ onBeforeUnmount(() => { void endPreview(); resetImage(); if (background.value) U
       <button class="btn btn-primary" :disabled="busy">保存连接</button>
     </form>
 
-    <template v-if="connection.enabled">
+    <section v-if="connection.enabled && consoleOnly" class="sc-panel">
+      <h2>{{ tabs.find(item => item.id === tab)?.label }}</h2>
+      <p class="sc-note">请登录 SightCore 独立控制台管理此项。单平台服务令牌没有控制台权限，视枢不会代为登录。</p>
+    </section>
+    <template v-else-if="connection.enabled">
       <div v-if="tab === 'sources'" class="sc-panel">
         <form class="sc-toolbar" @submit.prevent="bind"><input v-model="bindChannel" class="sc-control" required placeholder="输入现有平台通道内部 ID" aria-label="通道 ID"><button class="btn btn-primary" :disabled="busy || loading || !!boundChannel">登记宿主映射</button><button v-if="bindChannel" type="button" class="btn" @click="bindChannel = ''">查看全部</button></form>
         <p class="sc-note">保存草稿和短时预览不会改变正式告警。发布时会保存通知与图片转存策略。</p>

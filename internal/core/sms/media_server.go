@@ -17,12 +17,20 @@ type MediaServerStorer interface {
 	Delete(context.Context, *MediaServer, ...orm.QueryOption) error
 }
 
-// ListMediaServers Paginated search
-func (c Core) ListMediaServers(ctx context.Context, in *FindMediaServerInput) ([]*MediaServer, int64, error) {
-	items := make([]*MediaServer, 0)
-	total, err := c.storer.MediaServer().List(ctx, &items, in)
+func readMediaPage(ctx context.Context, store Storer, in *FindMediaServerInput) ([]*MediaServer, int64, error) {
+	rows := []*MediaServer{}
+	count, err := store.MediaServer().List(ctx, &rows, in)
 	if err != nil {
 		return nil, 0, reason.ErrDB.Withf(`List err[%s]`, err.Error())
+	}
+	return rows, count, nil
+}
+
+// 管理端读取运行状态，启动加载只读取数据库。
+func (c Core) ListMediaServers(ctx context.Context, in *FindMediaServerInput) ([]*MediaServer, int64, error) {
+	items, total, err := readMediaPage(ctx, c.storer, in)
+	if err != nil {
+		return nil, 0, err
 	}
 
 	for _, item := range items {
@@ -39,21 +47,26 @@ func (c Core) ListMediaServers(ctx context.Context, in *FindMediaServerInput) ([
 	return items, total, nil
 }
 
-// GetMediaServer Query a single object
+func (c Core) loadNode(ctx context.Context, id string) (*MediaServer, error) {
+	node := new(MediaServer)
+	err := c.storer.MediaServer().Get(ctx, node, orm.Where("id=?", id))
+	return node, err
+}
+
 func (c Core) GetMediaServer(ctx context.Context, id string) (*MediaServer, error) {
-	var out MediaServer
-	if err := c.storer.MediaServer().Get(ctx, &out, orm.Where("id=?", id)); err != nil {
-		if orm.IsErrRecordNotFound(err) {
-			return nil, reason.ErrNotFound.Withf(`Get err[%s]`, err.Error())
-		}
+	node, err := c.loadNode(ctx, id)
+	switch {
+	case err == nil:
+		return node, nil
+	case orm.IsErrRecordNotFound(err):
+		return nil, reason.ErrNotFound.Withf(`Get err[%s]`, err.Error())
+	default:
 		return nil, reason.ErrDB.Withf(`Get err[%s]`, err.Error())
 	}
-	return &out, nil
 }
 
 func (c Core) getDefaultMediaServer(ctx context.Context) (*MediaServer, error) {
-	var out MediaServer
-	return &out, c.storer.MediaServer().Get(ctx, &out, orm.Where("id=?", DefaultMediaServerID))
+	return c.loadNode(ctx, DefaultMediaServerID)
 }
 
 // GetDefaultMediaServer 获取默认流媒体服务器

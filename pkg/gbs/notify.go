@@ -1,94 +1,56 @@
 package gbs
 
 import (
-	"fmt"
 	"net/url"
-	"strings"
 	"time"
 
 	"github.com/icedeng/VisionNexus/pkg/gbs/sip"
 )
 
 const (
-	// NotifyMethodUserActive 设备活跃状态通知
-	NotifyMethodDevicesActive = "devices.active"
-	// NotifyMethodUserRegister 设备注册通知
-	NotifyMethodDevicesRegister = "devices.regiester"
-	// NotifyMethodDeviceActive 通道活跃通知
+	NotifyMethodAlarm          = "events.alarm"
+	NotifyMethodRecordStop     = "records.stop"
 	NotifyMethodChannelsActive = "channels.active"
-	// NotifyMethodRecordStop 视频录制结束
-	NotifyMethodRecordStop = "records.stop"
-	// NotifyMethodAlarm 报警事件通知
-	NotifyMethodAlarm = "events.alarm"
+	NotifyMethodDevicesActive  = "devices.active"
+	// 外部订阅使用历史拼写。
+	NotifyMethodDevicesRegister = "devices.regiester"
 )
 
-// Notify 消息通知结构
 type Notify struct {
 	Method string `json:"method"`
 	Data   any    `json:"data"`
 }
 
-func notify(data *Notify) {
-	// 新版服务未初始化旧版通知配置时，仍需继续报警入库等业务处理。
-	if config == nil || data == nil {
+// 兼容通知不参与报警入库结果判定，不重试，避免重复投递。
+func notify(event *Notify) {
+	if event == nil || config == nil {
 		return
 	}
-	if url, ok := config.NotifyMap[data.Method]; ok {
-		res, err := sip.PostJSONRequest(url, data)
-		if err != nil {
-			// logrus.Warningln(data.Method, "send notify fail.", err)
-		}
-		if strings.ToUpper(string(res)) != "OK" {
-			// logrus.Warningln(data.Method, "send notify resp fail.", string(res), "len:", len(res), config.Notify, data)
-		} else {
-			// logrus.Debug("notify send succ:", data.Method, data.Data)
-		}
-	} else {
-		// logrus.Traceln("notify config not found", data.Method)
+	if endpoint, exists := config.NotifyMap[event.Method]; exists {
+		_ = sip.PostJSONNotification(endpoint, event)
 	}
 }
 
+func activityEvent(method, key, id string, status any) *Notify {
+	fields := map[string]any{key: id, "time": time.Now().Unix(), "status": status}
+	return &Notify{Method: method, Data: fields}
+}
 func notifyDevicesAcitve(id, status string) *Notify {
-	return &Notify{
-		Method: NotifyMethodDevicesActive,
-		Data: map[string]any{
-			"deviceid": id,
-			"status":   status,
-			"time":     time.Now().Unix(),
-		},
-	}
+	return activityEvent(NotifyMethodDevicesActive, "deviceid", id, status)
 }
-
-func notifyDevicesRegister(u Devices) *Notify {
-	u.Sys = *config.GB28181
-	return &Notify{
-		Method: NotifyMethodDevicesRegister,
-		Data:   u,
-	}
+func notifyChannelsActive(ch Channels) *Notify {
+	return activityEvent(NotifyMethodChannelsActive, "channelid", ch.ChannelID, ch.Status)
 }
-
-func notifyChannelsActive(d Channels) *Notify {
-	return &Notify{
-		Method: NotifyMethodChannelsActive,
-		Data: map[string]any{
-			"channelid": d.ChannelID,
-			"status":    d.Status,
-			"time":      time.Now().Unix(),
-		},
-	}
+func notifyDevicesRegister(device Devices) *Notify {
+	device.Sys = *config.GB28181
+	return &Notify{Data: device, Method: NotifyMethodDevicesRegister}
 }
-
-func notifyRecordStop(url string, req url.Values) *Notify {
-	d := map[string]any{
-		"url": fmt.Sprintf("%s/%s", config.Media.HTTP, url),
+func notifyRecordStop(path string, args url.Values) *Notify {
+	fields := map[string]any{"url": config.Media.HTTP + "/" + path}
+	for key := range args {
+		fields[key] = args.Get(key)
 	}
-	for k, v := range req {
-		d[k] = v[0]
-	}
-	return &Notify{
-		Method: NotifyMethodRecordStop,
-		Data:   d,
-	}
+	return &Notify{Data: fields, Method: NotifyMethodRecordStop}
 }
 
 func notifyAlarm(event *AlarmEvent) *Notify {

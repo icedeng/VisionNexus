@@ -2,7 +2,7 @@ package gbs
 
 import (
 	"fmt"
-	"github.com/panjjo/gosdp"
+	"github.com/icedeng/VisionNexus/pkg/gbs/internal/sdp"
 	"net"
 	"strconv"
 	"strings"

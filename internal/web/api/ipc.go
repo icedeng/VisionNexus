@@ -1110,37 +1110,36 @@ func (a IPCAPI) FindChannelsForDevice(c *gin.Context, in *ipc.FindDeviceInput) (
 	items, total, err := a.ipc.FindChannelsForDevice(ctx, in)
 	fillDeviceRecordMode(items)
 
-	// 收集所有通道 ID 用于批量查询录像
-	var cids []string
-	for _, dev := range items {
-		for _, ch := range dev.Children {
-			cids = append(cids, ch.ID)
+	// 预览只查本页实际返回的通道，直接回填到原有子列表。
+	count := 0
+	for _, device := range items {
+		count += len(device.Children)
+	}
+	if count > 0 {
+		ids := make([]string, 0, count)
+		for _, device := range items {
+			for _, child := range device.Children {
+				ids = append(ids, child.ID)
+			}
+		}
+		recorded, _ := a.recordingCore.HasRecordings(ctx, ids)
+		for _, device := range items {
+			for _, child := range device.Children {
+				child.HasRecording = recorded[child.ID]
+			}
 		}
 	}
+	orderDevicePreview(items)
+	return pageResult(items, total, err)
+}
 
-	// 批量查询哪些通道有录像
-	hasRecordingMap, _ := a.recordingCore.HasRecordings(ctx, cids)
-
-	// 为每个通道设置 has_recording 标记
-	for _, dev := range items {
-		for _, ch := range dev.Children {
-			ch.HasRecording = hasRecordingMap[ch.ID]
-		}
-	}
-
-	// 按照在线优先排序
-	sort.SliceStable(items, func(i, j int) bool {
-		return items[i].IsOnline && !items[j].IsOnline
+// 保留原来的两次稳定排序，缺少首通道时不做跨组比较。
+func orderDevicePreview(devices []*ipc.Device) {
+	sort.SliceStable(devices, func(i, j int) bool { return devices[i].IsOnline && !devices[j].IsOnline })
+	sort.SliceStable(devices, func(i, j int) bool {
+		left, right := devices[i].Children, devices[j].Children
+		return len(left) != 0 && len(right) != 0 && left[0].IsOnline && !right[0].IsOnline
 	})
-	// 按照第 1 个通道是否在线排序
-	sort.SliceStable(items, func(i, j int) bool {
-		if len(items[i].Children) > 0 && len(items[j].Children) > 0 {
-			return items[i].Children[0].IsOnline && !items[j].Children[0].IsOnline
-		}
-		return false
-	})
-
-	return gin.H{"items": items, "total": total}, err
 }
 
 // fillDeviceRecordMode 统一设备接口返回：record_mode 为空时回填默认值。
@@ -1292,14 +1291,11 @@ func isLoopbackHost(host string) bool {
 }
 
 // channelMediaServerID 返回通道绑定的媒体节点；空值沿用默认节点。
-// GB28181、RTMP、RTSP 的播放器和 Webhook 均使用同一解析规则，避免多节点路由漂移。
 func channelMediaServerID(channel *ipc.Channel) string {
-	if channel != nil {
-		if id := strings.TrimSpace(channel.Config.MediaServerID); id != "" {
-			return id
-		}
+	if channel == nil {
+		return sms.DefaultMediaServerID
 	}
-	return sms.DefaultMediaServerID
+	return sms.ResolveMediaServerID(channel.Config.MediaServerID)
 }
 
 // func (a GB28181API) getChannel(c *gin.Context, _ *struct{}) (any, error) {
@@ -1424,7 +1420,7 @@ func (a IPCAPI) addChannel(c *gin.Context, in *ipc.AddChannelInput) (any, error)
 		defer release()
 	}
 	in.Type = strings.ToUpper(in.Type)
-	if !slices.Contains([]string{ipc.TypeRTMP, ipc.TypeRTSP}, in.Type) {
+	if !bz.IsStreamType(in.Type) {
 		return nil, reason.ErrBadRequest.SetMsg("仅支持 RTMP/RTSP 类型通道")
 	}
 	unlock, err := a.lockRequestedMediaNode(c.Request.Context(), in.Config.MediaServerID)
@@ -1457,7 +1453,7 @@ func (a IPCAPI) delChannel(c *gin.Context, _ *struct{}) (any, error) {
 	}
 
 	// 仅允许删除 RTMP/RTSP 类型通道
-	if !bz.IsRTMP(channelID) && !bz.IsRTSP(channelID) {
+	if !bz.IsStreamID(channelID) {
 		return nil, reason.ErrBadRequest.SetMsg("仅支持删除 RTMP/RTSP 类型通道")
 	}
 
@@ -1509,14 +1505,14 @@ func (a IPCAPI) play(c *gin.Context, _ *struct{}) (*playOutput, error) {
 		return nil, err
 	}
 
-	var app, appStream, host, stream, session, mediaServerID string
+	var app, appStream, host, stream, session string
+	mediaServerID := channelMediaServerID(ch)
 
 	// 显式持久化类型优先，ID 前缀仅作为历史数据回退。
 	switch ch.GetType() {
 	case ipc.TypeGB28181:
 		app = "rtp"
 		appStream = ch.ID
-		mediaServerID = channelMediaServerID(ch)
 
 	case ipc.TypeRTMP:
 		// 从 Channel 获取 RTMP 推流信息
@@ -1525,7 +1521,6 @@ func (a IPCAPI) play(c *gin.Context, _ *struct{}) (*playOutput, error) {
 		}
 		app = ch.App
 		appStream = ch.Stream
-		mediaServerID = channelMediaServerID(ch)
 
 		if !ch.Config.IsAuthDisabled && ch.Config.Session != "" {
 			session = "session=" + ch.Config.Session
@@ -1540,11 +1535,9 @@ func (a IPCAPI) play(c *gin.Context, _ *struct{}) (*playOutput, error) {
 			app = "live"
 		}
 		appStream = ch.Stream
-		mediaServerID = channelMediaServerID(ch)
 	case ipc.TypeOnvif:
 		app = "live"
 		appStream = channelID
-		mediaServerID = sms.DefaultMediaServerID
 	default:
 		return nil, reason.ErrNotFound.SetMsg("不支持的播放通道")
 	}
@@ -1565,21 +1558,7 @@ func (a IPCAPI) play(c *gin.Context, _ *struct{}) (*playOutput, error) {
 
 	stream = app + "/" + appStream
 
-	host = c.Request.Host
-	if l := strings.Split(c.Request.Host, ":"); len(l) == 2 {
-		host = l[0]
-	}
-	httpPort := a.uc.Conf.Server.HTTP.Port
-
-	// 播放规则
-	// https://github.com/zlmediakit/ZLMediaKit/wiki/%E6%92%AD%E6%94%BEurl%E8%A7%84%E5%88%99
-	prefix := c.Request.Header.Get("X-Forwarded-Prefix")
-	if prefix == "" {
-		prefix = "http://" + host + ":" + strconv.Itoa(httpPort)
-	}
-	if h := c.Request.Header.Get("X-Forwarded-Host"); h != "" {
-		host = h
-	}
+	host, prefix := playOrigin(c.Request, a.uc.Conf.Server.HTTP.Port)
 
 	if l := a.uc.Conf.LegacyAPI; l.Enabled && l.PublicURL != "" {
 		prefix = strings.TrimRight(l.PublicURL, "/")
@@ -1593,37 +1572,38 @@ func (a IPCAPI) play(c *gin.Context, _ *struct{}) (*playOutput, error) {
 
 	item := a.uc.SMSAPI.smsCore.GetStreamLiveAddr(svr, prefix, host, app, appStream, playToken)
 	a.uc.fixedAddresses(c, ch, mediaServerID, &item)
-	out := playOutput{
-		App:    app,
-		Stream: appStream,
-		Items:  []sms.StreamLiveAddr{item},
+	go a.capturePlaybackCover(c.Request.Context(), svr, channelID, stream, session)
+	return &playOutput{App: app, Stream: appStream, Items: []sms.StreamLiveAddr{item}}, nil
+}
+func playOrigin(req *http.Request, port int) (string, string) {
+	host := req.Host
+	if h, rest, found := strings.Cut(host, ":"); found && !strings.Contains(rest, ":") {
+		host = h
 	}
-
-	// 取一张快照
-	go func() {
-		rtsp := fmt.Sprintf("rtsp://%s:%d/%s", "127.0.0.1", svr.Ports.RTSP, stream) + "?" + session
-		for range 2 {
-			time.Sleep(3 * time.Second)
-
-			body, err := a.uc.SMSAPI.smsCore.GetSnapshot(svr, sms.GetSnapRequest{
-				GetSnapRequest: zlm.GetSnapRequest{
-					URL:        rtsp,
-					TimeoutSec: 10,
-					ExpireSec:  15,
-				},
-				Stream: channelID,
-			})
-			if err != nil {
-				slog.ErrorContext(c.Request.Context(), "get snapshot", "err", err)
-				continue
-			}
-			if err := writeCover(a.uc.Conf.ConfigDir, channelID, body); err != nil {
-				slog.ErrorContext(c.Request.Context(), "write cover", "err", err)
-			}
-			break
+	prefix := req.Header.Get("X-Forwarded-Prefix")
+	if prefix == "" {
+		prefix = fmt.Sprintf("http://%s:%d", host, port)
+	}
+	if forwarded := req.Header.Get("X-Forwarded-Host"); forwarded != "" {
+		host = forwarded
+	}
+	return host, prefix
+}
+func (a IPCAPI) capturePlaybackCover(ctx context.Context, node *sms.MediaServer, id, stream, session string) {
+	address := fmt.Sprintf("rtsp://127.0.0.1:%d/%s?%s", node.Ports.RTSP, stream, session)
+	req := sms.GetSnapRequest{Stream: id, GetSnapRequest: zlm.GetSnapRequest{URL: address, ExpireSec: 15, TimeoutSec: 10}}
+	for range 2 {
+		time.Sleep(3 * time.Second)
+		image, err := a.uc.SMSAPI.smsCore.GetSnapshot(node, req)
+		if err != nil {
+			slog.ErrorContext(ctx, "get snapshot", "err", err)
+			continue
 		}
-	}()
-	return &out, nil
+		if err = writeCover(a.uc.Conf.ConfigDir, id, image); err != nil {
+			slog.ErrorContext(ctx, "write cover", "err", err)
+		}
+		return
+	}
 }
 
 // stopPlay 停止播放（幂等：始终返回成功）
@@ -1665,23 +1645,16 @@ func (a IPCAPI) stopPlay(c *gin.Context, _ *struct{}) (gin.H, error) {
 			return gin.H{"msg": "ok"}, nil
 		}
 
-		app := ch.GetApp()
-		stream := ch.GetStream()
-		log.InfoContext(ctx, "停止播放：关闭流", "app", app, "stream", stream)
-
-		resp, err := a.uc.SMSAPI.smsCore.CloseStreams(svr, zlm.CloseStreamsRequest{
-			App:    app,
-			Stream: stream,
-			Force:  true,
-		})
-		if err != nil {
-			log.ErrorContext(ctx, "停止播放：CloseStreams 失败", "err", err)
+		request := zlm.CloseStreamsRequest{Force: true, Stream: ch.GetStream(), App: ch.GetApp()}
+		result, closeErr := a.uc.SMSAPI.smsCore.CloseStreams(svr, request)
+		if closeErr != nil {
+			log.ErrorContext(ctx, "停止播放：CloseStreams 失败", "err", closeErr)
 		} else {
-			log.InfoContext(ctx, "停止播放：CloseStreams 完成", "count_hit", resp.CountHit, "count_closed", resp.CountClosed)
+			log.InfoContext(ctx, "停止播放：CloseStreams 完成", "count_hit", result.CountHit, "count_closed", result.CountClosed)
 		}
 
 		// 更新播放状态
-		if _, err := a.ipc.EditChannelPlaying(ctx, ch.GetStream(), false); err != nil {
+		if err := a.ipc.UpdateStreamPlaying(ctx, ch, ch.GetStream(), false); err != nil {
 			log.WarnContext(ctx, "停止播放：更新播放状态失败", "err", err)
 		}
 	}
@@ -2095,6 +2068,25 @@ func (a IPCAPI) upgradeDevice(c *gin.Context, in *upgradeDeviceInput) (any, erro
 	return out, nil
 }
 
+// resolveSessionTarget 为升级、抓拍和下载状态查询定位同一对设备与通道。
+// 双编号入口先解析内部主键，再读取当前通道和父设备，保留原查询顺序。
+func (a IPCAPI) resolveSessionTarget(c *gin.Context) (*ipc.Channel, *ipc.Device, error) {
+	if a.uc == nil || a.uc.SipServer == nil {
+		return nil, nil, ErrDevice.SetMsg("GB28181 server is unavailable")
+	}
+	id, err := a.resolveChannelParamID(c)
+	if err != nil {
+		return nil, nil, err
+	}
+	ctx := c.Request.Context()
+	ch, err := a.ipc.GetChannel(ctx, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	dev, err := a.ipc.GetDevice(ctx, ch.DID)
+	return ch, dev, err
+}
+
 // upgradeDeviceState godoc
 // @Summary 查询设备升级状态
 // @Description accepted 仅表示设备已接受升级命令；completed/failed 为设备上报的最终状态。
@@ -2107,18 +2099,7 @@ func (a IPCAPI) upgradeDevice(c *gin.Context, in *upgradeDeviceInput) (any, erro
 // @Failure 400 {object} SwaggerErrorResponse
 // @Router /channels/{id}/upgrade/{session_id} [get]
 func (a IPCAPI) upgradeDeviceState(c *gin.Context, _ *struct{}) (any, error) {
-	if a.uc == nil || a.uc.SipServer == nil {
-		return nil, ErrDevice.SetMsg("GB28181 server is unavailable")
-	}
-	channelID, err := a.resolveChannelParamID(c)
-	if err != nil {
-		return nil, err
-	}
-	channel, err := a.ipc.GetChannel(c.Request.Context(), channelID)
-	if err != nil {
-		return nil, err
-	}
-	device, err := a.ipc.GetDevice(c.Request.Context(), channel.DID)
+	channel, device, err := a.resolveSessionTarget(c)
 	if err != nil {
 		return nil, err
 	}
@@ -2205,18 +2186,7 @@ func (a IPCAPI) startHistory(c *gin.Context, in *historyControlInput) (any, erro
 // @Failure 400 {object} SwaggerErrorResponse
 // @Router /channels/{id}/history/status [get]
 func (a IPCAPI) historyStatus(c *gin.Context, _ *struct{}) (any, error) {
-	if a.uc == nil || a.uc.SipServer == nil {
-		return nil, ErrDevice.SetMsg("GB28181 server is unavailable")
-	}
-	channelID, err := a.resolveChannelParamID(c)
-	if err != nil {
-		return nil, err
-	}
-	channel, err := a.ipc.GetChannel(c.Request.Context(), channelID)
-	if err != nil {
-		return nil, err
-	}
-	device, err := a.ipc.GetDevice(c.Request.Context(), channel.DID)
+	channel, device, err := a.resolveSessionTarget(c)
 	if err != nil {
 		return nil, err
 	}
@@ -3300,18 +3270,7 @@ func (a IPCAPI) refreshSnapshot(c *gin.Context, in *refreshSnapshotInput) (any, 
 // @Failure 400 {object} SwaggerErrorResponse
 // @Router /channels/{id}/snapshot/{session_id}/status [get]
 func (a IPCAPI) snapshotState(c *gin.Context, _ *struct{}) (any, error) {
-	if a.uc == nil || a.uc.SipServer == nil {
-		return nil, ErrDevice.SetMsg("GB28181 server is unavailable")
-	}
-	channelID, err := a.resolveChannelParamID(c)
-	if err != nil {
-		return nil, err
-	}
-	channel, err := a.ipc.GetChannel(c.Request.Context(), channelID)
-	if err != nil {
-		return nil, err
-	}
-	device, err := a.ipc.GetDevice(c.Request.Context(), channel.DID)
+	channel, device, err := a.resolveSessionTarget(c)
 	if err != nil {
 		return nil, err
 	}
@@ -3926,28 +3885,20 @@ func (a IPCAPI) discover(c *gin.Context) {
 		return
 	}
 
-	se := web.NewSSE(64, time.Minute)
+	ctx := c.Request.Context()
+	stream := web.NewSSE(64, time.Minute)
+	publish := func(kind string, data []byte) {
+		stream.Publish(web.Event{ID: uuid.NewString(), Event: kind, Data: data})
+	}
+	output := IOWriter{fn: func(b []byte) (int, error) { publish("discover", b); return len(b), nil }}
 	go func() {
-		defer func() {
-			se.Publish(web.Event{
-				ID:    uuid.NewString(),
-				Event: "end",
-			})
-			se.Close()
-		}()
-		w := IOWriter{fn: func(b []byte) (int, error) {
-			se.Publish(web.Event{
-				ID:    uuid.NewString(),
-				Event: "discover",
-				Data:  b,
-			})
-			return len(b), nil
-		}}
-		if err := onvifAdapter.Discover(c.Request.Context(), w); err != nil {
-			slog.ErrorContext(c.Request.Context(), "discover", "err", err)
+		defer stream.Close()
+		defer publish("end", nil)
+		if err := onvifAdapter.Discover(ctx, output); err != nil {
+			slog.ErrorContext(ctx, "discover", "err", err)
 		}
 	}()
-	se.ServeHTTP(c.Writer, c.Request)
+	stream.ServeHTTP(c.Writer, c.Request)
 }
 
 type IOWriter struct {

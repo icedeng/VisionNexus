@@ -1,5 +1,7 @@
 package zlm
 
+import "context"
+
 const (
 	closeStreams = `/index/api/close_streams`
 )
@@ -13,24 +15,14 @@ type CloseStreamsRequest struct {
 }
 
 type CloseStreamsResponse struct {
-	Code          int `json:"code"`
-	CountHit      int `json:"count_hit"`      // 筛选命中的流数量
-	CountClosed   int `json:"count_closed"`    // 被关闭的流数量
+	Code        int `json:"code"`
+	CountHit    int `json:"count_hit"`    // 筛选命中的流数量
+	CountClosed int `json:"count_closed"` // 被关闭的流数量
 }
 
-// CloseStreams 关闭流
-// https://docs.zlmediakit.com/zh/guide/media_server/restful_api.html#_7-index-api-close_streams
+func (reply CloseStreamsResponse) status() FixedHeader {
+	return FixedHeader{Code: reply.Code, Msg: "close streams err"}
+}
 func (e *Engine) CloseStreams(in CloseStreamsRequest) (*CloseStreamsResponse, error) {
-	body, err := struct2map(in)
-	if err != nil {
-		return nil, err
-	}
-	var resp CloseStreamsResponse
-	if err := e.post(closeStreams, body, &resp); err != nil {
-		return nil, err
-	}
-	if err := e.ErrHandle(resp.Code, "close streams err"); err != nil {
-		return nil, err
-	}
-	return &resp, nil
+	return command[CloseStreamsResponse](e, context.Background(), closeStreams, in)
 }

@@ -84,8 +84,9 @@ func TestGB10CoreSimulationFlow(t *testing.T) {
 
 	// RecordInfo：聚合一条 1.0 录像记录。
 	recordBody := readGB10Fixture(t, "record-info-response.xml")
-	recordStart := mustFlowTime(t, "2024-04-01T00:00:00")
-	recordEnd := mustFlowTime(t, "2024-04-01T01:00:00")
+	// 样本未注明时区，按北京时间构造查询区间，避免依赖测试机的本地时区。
+	recordStart := mustFlowTime(t, "2024-04-01T00:00:00+08:00")
+	recordEnd := mustFlowTime(t, "2024-04-01T01:00:00+08:00")
 	recordKey := buildMultiResponseKey(gb10ChannelID, "RecordInfo", 3)
 	api.recordResponses.Start(recordKey)
 	response = runFlowHandler(t, conn, api, sip.MethodMessage, "record-1", recordBody, api.sipMessageRecordInfo)
@@ -94,6 +95,12 @@ func TestGB10CoreSimulationFlow(t *testing.T) {
 	records := transRecordItems(recordItems.Items, recordStart.Unix(), recordEnd.Unix())
 	if records.TimeNum != 1 {
 		t.Fatalf("RecordInfo TimeNum = %d, want 1", records.TimeNum)
+	}
+	if records.DayTotal != 1 || len(records.Data) != 1 || records.Data[0].Date != "2024-04-01" || len(records.Data[0].Items) != 1 {
+		t.Fatalf("RecordInfo day = %+v, want one interval on 2024-04-01", records)
+	}
+	if got := records.Data[0].Items[0]; got.Start != recordStart.Unix() || got.End != recordEnd.Unix() {
+		t.Fatalf("RecordInfo interval = %+v, want %d to %d", got, recordStart.Unix(), recordEnd.Unix())
 	}
 
 	// Alarm：宽松解析报警并发出统一事件。
@@ -270,7 +277,7 @@ func mustFlowAddress(t *testing.T, value string) *sip.Address {
 
 func mustFlowTime(t *testing.T, value string) time.Time {
 	t.Helper()
-	parsed, err := time.ParseInLocation("2006-01-02T15:04:05", value, time.Local)
+	parsed, err := time.Parse(time.RFC3339, value)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -35,10 +35,7 @@ type Channel struct {
 }
 
 func (c *Channel) GetType() string {
-	if c.Type != "" {
-		return c.Type
-	}
-	return GetType(c.ID)
+	return resolveProtocol(c.Type, c.ID)
 }
 
 // TableName database table name
@@ -76,20 +73,19 @@ func (c *Channel) IsRTSP() bool {
 }
 
 func (c *Channel) GetApp() string {
-	if c.IsGB28181() {
+	switch {
+	case c.IsGB28181():
 		return "rtp"
-	}
-	if c.IsOnvif() {
+	case c.IsOnvif():
 		return "live"
+	default:
+		return c.App
 	}
-	return c.App
 }
 
 func (c *Channel) GetStream() string {
-	if c.IsRTMP() {
-		return c.Stream
-	}
-	if c.IsRTSP() {
+	// 兼容旧播放地址，声明和 ID 只要有一个表示推拉流就取配置的流名。
+	if bz.IsStreamType(c.Type) || bz.IsStreamID(c.ID) {
 		return c.Stream
 	}
 	return c.ID

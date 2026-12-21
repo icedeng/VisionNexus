@@ -28,18 +28,8 @@ func Run(bc *conf.Bootstrap) {
 	if err := conf.SecureRuntimeSecrets(bc); err != nil {
 		panic(fmt.Errorf("secure runtime secrets: %w", err))
 	}
-	if bc.Server.Recording.DiskUsageThreshold <= 0 {
-		bc.Server.Recording.DiskUsageThreshold = 95.0
-	}
-	if bc.Server.Recording.SegmentSeconds <= 0 {
-		bc.Server.Recording.SegmentSeconds = 300
-	}
-	if bc.Server.Recording.RetainDays <= 0 {
-		bc.Server.Recording.RetainDays = 3
-	}
-	if bc.Server.Recording.StorageDir == "" {
-		bc.Server.Recording.StorageDir = "./configs/recordings"
-	}
+	applyRecordingDefaults(&bc.Server.Recording)
+
 	switch bc.Server.Recording.DefaultMode {
 	case "ai":
 		bc.Server.Recording.DefaultMode = "always"
@@ -67,7 +57,7 @@ func Run(bc *conf.Bootstrap) {
 	log, clean := SetupLog(bc)
 	defer clean()
 
-	if isContainerEnv() || os.Getenv("NVR_STREAM") == "ZLM" {
+	if useLocalMediaServer() {
 		mediaServerPath := filepath.Join(system.Getwd(), "MediaServer")
 		if _, err := os.Stat(mediaServerPath); err == nil {
 			if err := ensureZLMSecret(filepath.Join(bc.ConfigDir, "zlm.ini"), bc.Media.Secret); err != nil {
@@ -94,117 +84,105 @@ func Run(bc *conf.Bootstrap) {
 		defer closer.Close()
 	}
 
-	svc := server.New(handler,
-		server.Port(strconv.Itoa(bc.Server.HTTP.Port)),
-		server.ReadTimeout(bc.Server.HTTP.Timeout.Duration()),
-		server.WriteTimeout(bc.Server.HTTP.Timeout.Duration()),
-	)
+	httpConfig := bc.Server.HTTP
+	timeout := httpConfig.Timeout.Duration()
+	svc := server.New(handler, server.Port(strconv.Itoa(httpConfig.Port)), server.ReadTimeout(timeout), server.WriteTimeout(timeout))
 	go svc.Start()
-	fmt.Println("服务启动成功 port:", bc.Server.HTTP.Port)
-
+	fmt.Println("服务启动成功 port:", httpConfig.Port)
 	select {
+	case failure := <-svc.Notify():
+		system.ErrPrintf("err: %s\n", failure.Error())
+		slog.Error("<-server.Notify()", "err", failure)
 	case <-signalCtx.Done():
 		slog.Info("shutdown signal received")
-	case err := <-svc.Notify():
-		system.ErrPrintf("err: %s\n", err.Error())
-		slog.Error(`<-server.Notify()`, "err", err)
 	}
 	cancel()
-	if err := svc.Shutdown(); err != nil {
-		slog.Error(`server.Shutdown()`, "err", err)
+	if shutdownErr := svc.Shutdown(); shutdownErr != nil {
+		slog.Error("server.Shutdown()", "err", shutdownErr)
 	}
 }
 
-// SetupLog 初始化日志
+func applyRecordingDefaults(r *conf.ServerRecording) {
+	defaults := conf.DefaultConfig().Server.Recording
+	if r.SegmentSeconds <= 0 {
+		r.SegmentSeconds = defaults.SegmentSeconds
+	}
+	if r.StorageDir == "" {
+		r.StorageDir = defaults.StorageDir
+	}
+	if r.RetainDays <= 0 {
+		r.RetainDays = defaults.RetainDays
+	}
+	if r.DiskUsageThreshold <= 0 {
+		r.DiskUsageThreshold = defaults.DiskUsageThreshold
+	}
+}
+
 func SetupLog(bc *conf.Bootstrap) (*slog.Logger, func()) {
-	logDir := filepath.Join(bc.ConfigDir, bc.Log.Dir)
-	_ = os.MkdirAll(logDir, 0o755)
-	return logger.SetupSlog(logger.Config{
-		FileConfig: logger.FileConfig{
-			Dir:          logDir,
-			MaxAge:       bc.Log.MaxDays,
-			RotationTime: bc.Log.RotationTime.Duration(),
-			MaxSize:      bc.Log.MaxSize,
-		},
-		Debug: bc.Debug,     // 服务级别Debug/Release
-		Level: bc.Log.Level, // 日志级别
-	})
+	cfg := bc.Log
+	files := logger.FileConfig{Dir: filepath.Join(bc.ConfigDir, cfg.Dir), MaxSize: cfg.MaxSize, MaxAge: cfg.MaxDays, RotationTime: cfg.RotationTime.Duration()}
+	_ = os.MkdirAll(files.Dir, 0755)
+	return logger.SetupSlog(logger.Config{Level: cfg.Level, Debug: bc.Debug, FileConfig: files})
 }
 
-// isContainerEnv 兼容 Docker/containerd/Podman/Kubernetes 等多种容器运行时的检测
 func isContainerEnv() bool {
-	// Docker 运行时标志文件
-	if _, err := os.Stat("/.dockerenv"); err == nil {
-		return true
-	}
-	// Podman 运行时标志文件
-	if _, err := os.Stat("/run/.containerenv"); err == nil {
-		return true
-	}
-	// 通过 cgroup 信息检测 containerd / Kubernetes / Docker 等运行时
-	if data, err := os.ReadFile("/proc/1/cgroup"); err == nil {
-		s := string(data)
-		for _, keyword := range []string{"docker", "kubepods", "containerd", "lxc", "podman"} {
-			if strings.Contains(s, keyword) {
-				return true
-			}
+	for _, marker := range []string{"/.dockerenv", "/run/.containerenv"} {
+		if _, err := os.Stat(marker); err == nil {
+			return true
 		}
 	}
-	// cgroup v2 场景下 /proc/1/cgroup 可能只有 "0::/"，需要额外检查 mountinfo
-	if data, err := os.ReadFile("/proc/self/mountinfo"); err == nil {
-		s := string(data)
-		for _, keyword := range []string{"/docker/", "/containerd/", "/kubepods/", "/podman/"} {
-			if strings.Contains(s, keyword) {
+	for _, source := range []struct {
+		path    string
+		markers []string
+	}{
+		{"/proc/1/cgroup", []string{"docker", "kubepods", "containerd", "lxc", "podman"}},
+		{"/proc/self/mountinfo", []string{"/docker/", "/containerd/", "/kubepods/", "/podman/"}},
+	} {
+		content, err := os.ReadFile(source.path)
+		if err != nil {
+			continue
+		}
+		text := string(content)
+		for _, marker := range source.markers {
+			if strings.Contains(text, marker) {
 				return true
 			}
 		}
 	}
 	return false
 }
+func useLocalMediaServer() bool { return os.Getenv("NVR_STREAM") == "ZLM" || isContainerEnv() }
 
-func setupZLM(ctx context.Context, dir string, secret string) {
-	// 兼容多种容器运行时以及通过环境变量强制启用
-	if !(isContainerEnv() || os.Getenv("NVR_STREAM") == "ZLM") {
+func setupZLM(ctx context.Context, dir, secret string) {
+	if !useLocalMediaServer() {
 		slog.Info("未在容器环境中运行，跳过启动 zlm")
 		return
 	}
-
-	// 检查 MediaServer 文件是否存在
-	mediaServerPath := filepath.Join(system.Getwd(), "MediaServer")
-	if _, err := os.Stat(mediaServerPath); os.IsNotExist(err) {
-		slog.Info("MediaServer 文件不存在", "path", mediaServerPath)
+	root := system.Getwd()
+	binary := filepath.Join(root, "MediaServer")
+	if _, err := os.Stat(binary); os.IsNotExist(err) {
+		slog.Info("MediaServer 文件不存在", "path", binary)
 		return
 	}
-
-	workDir := system.Getwd()
-	configPath := filepath.Join(dir, "zlm.ini")
-	if err := ensureZLMSecret(configPath, secret); err != nil {
+	ini := filepath.Join(dir, "zlm.ini")
+	if err := ensureZLMSecret(ini, secret); err != nil {
 		slog.Error("写入 ZLM 媒体密钥失败", "err", err)
 		return
 	}
-
-	for {
+	for ctx.Err() == nil {
+		slog.Info("MediaServer 启动中...")
+		child := exec.CommandContext(ctx, "./MediaServer", "-s", "default.pem", "-c", ini)
+		child.Dir, child.Stdout, child.Stderr = root, os.Stdout, os.Stderr
+		child.Env = os.Environ()
+		if err := child.Run(); err != nil {
+			slog.Error("zlm 运行失败", "err", err)
+		} else {
+			slog.Info("MediaServer 退出，将重新启动")
+		}
 		select {
 		case <-ctx.Done():
-			slog.Info("收到退出信号，停止重启 zlm")
 			return
-		default:
-			slog.Info("MediaServer 启动中...")
-			cmd := exec.CommandContext(ctx, "./MediaServer", "-s", "default.pem", "-c", configPath)
-			cmd.Dir = workDir
-			cmd.Stdout = os.Stdout
-			cmd.Stderr = os.Stderr
-			cmd.Env = os.Environ()
-
-			// 启动命令 - 正常情况下会阻塞在这里
-			if err := cmd.Run(); err != nil {
-				slog.Error("zlm 运行失败", "err", err)
-			} else {
-				slog.Info("MediaServer 退出，将重新启动")
-			}
-
-			// 等待后重启（不管是正常退出还是异常退出）
-			time.Sleep(2 * time.Second)
+		case <-time.After(2 * time.Second):
 		}
 	}
 }

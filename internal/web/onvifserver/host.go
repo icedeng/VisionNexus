@@ -2,26 +2,25 @@ package onvifserver
 
 import "github.com/icedeng/VisionNexus/internal/conf"
 
-// advertiseHost 返回供 ONVIF/RTSP 对外宣告的局域网 IP，避免使用 127.0.0.1。
-//
-// 优先级与 GB28181 Sip.Host 注释一致：SDPIP > Sip.Host > WebHookIP > 非回环 Media.IP。
+// 宣告地址沿用 SDP、SIP、回调、媒体节点的优先顺序。
 func advertiseHost(cfg *conf.Bootstrap) string {
 	if cfg == nil {
 		return ""
 	}
-	for _, h := range []string{
-		cfg.Media.SDPIP,
-		cfg.Sip.Host,
-		cfg.Media.WebHookIP,
-		cfg.Media.IP,
-	} {
-		if isLANHost(h) {
-			return h
+	return firstLANHost(cfg.Media.SDPIP, cfg.Sip.Host, cfg.Media.WebHookIP, cfg.Media.IP)
+}
+func firstLANHost(addresses ...string) string {
+	for _, addr := range addresses {
+		if isLANHost(addr) {
+			return addr
 		}
 	}
 	return ""
 }
-
-func isLANHost(host string) bool {
-	return host != "" && host != "127.0.0.1" && host != "::1" && host != "localhost"
+func isLANHost(addr string) bool {
+	switch addr {
+	case "", "localhost", "127.0.0.1", "::1":
+		return false
+	}
+	return true
 }

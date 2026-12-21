@@ -12,19 +12,11 @@ func (c Core) StartHistory(ctx context.Context, channelID string, in *HistoryCon
 	if in == nil {
 		return reason.ErrBadRequest.SetMsg("invalid history request")
 	}
-	ch, err := c.GetChannel(ctx, channelID)
+	target, err := c.resolveChannelTarget(ctx, channelID)
 	if err != nil {
 		return err
 	}
-	dev, err := c.GetDevice(ctx, ch.DID)
-	if err != nil {
-		return err
-	}
-	p, ok := c.protocols[dev.GetType()]
-	if !ok {
-		return reason.ErrBadRequest.SetMsg("unsupported protocol")
-	}
-	h, ok := p.(HistoryCapable)
+	h, ok := target.protocol.(HistoryCapable)
 	if !ok {
 		return reason.ErrBadRequest.SetMsg("protocol does not support history")
 	}
@@ -49,7 +41,7 @@ func (c Core) StartHistory(ctx context.Context, channelID string, in *HistoryCon
 	if in.RecordType != nil && (*in.RecordType < 0 || *in.RecordType > 3) {
 		return reason.ErrBadRequest.SetMsg("record_type must be between 0 and 3")
 	}
-	return h.StartHistory(ctx, dev, ch, in)
+	return h.StartHistory(ctx, target.device, target.channel, in)
 }
 
 // StopHistory 停止历史会话（回放/下载）。
@@ -57,19 +49,11 @@ func (c Core) StopHistory(ctx context.Context, channelID string, in *HistoryCont
 	if in == nil {
 		return reason.ErrBadRequest.SetMsg("invalid history request")
 	}
-	ch, err := c.GetChannel(ctx, channelID)
+	target, err := c.resolveChannelTarget(ctx, channelID)
 	if err != nil {
 		return err
 	}
-	dev, err := c.GetDevice(ctx, ch.DID)
-	if err != nil {
-		return err
-	}
-	p, ok := c.protocols[dev.GetType()]
-	if !ok {
-		return reason.ErrBadRequest.SetMsg("unsupported protocol")
-	}
-	h, ok := p.(HistoryCapable)
+	h, ok := target.protocol.(HistoryCapable)
 	if !ok {
 		return reason.ErrBadRequest.SetMsg("protocol does not support history")
 	}
@@ -78,7 +62,7 @@ func (c Core) StopHistory(ctx context.Context, channelID string, in *HistoryCont
 		return reason.ErrBadRequest.SetMsg("mode must be playback/download")
 	}
 	in.Mode = mode
-	return h.StopHistory(ctx, dev, ch, in)
+	return h.StopHistory(ctx, target.device, target.channel, in)
 }
 
 // ControlHistory 下发历史会话控制命令（INFO/MANSRTSP）。
@@ -86,19 +70,11 @@ func (c Core) ControlHistory(ctx context.Context, channelID string, in *HistoryC
 	if in == nil {
 		return reason.ErrBadRequest.SetMsg("invalid history request")
 	}
-	ch, err := c.GetChannel(ctx, channelID)
+	target, err := c.resolveChannelTarget(ctx, channelID)
 	if err != nil {
 		return err
 	}
-	dev, err := c.GetDevice(ctx, ch.DID)
-	if err != nil {
-		return err
-	}
-	p, ok := c.protocols[dev.GetType()]
-	if !ok {
-		return reason.ErrBadRequest.SetMsg("unsupported protocol")
-	}
-	h, ok := p.(HistoryCapable)
+	h, ok := target.protocol.(HistoryCapable)
 	if !ok {
 		return reason.ErrBadRequest.SetMsg("protocol does not support history")
 	}
@@ -108,7 +84,7 @@ func (c Core) ControlHistory(ctx context.Context, channelID string, in *HistoryC
 	}
 	in.Mode = mode
 	in.Action = strings.ToLower(strings.TrimSpace(in.Action))
-	return h.ControlHistory(ctx, dev, ch, in)
+	return h.ControlHistory(ctx, target.device, target.channel, in)
 }
 
 // SyncTime 执行厂商扩展 DeviceControl(Time) 主动校时。
@@ -195,19 +171,11 @@ func (c Core) StartVoice(ctx context.Context, channelID string, in *VoiceControl
 	if in == nil {
 		return reason.ErrBadRequest.SetMsg("invalid voice request")
 	}
-	ch, err := c.GetChannel(ctx, channelID)
+	target, err := c.resolveChannelTarget(ctx, channelID)
 	if err != nil {
 		return err
 	}
-	dev, err := c.GetDevice(ctx, ch.DID)
-	if err != nil {
-		return err
-	}
-	p, ok := c.protocols[dev.GetType()]
-	if !ok {
-		return reason.ErrBadRequest.SetMsg("unsupported protocol")
-	}
-	v, ok := p.(VoiceCapable)
+	v, ok := target.protocol.(VoiceCapable)
 	if !ok {
 		return reason.ErrBadRequest.SetMsg("protocol does not support voice")
 	}
@@ -215,7 +183,7 @@ func (c Core) StartVoice(ctx context.Context, channelID string, in *VoiceControl
 	if in.Mode != "talk" && in.Mode != "talk_standard" && in.Mode != "broadcast" {
 		return reason.ErrBadRequest.SetMsg("mode must be talk/talk_standard/broadcast")
 	}
-	return v.StartVoice(ctx, dev, ch, in)
+	return v.StartVoice(ctx, target.device, target.channel, in)
 }
 
 // StopVoice 停止语音会话（9.12）。
@@ -223,19 +191,11 @@ func (c Core) StopVoice(ctx context.Context, channelID string, in *VoiceControlI
 	if in == nil {
 		return reason.ErrBadRequest.SetMsg("invalid voice request")
 	}
-	ch, err := c.GetChannel(ctx, channelID)
+	target, err := c.resolveChannelTarget(ctx, channelID)
 	if err != nil {
 		return err
 	}
-	dev, err := c.GetDevice(ctx, ch.DID)
-	if err != nil {
-		return err
-	}
-	p, ok := c.protocols[dev.GetType()]
-	if !ok {
-		return reason.ErrBadRequest.SetMsg("unsupported protocol")
-	}
-	v, ok := p.(VoiceCapable)
+	v, ok := target.protocol.(VoiceCapable)
 	if !ok {
 		return reason.ErrBadRequest.SetMsg("protocol does not support voice")
 	}
@@ -243,5 +203,5 @@ func (c Core) StopVoice(ctx context.Context, channelID string, in *VoiceControlI
 	if in.Mode != "talk" && in.Mode != "talk_standard" && in.Mode != "broadcast" {
 		return reason.ErrBadRequest.SetMsg("mode must be talk/talk_standard/broadcast")
 	}
-	return v.StopVoice(ctx, dev, ch, in)
+	return v.StopVoice(ctx, target.device, target.channel, in)
 }

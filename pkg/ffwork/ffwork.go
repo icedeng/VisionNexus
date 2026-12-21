@@ -1,7 +1,9 @@
+// Package ffwork 提供独立的 FFmpeg 原始帧读取器，保留旧调用方的帧队列和回调接口。
 package ffwork
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -14,278 +16,197 @@ import (
 	"github.com/ixugo/goddd/pkg/queue"
 )
 
-type (
-	Config struct {
-		Width, Height int
-		FPS           int
-		RTSPURL       string
-		Transport     string
-		UseWallClock  bool
-		HWAccel       string
-		OnFrame       func(frame *FrameData)
-		Name          string
-	}
-	FrameData struct {
-		FrameNum  uint64
-		Timestamp time.Time
-		Data      []byte
-	}
-	FrameCapture struct {
-		Name                  string
-		config                Config
-		frameSize             int
-		FrameCh               chan *FrameData
-		errCh                 chan error
-		ctx                   context.Context
-		cancel                context.CancelFunc
-		m                     sync.Mutex
-		started               bool
-		cmd                   *exec.Cmd
-		lastFrame             time.Time
-		wg                    sync.WaitGroup
-		ffmpegLog             *queue.CirQueue[string]
-		frameCount, skipCount uint64
-		OnFrame               func(frame *FrameData)
-	}
-	Stats struct {
-		Name                  string
-		FrameCount, SkipCount uint64
-		LastFrame             time.Time
-		FrameSize             int
-		IsRunning             bool
-	}
-)
+type Config struct {
+	Width, Height, FPS int
+	RTSPURL, Transport string
+	UseWallClock       bool
+	HWAccel            string
+	OnFrame            func(*FrameData)
+	Name               string
+}
+type FrameData struct {
+	FrameNum  uint64
+	Timestamp time.Time
+	Data      []byte
+}
+type Stats struct {
+	Name                  string
+	FrameCount, SkipCount uint64
+	LastFrame             time.Time
+	FrameSize             int
+	IsRunning             bool
+}
+
+type FrameCapture struct {
+	Name            string
+	FrameCh         chan *FrameData
+	OnFrame         func(*FrameData)
+	settings        Config
+	failure         chan error
+	lifetime        context.Context
+	cancel          context.CancelFunc
+	logs            *queue.CirQueue[string]
+	lock            sync.Mutex
+	command         *exec.Cmd
+	last            time.Time
+	readers         sync.WaitGroup
+	frames, dropped atomic.Uint64
+	stop            sync.Once
+	stopErr         error
+}
 
 func NewFrameCapture(cfg Config) (*FrameCapture, error) {
-	if cfg.Width <= 0 || cfg.Height <= 0 {
+	switch {
+	case cfg.Width < 1 || cfg.Height < 1:
 		return nil, fmt.Errorf("invalid resolution: %dx%d", cfg.Width, cfg.Height)
-	}
-	if cfg.FPS <= 0 {
+	case cfg.FPS < 1:
 		return nil, fmt.Errorf("invalid fps: %d", cfg.FPS)
-	}
-	if cfg.RTSPURL == "" {
+	case cfg.RTSPURL == "":
 		return nil, fmt.Errorf("resp url is required")
 	}
-	if cfg.Transport == "" {
-		cfg.Transport = "tcp"
-	}
-	frameSize := cfg.Width * cfg.Height * 3 / 2
+	cfg.Transport = cmp.Or(cfg.Transport, "tcp")
 	ctx, cancel := context.WithCancel(context.Background())
-	return &FrameCapture{
-		config:    cfg,
-		frameSize: frameSize,
-		FrameCh:   make(chan *FrameData, 10),
-		errCh:     make(chan error, 1),
-		ctx:       ctx,
-		cancel:    cancel,
-		ffmpegLog: queue.NewCirQueue[string](100),
-		OnFrame:   cfg.OnFrame,
-	}, nil
+	return &FrameCapture{settings: cfg, lifetime: ctx, cancel: cancel, OnFrame: cfg.OnFrame,
+		FrameCh: make(chan *FrameData, 10), failure: make(chan error, 1), logs: queue.NewCirQueue[string](100)}, nil
+}
+func (c *FrameCapture) FrameSize() int            { return c.settings.Width * c.settings.Height * 3 / 2 }
+func (c *FrameCapture) Frames() <-chan *FrameData { return c.FrameCh }
+func (c *FrameCapture) Error() <-chan error       { return c.failure }
+func (c *FrameCapture) Log() []string             { return c.logs.Range() }
+func (c *FrameCapture) GetStats() Stats {
+	c.lock.Lock()
+	defer c.lock.Unlock()
+	// 兼容原有的一次性启动标志，结束由帧通道关闭通知。
+	return Stats{Name: c.settings.Name, FrameSize: c.FrameSize(), IsRunning: c.command != nil, LastFrame: c.last, FrameCount: c.frames.Load(), SkipCount: c.dropped.Load()}
 }
 
-func (fc *FrameCapture) FrameSize() int {
-	return fc.frameSize
+func (c *FrameCapture) buildFFmpegArgs() []string {
+	cfg := c.settings
+	options := []string{"-hide_banner"}
+	set := func(flag, value string) { options = append(options, "-"+flag, value) }
+	set("loglevel", "warning")
+	set("threads", "2")
+	set("user_agent", "FFmpeg VisionNexus")
+	set("avoid_negative_ts", "make_zero")
+	set("fflags", "+genpts+discardcorrupt")
+	set("rtsp_transport", cfg.Transport)
+	set("timeout", "10000000")
+	if cfg.UseWallClock {
+		set("use_wallclock_as_timestamps", "1")
+	}
+	if cfg.HWAccel != "" {
+		set("hwaccel", cfg.HWAccel)
+	}
+	set("i", cfg.RTSPURL)
+	set("f", "rawvideo")
+	set("pix_fmt", "yuv420p")
+	set("r", strconv.Itoa(cfg.FPS))
+	set("vf", fmt.Sprintf("fps=%d,scale=%d:%d", cfg.FPS, cfg.Width, cfg.Height))
+	return append(options, "pipe:1")
 }
 
-func (fc *FrameCapture) buildFFmpegArgs() []string {
-	args := []string{
-		"-hide_banner",
-		"-loglevel", "warning",
-		"-threads", "2",
-	}
-	args = append(args, "-user_agent", "FFmpeg VisionNexus")
-	args = append(args, "-avoid_negative_ts", "make_zero",
-		"-fflags", "+genpts+discardcorrupt",
-		"-rtsp_transport", fc.config.Transport,
-		"-timeout", "10000000",
-	)
-	if fc.config.UseWallClock {
-		args = append(args, "-use_wallclock_as_timestamps", "1")
-	}
-	if fc.config.HWAccel != "" {
-		args = append(args, "-hwaccel", fc.config.HWAccel)
-	}
-	args = append(args, "-i", fc.config.RTSPURL)
-
-	args = append(args,
-		"-f", "rawvideo",
-		"-pix_fmt", "yuv420p",
-		"-r", strconv.Itoa(fc.config.FPS),
-		"-vf", fmt.Sprintf("fps=%d,scale=%d:%d", fc.config.FPS, fc.config.Width, fc.config.Height),
-		"pipe:1",
-	)
-	return args
-}
-
-func (fc *FrameCapture) Start() error {
-	fc.m.Lock()
-	defer fc.m.Unlock()
-	if fc.started {
+func (c *FrameCapture) Start() error {
+	c.lock.Lock()
+	defer c.lock.Unlock()
+	if c.command != nil {
 		return fmt.Errorf("frame capture already started")
 	}
-
-	args := fc.buildFFmpegArgs()
-	fc.cmd = exec.CommandContext(fc.ctx, "ffmpeg", args...)
-	stdout, err := fc.cmd.StdoutPipe()
+	process := exec.CommandContext(c.lifetime, "ffmpeg", c.buildFFmpegArgs()...)
+	raw, err := process.StdoutPipe()
 	if err != nil {
 		return fmt.Errorf("failed to get stdout pipe: %w", err)
 	}
-	stderr, err := fc.cmd.StderrPipe()
+	diagnostics, err := process.StderrPipe()
 	if err != nil {
+		raw.Close()
 		return fmt.Errorf("failed to get stderr pipe: %w", err)
 	}
-	if err := fc.cmd.Start(); err != nil {
+	if err := process.Start(); err != nil {
 		return fmt.Errorf("failed to start ffmpeg: %w", err)
 	}
-	fc.started = true
-	fc.lastFrame = time.Now()
-
-	fc.wg.Go(func() { fc.captureLoop(stdout) })
-	fc.wg.Go(func() { fc.readStderr(stderr) })
+	c.command, c.last = process, time.Now()
+	c.readers.Go(func() {
+		lines := bufio.NewScanner(diagnostics)
+		for lines.Scan() {
+			c.logs.Push(lines.Text())
+		}
+	})
+	c.readers.Go(func() { c.captureLoop(raw) })
 	return nil
 }
 
-// captureLoop 从 ffmpeg 的 stdout 读取原始视频帧数据
-// ffmpeg 输出的是固定大小的 YUV420P 格式帧，需要按帧大小读取
-func (fc *FrameCapture) captureLoop(stdout io.Reader) {
-	defer close(fc.FrameCh)
-
-	reader := bufio.NewReaderSize(stdout, fc.frameSize*10)
-	for {
-		select {
-		case <-fc.ctx.Done():
-			return
-		default:
-		}
-
-		frameBytes := make([]byte, fc.frameSize)
-		n, err := io.ReadFull(reader, frameBytes)
-		if err != nil {
+func (c *FrameCapture) captureLoop(source io.Reader) {
+	defer close(c.FrameCh)
+	size := c.FrameSize()
+	stream := bufio.NewReaderSize(source, size*10)
+	for c.lifetime.Err() == nil {
+		pixels := make([]byte, size)
+		if _, err := io.ReadFull(stream, pixels); err != nil {
+			label := "failed to read frame"
 			if err == io.EOF || err == io.ErrUnexpectedEOF {
-				select {
-				case fc.errCh <- fmt.Errorf("ffmpeg stream ended: %w", err):
-				default:
-				}
-				return
+				label = "ffmpeg stream ended"
 			}
 			select {
-			case fc.errCh <- fmt.Errorf("failed to read frame: %w", err):
-			default:
-				return
-			}
-		}
-		if n != fc.frameSize {
-			select {
-			case fc.errCh <- fmt.Errorf("incomplete frame: %d != %d", n, fc.frameSize):
+			case c.failure <- fmt.Errorf("%s: %w", label, err):
 			default:
 			}
 			return
 		}
-
-		frameNum := atomic.AddUint64(&fc.frameCount, 1)
-		now := time.Now()
-		fc.m.Lock()
-		fc.lastFrame = now
-		fc.m.Unlock()
-
-		frame := FrameData{
-			FrameNum:  frameNum,
-			Timestamp: now,
-			Data:      frameBytes,
+		frame := &FrameData{FrameNum: c.frames.Add(1), Timestamp: time.Now(), Data: pixels}
+		c.lock.Lock()
+		c.last = frame.Timestamp
+		c.lock.Unlock()
+		// 即使队列已满，回调也能收到完整帧。消费者慢时只丢弃本次入队。
+		if c.OnFrame != nil {
+			c.OnFrame(frame)
 		}
-		if fc.OnFrame != nil {
-			fc.OnFrame(&frame)
-		}
-
 		select {
-		case fc.FrameCh <- &frame:
-		case <-fc.ctx.Done():
+		case <-c.lifetime.Done():
 			return
+		case c.FrameCh <- frame:
 		default:
-			atomic.AddUint64(&fc.skipCount, 1)
+			c.dropped.Add(1)
 		}
 	}
 }
-
-// readStderr 读取 ffmpeg 的 stderr 输出用于日志记录
-// ffmpeg 的警告和错误信息都会输出到 stderr
-func (fc *FrameCapture) readStderr(stderr io.Reader) {
-	scan := bufio.NewScanner(stderr)
-	for scan.Scan() {
-		line := scan.Text()
-		fc.ffmpegLog.Push(line)
-	}
-}
-
-func (fc *FrameCapture) Frames() <-chan *FrameData {
-	return fc.FrameCh
-}
-
-func (fc *FrameCapture) Error() <-chan error {
-	return fc.errCh
-}
-
-func (fc *FrameCapture) Log() []string {
-	return fc.ffmpegLog.Range()
-}
-
-func (fc *FrameCapture) GetFrame(timeout time.Duration) (*FrameData, error) {
+func (c *FrameCapture) GetFrame(timeout time.Duration) (*FrameData, error) {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
 	select {
-	case frame, ok := <-fc.FrameCh:
-		if !ok {
-			return nil, fmt.Errorf("frame channel closed")
-		}
-		return frame, nil
-	case err := <-fc.errCh:
-		return nil, err
-	case <-fc.ctx.Done():
-		return nil, fc.ctx.Err()
-	case <-time.After(timeout):
+	case <-timer.C:
 		return nil, fmt.Errorf("timeout")
+	case <-c.lifetime.Done():
+		return nil, c.lifetime.Err()
+	case failure := <-c.failure:
+		return nil, failure
+	case item, open := <-c.FrameCh:
+		if open {
+			return item, nil
+		}
+		return nil, fmt.Errorf("frame channel closed")
 	}
 }
-
-func (fc *FrameCapture) Stop() error {
-	fc.m.Lock()
-	if !fc.started {
-		fc.m.Unlock()
+func (c *FrameCapture) Stop() error {
+	c.lock.Lock()
+	cmd := c.command
+	c.lock.Unlock()
+	if cmd == nil {
 		return nil
 	}
-
-	fc.m.Unlock()
-	if cancel := fc.cancel; cancel != nil {
-		cancel()
-	}
-	fc.wg.Wait()
-
-	if fc.cmd != nil && fc.cmd.Process != nil {
-		done := make(chan error, 1)
-		defer close(done)
-		go func() {
-			done <- fc.cmd.Wait()
-		}()
-
+	c.stop.Do(func() {
+		c.cancel()
+		c.readers.Wait()
+		exited := make(chan struct{})
+		go func() { _ = cmd.Wait(); close(exited) }()
 		select {
+		case <-exited:
 		case <-time.After(5 * time.Second):
-			if err := fc.cmd.Process.Kill(); err != nil {
-				return fmt.Errorf("failed to kill ffmpeg: %w", err)
+			if err := cmd.Process.Kill(); err != nil {
+				c.stopErr = fmt.Errorf("failed to kill ffmpeg: %w", err)
+				return
 			}
-			<-done
-		case <-done:
+			<-exited
 		}
-	}
-	return nil
-}
-
-func (fc *FrameCapture) GetStats() Stats {
-	fc.m.Lock()
-	defer fc.m.Unlock()
-	return Stats{
-		Name:       fc.config.Name,
-		FrameCount: atomic.LoadUint64(&fc.frameCount),
-		SkipCount:  atomic.LoadUint64(&fc.skipCount),
-		LastFrame:  fc.lastFrame,
-		FrameSize:  fc.frameSize,
-		IsRunning:  fc.started,
-	}
+	})
+	return c.stopErr
 }

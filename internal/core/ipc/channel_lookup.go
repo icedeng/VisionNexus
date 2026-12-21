@@ -19,3 +19,26 @@ func (c Core) GetChannelByDeviceChannelID(ctx context.Context, deviceID, channel
 	}
 	return &out, nil
 }
+
+type channelTarget struct {
+	device   *Device
+	channel  *Channel
+	protocol Protocoler
+}
+
+// resolveChannelTarget 用内部通道编号定位父设备，按父设备协议分发。具体能力由各操作检查。
+func (c Core) resolveChannelTarget(ctx context.Context, channelID string) (channelTarget, error) {
+	ch, err := c.GetChannel(ctx, channelID)
+	if err != nil {
+		return channelTarget{}, err
+	}
+	dev, err := c.GetDevice(ctx, ch.DID)
+	if err != nil {
+		return channelTarget{}, err
+	}
+	protocol, ok := c.protocols[dev.GetType()]
+	if !ok {
+		return channelTarget{}, reason.ErrBadRequest.SetMsg("unsupported protocol")
+	}
+	return channelTarget{device: dev, channel: ch, protocol: protocol}, nil
+}

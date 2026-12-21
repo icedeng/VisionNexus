@@ -1,15 +1,10 @@
 package sip
 
 import (
-	"bytes"
 	"fmt"
-	"net"
 	"strings"
-
-	"github.com/gofrs/uuid"
 )
 
-// Request Request
 type Request struct {
 	message
 	method        string
@@ -17,43 +12,14 @@ type Request struct {
 	strictRouting bool
 }
 
-// NewRequest NewRequest
-func NewRequest(
-	messID MessageID,
-	method string,
-	recipient *URI,
-	sipVersion string,
-	hdrs []Header,
-	body []byte,
-) *Request {
-	return newRequest(messID, method, recipient, sipVersion, hdrs, body, true)
+func NewRequest(id MessageID, method string, target *URI, version string, fields []Header, payload []byte) *Request {
+	return newRequest(id, method, target, version, fields, payload, true)
 }
 
-// newRequest 允许线缆解析器保留“未携带 Content-Length”的原始输入；
-// 所有公开构造入口则统一生成规范长度头，空正文也必须明确为 0。
-func newRequest(
-	messID MessageID,
-	method string,
-	recipient *URI,
-	sipVersion string,
-	hdrs []Header,
-	body []byte,
-	setContentLength bool,
-) *Request {
-	req := new(Request)
-	if messID == "" {
-		req.messID = MessageID(uuid.Must(uuid.NewV4()).String())
-	} else {
-		req.messID = messID
-	}
-	req.SetSipVersion(sipVersion)
-	req.startLine = req.StartLine
-	req.headers = newHeaders(hdrs)
-
-	req.SetMethod(method)
-	req.SetRecipient(recipient)
-	req.SetBody(body, setContentLength)
-	return req
+func newRequest(id MessageID, method string, target *URI, version string, fields []Header, payload []byte, outbound bool) *Request {
+	r := &Request{recipient: target, method: method}
+	r.initialize(id, version, r.StartLine, fields, payload, outbound)
+	return r
 }
 
 // NewRequestFromResponse NewRequestFromResponse
@@ -275,12 +241,12 @@ func NewRequestFromServerDialogChecked(method string, inbound *Request, response
 	request.AppendHeader(&FromHeader{
 		DisplayName: local.DisplayName,
 		Address:     local.Address.Clone(),
-		Params:      cloneDialogParams(local.Params),
+		Params:      copyParams(local.Params, NewParams),
 	})
 	request.AppendHeader(&ToHeader{
 		DisplayName: responseRemote.DisplayName,
 		Address:     responseRemote.Address.Clone(),
-		Params:      cloneDialogParams(responseRemote.Params),
+		Params:      copyParams(responseRemote.Params, NewParams),
 	})
 	callID := *responseCallID
 	request.AppendHeader(&callID)
@@ -324,13 +290,6 @@ func dialogHeaderParam(params Params, name string) string {
 		return strings.TrimSpace(value.String())
 	}
 	return ""
-}
-
-func cloneDialogParams(params Params) Params {
-	if params == nil {
-		return NewParams()
-	}
-	return params.Clone()
 }
 
 // appendDefaultMaxForwards 为本端新建的 SIP 请求补充 RFC 3261 默认跳数。
@@ -480,42 +439,13 @@ func NewAckRequestForNon2xxResponseChecked(invite *Request, response *Response) 
 	return ack, nil
 }
 
-// StartLine returns Request Line - RFC 2361 7.1.
-func (req *Request) StartLine() string {
-	var buffer bytes.Buffer
-
-	// Every SIP request starts with a Request Line - RFC 2361 7.1.
-	buffer.WriteString(
-		fmt.Sprintf(
-			"%s %s %s",
-			req.method,
-			req.Recipient(),
-			req.SipVersion(),
-		),
-	)
-
-	return buffer.String()
+func (r *Request) StartLine() string {
+	return fmt.Sprintf("%s %s %s", r.method, r.recipient, r.sipVersion)
 }
-
-// Method Method
-func (req *Request) Method() string {
-	return req.method
-}
-
-// SetMethod SetMethod
-func (req *Request) SetMethod(method string) {
-	req.method = method
-}
-
-// Recipient Recipient
-func (req *Request) Recipient() *URI {
-	return req.recipient
-}
-
-// SetRecipient SetRecipient
-func (req *Request) SetRecipient(recipient *URI) {
-	req.recipient = recipient
-}
+func (r *Request) Method() string           { return r.method }
+func (r *Request) Recipient() *URI          { return r.recipient }
+func (r *Request) SetMethod(method string)  { r.method = method }
+func (r *Request) SetRecipient(target *URI) { r.recipient = target }
 
 // NextHopURI 返回 RFC 3261 路由处理后的当前传输下一跳 URI。
 func (req *Request) NextHopURI() *URI {
@@ -546,66 +476,13 @@ func CopyRequestRouteState(from, to *Request) {
 	to.strictRouting = from != nil && from.strictRouting
 }
 
-// IsInvite IsInvite
-func (req *Request) IsInvite() bool {
-	return req.Method() == MethodInvite
-}
+func (r *Request) IsInvite() bool { return r.method == MethodInvite }
+func (r *Request) IsCancel() bool { return r.method == MethodCancel }
+func (r *Request) IsAck() bool    { return r.method == MethodACK }
 
-// IsAck IsAck
-func (req *Request) IsAck() bool {
-	return req.Method() == MethodACK
-}
-
-// IsCancel IsCancel
-func (req *Request) IsCancel() bool {
-	return req.Method() == MethodCancel
-}
-
-// Source Source
-func (req *Request) Source() net.Addr {
-	return req.source
-}
-
-// SetSource SetSource
-func (req *Request) SetSource(src net.Addr) {
-	req.source = src
-}
-
-// Destination Destination
-func (req *Request) Destination() net.Addr {
-	return req.dest
-}
-
-// SetDestination SetDestination
-func (req *Request) SetDestination(dest net.Addr) {
-	req.dest = dest
-}
-
-func (req *Request) SetConnection(conn Connection) {
-	req.conn = conn
-}
-
-func (req *Request) GetConnection() Connection {
-	return req.conn
-}
-
-// Clone Clone
-func (req *Request) Clone() Message {
-	var recipient *URI
-	if req.Recipient() != nil {
-		recipient = req.Recipient().Clone()
-	}
-	clone := NewRequest(
-		"",
-		req.Method(),
-		recipient,
-		req.SipVersion(),
-		req.headers.CloneHeaders(),
-		req.Body(),
-	)
-	clone.SetSource(req.Source())
-	clone.SetDestination(req.Destination())
-	clone.SetConnection(req.GetConnection())
-	CopyRequestRouteState(req, clone)
-	return clone
+func (r *Request) Clone() Message {
+	out := NewRequest("", r.method, r.recipient.Clone(), r.sipVersion, r.CloneHeaders(), r.body)
+	out.copyEndpoints(&r.message)
+	CopyRequestRouteState(r, out)
+	return out
 }

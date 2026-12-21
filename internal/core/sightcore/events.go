@@ -98,6 +98,42 @@ type Transition struct {
 	} `json:"evidence"`
 }
 
+// SightCore 关闭告警时沿用末次命中的帧，但不重复附带图片。缺少帧标识时不能推断为同帧。
+func (t *Transition) closesFrame(frameID string) bool {
+	return t.Status == "closed" && len(t.Evidence) == 0 && frameID != "" && t.Frame.FrameID == frameID
+}
+
+// MatchesImage 在事件行已锁定的事务中判断迟到的图片能否作为当前主图。
+func (i Incident) MatchesImage(tx *gorm.DB, image Evidence) (bool, error) {
+	if image.Kind == "crop" || i.SourceID != image.SourceID || i.ID != image.IncidentID {
+		return false, nil
+	}
+	if image.Sequence == i.Sequence {
+		return true, nil
+	}
+	if image.Sequence != i.Sequence-1 || i.LastFrame == "" {
+		return false, nil
+	}
+	// 图片转存和回调独立执行。仅在紧邻的关闭消息复用同一帧时接受上一条证据，保留原证据序号。
+	var rows []Inbox
+	err := tx.Select("payload").
+		Where("incident_id = ? AND source_id = ? AND sequence IN ?", i.ID, i.SourceID, []int64{image.Sequence, i.Sequence}).
+		Order("sequence").Limit(2).Find(&rows).Error
+	if err != nil {
+		return false, err
+	}
+	if len(rows) != 2 {
+		return false, nil
+	}
+	var previous, current Transition
+	if json.Unmarshal([]byte(rows[0].Payload), &previous) != nil || json.Unmarshal([]byte(rows[1].Payload), &current) != nil {
+		return false, nil
+	}
+	return previous.Frame.FrameID == i.LastFrame && current.closesFrame(i.LastFrame), nil
+}
+
+var ErrUnboundSource = errors.New("事件视频源尚未绑定")
+
 // Ingest 的调用方先完成签名校验；inbox、事件和宿主通知 outbox 必须同事务提交后才 ACK。
 func (s *Store) Ingest(raw []byte, notify func(*gorm.DB, int64, string) error) error {
 	var in Transition
@@ -132,6 +168,9 @@ func (s *Store) Ingest(raw []byte, notify func(*gorm.DB, int64, string) error) e
 		}
 		var binding Binding
 		if e := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&binding, "source_id = ?", in.SourceID).Error; e != nil {
+			if errors.Is(e, gorm.ErrRecordNotFound) {
+				return ErrUnboundSource
+			}
 			return e
 		}
 		// 同源并发回调在映射行串行后重新查重，避免把已提交重复当序号缺口。
@@ -159,7 +198,9 @@ func (s *Store) Ingest(raw []byte, notify func(*gorm.DB, int64, string) error) e
 			if in.Sequence != 1 || in.Status != "open" {
 				return errors.New("事件序号缺口，须先补拉激活变化")
 			}
-			var channel struct{ DID string }
+			var channel struct {
+				DID string `gorm:"column:did"`
+			}
 			if e := tx.Table("channels").Select("did").Where("id = ?", binding.ChannelID).Take(&channel).Error; e != nil && binding.DeletedAt == nil {
 				return e
 			}
@@ -183,8 +224,11 @@ func (s *Store) Ingest(raw []byte, notify func(*gorm.DB, int64, string) error) e
 		}
 		exists := true
 		if in.Sequence > 1 {
-			updates := map[string]any{"ended_at": orm.Time{Time: in.OccurredAt}, "zones": string(canonical), "image_path": "", "revision": gorm.Expr("revision + 1"), "updated_at": orm.Now()}
-			result := tx.Model(&event.Event{}).Where("id = ?", incident.EventID).Updates(updates)
+			updates := map[string]any{"ended_at": orm.Time{Time: in.OccurredAt}, "zones": string(canonical), "revision": gorm.Expr("revision + 1"), "updated_at": orm.Now()}
+			if !in.closesFrame(incident.LastFrame) {
+				updates["image_path"] = ""
+			}
+			result := tx.Model(&event.Event{}).Where("id = ? AND source_key = ?", incident.EventID, "sightcore:"+in.IncidentID).Updates(updates)
 			if result.Error != nil {
 				return result.Error
 			}
@@ -206,13 +250,14 @@ func (s *Store) Ingest(raw []byte, notify func(*gorm.DB, int64, string) error) e
 			return e
 		}
 		for _, ref := range in.Evidence {
-			if !policy.CopyImages || binding.DeletedAt != nil {
+			// 已删除的事件仍推进序号并去重，但不再为迟到的变化下载图片。
+			if !exists || !policy.CopyImages || binding.DeletedAt != nil {
 				continue
 			}
 			if ref.State != "ready" {
 				continue
 			}
-			if len(ref.ArtifactID) != 36 || len(ref.SHA256) != 64 || ref.SizeBytes < 1 || ref.SizeBytes > 1<<20 {
+			if _, err := event.SightCoreImagePath(ref.ArtifactID); err != nil || len(ref.SHA256) != 64 || ref.SizeBytes < 1 || ref.SizeBytes > 1<<20 {
 				return errors.New("图片描述无效")
 			}
 			row := Evidence{ID: ref.ArtifactID, IncidentID: in.IncidentID, SourceID: in.SourceID, SHA256: ref.SHA256, SizeBytes: ref.SizeBytes, Kind: ref.Kind, Sequence: in.Sequence, Status: "pending"}

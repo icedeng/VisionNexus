@@ -1,12 +1,12 @@
 package api
 
 import (
-	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,425 +14,119 @@ import (
 	"github.com/ixugo/goddd/pkg/web"
 )
 
-func init() {
-	gin.SetMode(gin.TestMode)
-}
-
-// makeEngine 创建带鉴权中间件的 gin 引擎，返回引擎和 recorder 供测试使用
-func makeEngine(t *testing.T, secret, authURL string, handler ...HandlerOption) (*gin.Engine, *httptest.ResponseRecorder) {
-	t.Helper()
-	r := gin.New()
-	r.Use(AuthMiddleware(secret, authURL, handler...))
-	r.GET("/test", func(c *gin.Context) {
-		c.String(http.StatusOK, "ok")
-	})
-	return r, httptest.NewRecorder()
-}
-
-// makeExpiredToken 生成已过期的 token，用于测试过期场景
-func makeExpiredToken(t *testing.T, secret string) string {
-	t.Helper()
-	token, err := web.NewToken(nil, secret, web.WithExpiresAt(time.Now().Add(-1*time.Hour)))
-	if err != nil {
-		t.Fatalf("生成过期 token 失败: %v", err)
-	}
-	return token
-}
-
-// makeInvalidToken 生成签名错误的无效 token，用于测试 JWT 解析失败降级到 authURL
-func makeInvalidToken(t *testing.T) string {
-	t.Helper()
-	token, err := web.NewToken(nil, "wrong-secret-for-invalid-token")
-	if err != nil {
-		t.Fatalf("生成无效 token 失败: %v", err)
-	}
-	return token
-}
-
-// makeBlockHandler 创建可控的 mock authURL handler，block=true 时返回 403
-func makeBlockHandler(mu *sync.Mutex, block *bool) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		shouldBlock := *block
-		mu.Unlock()
-		if shouldBlock {
-			w.WriteHeader(http.StatusForbidden)
-			json.NewEncoder(w).Encode(map[string]string{"msg": "forbidden"})
-			return
-		}
-		w.WriteHeader(http.StatusOK)
-	}
-}
+func init() { gin.SetMode(gin.TestMode) }
 
 func TestAuthMiddleware(t *testing.T) {
-	const secret = "test-secret-key-for-unit-test"
-	const testPayload = `{"key":"value"}`
-
-	validToken, err := web.NewToken(map[string]any{"uid": "123"}, secret)
-	if err != nil {
-		t.Fatalf("生成有效 token 失败: %v", err)
+	const key = "auth-middleware-test"
+	signed := func(secret string, until time.Time) string {
+		value, err := web.NewToken(map[string]any{"uid": "123"}, secret, web.WithExpiresAt(until))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return value
 	}
-	expiredToken := makeExpiredToken(t, secret)
-	invalidToken := makeInvalidToken(t)
-
-	var blockMu sync.Mutex
-	block := true
-	mockSrv := httptest.NewServer(makeBlockHandler(&blockMu, &block))
-	defer mockSrv.Close()
-
-	// 所有需要 authURL 的测试共享同一个 mock server，通过 block 变量控制行为
-	setBlock := func(v bool) {
-		blockMu.Lock()
-		block = v
-		blockMu.Unlock()
+	valid := signed(key, time.Now().Add(time.Hour))
+	bearer := "Bearer " + valid
+	expired := "Bearer " + signed(key, time.Now().Add(-time.Hour))
+	foreign := "Bearer " + signed("unrelated-test-key", time.Now().Add(time.Hour))
+	const invalid = "身份验证失败"
+	cases := []struct {
+		name, header, query string
+		remote, want        int
+		msg                 string
+	}{
+		{"本地凭据", bearer, "", 0, 200, ""}, {"请求参数", "", bearer, 0, 200, ""}, {"原始参数", "", valid, 0, 200, ""},
+		{"混合大小写", "bEaReR " + valid, "", 0, 200, ""}, {"无空格", "Bearer" + valid, "", 0, 401, invalid}, {"无头无参数", "", "", 0, 401, invalid},
+		{"无效签名", foreign, "", 0, 401, invalid}, {"过期", expired, "", 0, 401, "请重新登录"}, {"请求头优先", foreign, valid, 0, 401, invalid},
+		{"无效签名转发", foreign, "", 200, 200, ""}, {"无效格式转发", "Bearer bad", "", 200, 200, ""},
+		{"远程拒绝", foreign, "", 401, 401, "access denied"}, {"远程异常", foreign, "", 500, 500, "access denied"},
+		{"服务不可达", foreign, "", -1, 502, "鉴权服务不可达"}, {"参数转发", "", "custom-token-from-query", 200, 200, ""},
+		{"匿名转发", "", "", 200, 200, ""}, {"匿名拒绝", "", "", 403, 403, "access denied"},
+		{"本地有效不转发", bearer, "", 403, 200, ""}, {"过期不转发", expired, "", 200, 401, "请重新登录"},
+		{"请求头透传", "my-custom-value", "", 200, 200, ""}, {"拒绝正文", "invalid", "", 403, 403, "access denied"},
+		{"外部地址不可用", "", "", -2, 500, "鉴权服务请求失败"},
 	}
-
-	t.Run("自定义handler返回true跳过鉴权", func(t *testing.T) {
-		setBlock(true)
-		handler := func(c *gin.Context) bool { return true }
-		r, w := makeEngine(t, secret, mockSrv.URL, handler)
-		req := httptest.NewRequest(http.MethodGet, "/test", nil)
-		r.ServeHTTP(w, req)
-		if w.Code != http.StatusOK {
-			t.Errorf("期望 200，实际 %d", w.Code)
-		}
-	})
-
-	t.Run("多个handler第一个false第二个true", func(t *testing.T) {
-		setBlock(true)
-		h1 := func(c *gin.Context) bool { return false }
-		h2 := func(c *gin.Context) bool { return true }
-		r, w := makeEngine(t, secret, mockSrv.URL, h1, h2)
-		req := httptest.NewRequest(http.MethodGet, "/test", nil)
-		r.ServeHTTP(w, req)
-		if w.Code != http.StatusOK {
-			t.Errorf("期望 200，实际 %d", w.Code)
-		}
-	})
-
-	t.Run("有效Bearer token鉴权通过", func(t *testing.T) {
-		setBlock(true)
-		r, w := makeEngine(t, secret, mockSrv.URL)
-		req := httptest.NewRequest(http.MethodGet, "/test", nil)
-		req.Header.Set("Authorization", "Bearer "+validToken)
-		r.ServeHTTP(w, req)
-		if w.Code != http.StatusOK {
-			t.Errorf("期望 200，实际 %d", w.Code)
-		}
-	})
-
-	t.Run("query参数中有有效token鉴权通过", func(t *testing.T) {
-		setBlock(true)
-		r, w := makeEngine(t, secret, mockSrv.URL)
-		req := httptest.NewRequest(http.MethodGet, "/test?token=Bearer+"+validToken, nil)
-		r.ServeHTTP(w, req)
-		if w.Code != http.StatusOK {
-			t.Errorf("期望 200，实际 %d", w.Code)
-		}
-	})
-
-	t.Run("Bearer前缀大小写不敏感", func(t *testing.T) {
-		setBlock(true)
-		r, w := makeEngine(t, secret, mockSrv.URL)
-		req := httptest.NewRequest(http.MethodGet, "/test", nil)
-		req.Header.Set("Authorization", "bearer "+validToken)
-		r.ServeHTTP(w, req)
-		if w.Code != http.StatusOK {
-			t.Errorf("期望 200，实际 %d，大小写不敏感未生效", w.Code)
-		}
-	})
-
-	t.Run("Bearer前缀格式错误", func(t *testing.T) {
-		// "Bearer" 没有空格和 token，长度检查不通过，走到无 authURL 的失败路径
-		setBlock(true)
-		r, w := makeEngine(t, secret, "")
-		req := httptest.NewRequest(http.MethodGet, "/test", nil)
-		req.Header.Set("Authorization", "Bearer")
-		r.ServeHTTP(w, req)
-		if w.Code != http.StatusUnauthorized {
-			t.Errorf("期望 401，实际 %d", w.Code)
-		}
-		if !strings.Contains(w.Body.String(), "身份验证失败") {
-			t.Errorf("响应缺少'身份验证失败'，实际: %s", w.Body.String())
-		}
-	})
-
-	t.Run("无token无authURL返回身份验证失败", func(t *testing.T) {
-		setBlock(true)
-		r, w := makeEngine(t, secret, "")
-		req := httptest.NewRequest(http.MethodGet, "/test", nil)
-		r.ServeHTTP(w, req)
-		if w.Code != http.StatusUnauthorized {
-			t.Errorf("期望 401，实际 %d", w.Code)
-		}
-		if !strings.Contains(w.Body.String(), "身份验证失败") {
-			t.Errorf("响应缺少'身份验证失败'，实际: %s", w.Body.String())
-		}
-	})
-
-	t.Run("token过期返回请重新登录", func(t *testing.T) {
-		// 过期 token 应直接返回，请重新登录，不降级到 authURL
-		setBlock(false) // 即使 authURL 放行，也不应走 authURL
-		r, w := makeEngine(t, secret, mockSrv.URL)
-		req := httptest.NewRequest(http.MethodGet, "/test", nil)
-		req.Header.Set("Authorization", "Bearer "+expiredToken)
-		r.ServeHTTP(w, req)
-		if w.Code != http.StatusUnauthorized {
-			t.Errorf("期望 401，实际 %d", w.Code)
-		}
-		if !strings.Contains(w.Body.String(), "请重新登录") {
-			t.Errorf("响应缺少'请重新登录'，实际: %s", w.Body.String())
-		}
-	})
-
-	t.Run("无效token无authURL返回身份验证失败", func(t *testing.T) {
-		// JWT 签名错误，ParseToken 失败，无 authURL 则鉴权失败
-		r, w := makeEngine(t, secret, "")
-		req := httptest.NewRequest(http.MethodGet, "/test", nil)
-		req.Header.Set("Authorization", "Bearer "+invalidToken)
-		r.ServeHTTP(w, req)
-		if w.Code != http.StatusUnauthorized {
-			t.Errorf("期望 401，实际 %d", w.Code)
-		}
-		if !strings.Contains(w.Body.String(), "身份验证失败") {
-			t.Errorf("响应缺少'身份验证失败'，实际: %s", w.Body.String())
-		}
-	})
-
-	t.Run("无效token进入authURL流程", func(t *testing.T) {
-		// JWT 解析失败后应降级到 authURL，authURL 放行则通过
-		setBlock(false)
-		r, w := makeEngine(t, secret, mockSrv.URL)
-		req := httptest.NewRequest(http.MethodGet, "/test", nil)
-		req.Header.Set("Authorization", "Bearer "+invalidToken)
-		r.ServeHTTP(w, req)
-		if w.Code != http.StatusOK {
-			t.Errorf("期望 200，实际 %d", w.Code)
-		}
-	})
-
-	t.Run("JWT失败加authURL返回200鉴权通过", func(t *testing.T) {
-		setBlock(false)
-		r, w := makeEngine(t, secret, mockSrv.URL)
-		req := httptest.NewRequest(http.MethodGet, "/test", nil)
-		r.ServeHTTP(w, req)
-		if w.Code != http.StatusOK {
-			t.Errorf("期望 200，实际 %d", w.Code)
-		}
-	})
-
-	t.Run("JWT失败加authURL返回401", func(t *testing.T) {
-		// authURL 返回 401 时，应原封不动返回给客户端
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusUnauthorized)
-			json.NewEncoder(w).Encode(map[string]string{"msg": "unauthorized"})
-		}))
-		defer srv.Close()
-
-		r, w := makeEngine(t, secret, srv.URL)
-		req := httptest.NewRequest(http.MethodGet, "/test", nil)
-		r.ServeHTTP(w, req)
-		if w.Code != http.StatusUnauthorized {
-			t.Errorf("期望 401，实际 %d", w.Code)
-		}
-	})
-
-	t.Run("JWT失败加authURL返回500", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusInternalServerError)
-			json.NewEncoder(w).Encode(map[string]string{"msg": "internal error"})
-		}))
-		defer srv.Close()
-
-		r, w := makeEngine(t, secret, srv.URL)
-		req := httptest.NewRequest(http.MethodGet, "/test", nil)
-		r.ServeHTTP(w, req)
-		if w.Code != http.StatusInternalServerError {
-			t.Errorf("期望 500，实际 %d", w.Code)
-		}
-	})
-
-	t.Run("authURL网络不可达返回502", func(t *testing.T) {
-		// 已关闭的回环监听器稳定返回连接错误，不受外部 HTTP 代理或路由影响。
-		srv := httptest.NewServer(http.NotFoundHandler())
-		srv.Close()
-		r, w := makeEngine(t, secret, srv.URL)
-		req := httptest.NewRequest(http.MethodGet, "/test", nil)
-		r.ServeHTTP(w, req)
-		if w.Code != http.StatusBadGateway {
-			t.Errorf("期望 502，实际 %d", w.Code)
-		}
-		if !strings.Contains(w.Body.String(), "鉴权服务不可达") {
-			t.Errorf("响应缺少'鉴权服务不可达'，实际: %s", w.Body.String())
-		}
-	})
-
-	t.Run("请求body透传到authURL", func(t *testing.T) {
-		var receivedBody string
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			b, _ := io.ReadAll(r.Body)
-			receivedBody = string(b)
-			w.WriteHeader(http.StatusOK)
-		}))
-		defer srv.Close()
-
-		r, w := makeEngine(t, secret, srv.URL)
-		req := httptest.NewRequest(http.MethodPost, "/test", strings.NewReader(testPayload))
-		req.Header.Set("Content-Type", "application/json")
-		r.ServeHTTP(w, req)
-		if receivedBody != testPayload {
-			t.Errorf("authURL 未收到正确 body，期望 %q，实际 %q", testPayload, receivedBody)
-		}
-	})
-
-	t.Run("请求header透传到authURL", func(t *testing.T) {
-		var receivedAuth string
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			receivedAuth = r.Header.Get("X-Custom-Auth")
-			w.WriteHeader(http.StatusOK)
-		}))
-		defer srv.Close()
-
-		r, w := makeEngine(t, secret, srv.URL)
-		req := httptest.NewRequest(http.MethodGet, "/test", nil)
-		req.Header.Set("X-Custom-Auth", "my-custom-value")
-		r.ServeHTTP(w, req)
-		if receivedAuth != "my-custom-value" {
-			t.Errorf("authURL 未收到 X-Custom-Auth header，实际: %q", receivedAuth)
-		}
-	})
-
-	t.Run("非200响应body透传给客户端", func(t *testing.T) {
-		const errBody = `{"error":"access denied"}`
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusForbidden)
-			w.Write([]byte(errBody))
-		}))
-		defer srv.Close()
-
-		r, w := makeEngine(t, secret, srv.URL)
-		req := httptest.NewRequest(http.MethodGet, "/test", nil)
-		r.ServeHTTP(w, req)
-		if w.Code != http.StatusForbidden {
-			t.Errorf("期望 403，实际 %d", w.Code)
-		}
-		if !strings.Contains(w.Body.String(), "access denied") {
-			t.Errorf("客户端未收到 authURL 响应 body，实际: %s", w.Body.String())
-		}
-	})
-
-	t.Run("无token加authURL配置加authURL返回200通过", func(t *testing.T) {
-		setBlock(false)
-		r, w := makeEngine(t, secret, mockSrv.URL)
-		req := httptest.NewRequest(http.MethodGet, "/test", nil)
-		r.ServeHTTP(w, req)
-		if w.Code != http.StatusOK {
-			t.Errorf("期望 200，实际 %d", w.Code)
-		}
-	})
-
-	t.Run("无token加authURL配置加authURL返回403", func(t *testing.T) {
-		setBlock(true)
-		r, w := makeEngine(t, secret, mockSrv.URL)
-		req := httptest.NewRequest(http.MethodGet, "/test", nil)
-		r.ServeHTTP(w, req)
-		if w.Code != http.StatusForbidden {
-			t.Errorf("期望 403，实际 %d", w.Code)
-		}
-	})
-
-	t.Run("有效JWT加authURL配置不走authURL直接通过", func(t *testing.T) {
-		// authURL 配置了拒绝，但有效 JWT 应直接通过，不经过 authURL
-		setBlock(true)
-		r, w := makeEngine(t, secret, mockSrv.URL)
-		req := httptest.NewRequest(http.MethodGet, "/test", nil)
-		req.Header.Set("Authorization", "Bearer "+validToken)
-		r.ServeHTTP(w, req)
-		if w.Code != http.StatusOK {
-			t.Errorf("期望 200，实际 %d，有效 JWT 未跳过 authURL", w.Code)
-		}
-	})
-
-	t.Run("JWT过期加authURL配置返回请重新登录不走authURL", func(t *testing.T) {
-		// 过期 token 应直接返回，请重新登录，不降级到 authURL
-		setBlock(false) // authURL 放行，但不应走到 authURL
-		r, w := makeEngine(t, secret, mockSrv.URL)
-		req := httptest.NewRequest(http.MethodGet, "/test", nil)
-		req.Header.Set("Authorization", "Bearer "+expiredToken)
-		r.ServeHTTP(w, req)
-		if w.Code != http.StatusUnauthorized {
-			t.Errorf("期望 401，实际 %d", w.Code)
-		}
-		if !strings.Contains(w.Body.String(), "请重新登录") {
-			t.Errorf("响应缺少'请重新登录'，实际: %s", w.Body.String())
-		}
-	})
-
-	t.Run("JWT成功后claims数据写入context", func(t *testing.T) {
-		setBlock(true)
-		r := gin.New()
-		r.Use(AuthMiddleware(secret, ""))
-		r.GET("/test", func(c *gin.Context) {
-			uid, exists := c.Get("uid")
-			if !exists {
-				t.Error("context 中未找到 uid")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			const payload = `{"key":"value"}`
+			var calls atomic.Int32
+			endpoint := ""
+			if tc.remote == -2 {
+				endpoint = ":// invalid"
+			} else if tc.remote != 0 {
+				mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					calls.Add(1)
+					b, err := io.ReadAll(r.Body)
+					if err != nil || string(b) != payload || r.Method != http.MethodPost || r.Header.Get("Authorization") != tc.header || r.Header.Get("X-Trace") != "sample" {
+						t.Error("转发请求内容变化")
+					}
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(tc.remote)
+					if tc.remote != 200 {
+						_, _ = io.WriteString(w, `{"error":"access denied"}`)
+					}
+				}))
+				endpoint = mock.URL
+				if tc.remote < 0 {
+					mock.Close()
+				} else {
+					defer mock.Close()
+				}
 			}
-			if uid != "123" {
-				t.Errorf("uid 期望 123，实际 %v", uid)
+			r := gin.New()
+			served := false
+			r.POST("/check", AuthMiddleware(key, endpoint), func(c *gin.Context) {
+				served = true
+				data, err := io.ReadAll(c.Request.Body)
+				if err != nil || string(data) != payload {
+					t.Error("下游请求体未恢复")
+				}
+				want := tc.header
+				if want == "" {
+					want = tc.query
+				}
+				if got, ok := c.Get(web.KeyTokenString); !ok || got != want {
+					t.Error("上下文原始凭据不一致")
+				}
+				if calls.Load() == 0 && c.GetString("uid") != "123" {
+					t.Error("缺少用户声明")
+				}
+				c.String(200, "ok")
+			})
+			req := httptest.NewRequest(http.MethodPost, "/check?token="+url.QueryEscape(tc.query), strings.NewReader(payload))
+			req.Header.Set("Authorization", tc.header)
+			req.Header.Set("X-Trace", "sample")
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			if w.Code != tc.want || served != (tc.want == 200) || !strings.Contains(w.Body.String(), tc.msg) {
+				t.Fatalf("状态 %d，下游执行 %t，预期 %d / %q", w.Code, served, tc.want, tc.msg)
 			}
-			tokenStr, exists := c.Get(web.KeyTokenString)
-			if !exists {
-				t.Error("context 中未找到 token")
+			var expected int32
+			if tc.remote > 0 && tc.header != bearer && tc.header != expired {
+				expected = 1
 			}
-			if tokenStr != "Bearer "+validToken {
-				t.Errorf("token 字符串不匹配")
+			if calls.Load() != expected {
+				t.Errorf("鉴权调用 %d 次，期望 %d", calls.Load(), expected)
 			}
-			c.String(http.StatusOK, "ok")
+			if tc.msg == "access denied" && w.Header().Get("Content-Type") != "application/json" {
+				t.Error("远程失败响应类型丢失")
+			}
 		})
-		w := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodGet, "/test", nil)
-		req.Header.Set("Authorization", "Bearer "+validToken)
-		r.ServeHTTP(w, req)
-		if w.Code != http.StatusOK {
-			t.Errorf("期望 200，实际 %d", w.Code)
-		}
-	})
-
-	t.Run("authURL成功后token写入context", func(t *testing.T) {
-		setBlock(false)
-		const queryToken = "custom-token-from-query"
-		r := gin.New()
-		r.Use(AuthMiddleware(secret, mockSrv.URL))
-		r.GET("/test", func(c *gin.Context) {
-			tokenStr, exists := c.Get(web.KeyTokenString)
-			if !exists {
-				t.Error("context 中未找到 token")
+	}
+	for _, chain := range [][]bool{{true}, {false, true}} {
+		t.Run("自定义放行", func(t *testing.T) {
+			var options []HandlerOption
+			seen := 0
+			for _, allow := range chain {
+				options = append(options, func(*gin.Context) bool { seen++; return allow })
 			}
-			if tokenStr != queryToken {
-				t.Errorf("token 期望 %q，实际 %v", queryToken, tokenStr)
+			r := gin.New()
+			r.GET("/", AuthMiddleware(key, "", options...), func(c *gin.Context) { c.String(200, "ok") })
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+			if seen != len(chain) || w.Code != 200 || w.Body.String() != "ok" {
+				t.Fatal("自定义放行顺序异常")
 			}
-			c.String(http.StatusOK, "ok")
 		})
-		w := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodGet, "/test?token="+queryToken, nil)
-		r.ServeHTTP(w, req)
-		if w.Code != http.StatusOK {
-			t.Errorf("期望 200，实际 %d", w.Code)
-		}
-	})
-
-	t.Run("forwardToAuthURL构建请求失败返回500", func(t *testing.T) {
-		// 用无法解析的 URL 测试 NewRequestWithContext 失败场景
-		// 注意: Go 1.22+ 中 NewRequestWithContext 对无效 method 才会报错
-		// 这里通过 ":invalid" URL 触发解析错误
-		// 实际上 http.NewRequestWithContext 对 URL ":invalid" 会报错
-		r, w := makeEngine(t, secret, "://invalid-url")
-		req := httptest.NewRequest(http.MethodGet, "/test", nil)
-		r.ServeHTTP(w, req)
-		// 解析失败时返回 500 或 502，取决于具体错误路径
-		if w.Code != http.StatusInternalServerError && w.Code != http.StatusBadGateway {
-			t.Errorf("期望 500 或 502，实际 %d", w.Code)
-		}
-	})
+	}
 }

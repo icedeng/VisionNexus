@@ -82,4 +82,6 @@ make build/local
 
 Copyright © 2026 VisionNexus Contributors
 
+视枢自主实现了 SIP 信令、GB/T 28181 所需的 SDP 编解码，以及 ONVIF 设备接入和对外服务。
+
 视枢 VisionNexus 采用 [GNU GPL v3.0](LICENSE) 发布，不提供担保。详见[版权与许可声明](NOTICE.md)和[第三方组件与许可清单](THIRD_PARTY_NOTICES.md)。

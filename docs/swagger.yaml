@@ -1,9 +1,5 @@
 basePath: /
 definitions:
-  api.UpgradeStatus: {"type": "object", "properties": {"available": {"type": "boolean"}, "source": {"type": "string"}, "max_upload_bytes": {"type": "integer", "format": "int64"}, "releases": {"type": "array", "items": {"$ref": "#/definitions/api.UpgradeRelease"}}, "task": {"$ref": "#/definitions/upgrader.Task"}}}
-  upgrader.Task: {"type": "object", "properties": {"id": {"type": "string"}, "package_id": {"type": "string"}, "version": {"type": "string"}, "previous_version": {"type": "string"}, "previous_image": {"type": "string"}, "target_image": {"type": "string"}, "phase": {"type": "string"}, "message": {"type": "string"}, "started_at": {"type": "string"}, "updated_at": {"type": "string"}, "backup": {"type": "string"}, "events": {"type": "array", "items": {"$ref": "#/definitions/upgrader.TaskEvent"}}}}
-  upgrader.TaskEvent: {"type": "object", "properties": {"time": {"type": "string"}, "phase": {"type": "string"}, "message": {"type": "string"}}}
-  api.UpgradeRelease: {"type": "object", "properties": {"id": {"type": "string"}, "product": {"type": "string"}, "version": {"type": "string"}, "architecture": {"type": "string"}, "os": {"type": "string"}, "image": {"type": "string"}, "image_id": {"type": "string"}, "image_sha256": {"type": "string"}, "notes": {"type": "string"}, "format": {"type": "integer"}, "image_size": {"type": "integer", "format": "int64"}, "from_versions": {"type": "array", "items": {"type": "string"}}, "migration": {"type": "boolean"}, "replaces_version": {"type": "string", "description": "版本编号调整时唯一指定的来源版本，普通升级为空"}}}
   api.Data:
     properties:
       Buffer:
@@ -1544,6 +1540,73 @@ definitions:
         example: 1920
         type: integer
     type: object
+  api.UpgradeInstallInput:
+    properties:
+      package_id:
+        type: string
+    required:
+    - package_id
+    type: object
+  api.UpgradeRelease:
+    properties:
+      architecture:
+        type: string
+      format:
+        type: integer
+      from_versions:
+        items:
+          type: string
+        type: array
+      id:
+        type: string
+      image:
+        type: string
+      image_id:
+        type: string
+      image_sha256:
+        type: string
+      image_size:
+        format: int64
+        type: integer
+      migration:
+        type: boolean
+      notes:
+        type: string
+      os:
+        type: string
+      product:
+        type: string
+      replaces_version:
+        description: 版本编号调整时唯一指定的来源版本，普通升级为空
+        type: string
+      version:
+        type: string
+    type: object
+  api.UpgradeStatus:
+    properties:
+      available:
+        type: boolean
+      max_upload_bytes:
+        format: int64
+        type: integer
+      releases:
+        items:
+          $ref: '#/definitions/api.UpgradeRelease'
+        type: array
+      source:
+        type: string
+      task:
+        $ref: '#/definitions/upgrader.Task'
+    type: object
+  api.capturePage:
+    properties:
+      items:
+        items:
+          $ref: '#/definitions/capture.Record'
+        type: array
+      total:
+        type: integer
+    type: object
   api.captureScheduleItem:
     properties:
       channel_code:
@@ -1585,15 +1648,6 @@ definitions:
         type: array
       standalone_count:
         type: integer
-      total:
-        type: integer
-    type: object
-  api.capturePage:
-    properties:
-      items:
-        items:
-          $ref: '#/definitions/capture.Record'
-        type: array
       total:
         type: integer
     type: object
@@ -2382,9 +2436,13 @@ definitions:
     properties:
       address:
         type: string
+      binding_revision:
+        type: string
       configured_version:
         type: string
       expires_at:
+        type: string
+      ingress_gateway_id:
         type: string
       last_error:
         type: string
@@ -2401,6 +2459,8 @@ definitions:
       server_id:
         type: string
       state:
+        type: string
+      subject_id:
         type: string
     type: object
   gbs.RTPDownloadState:
@@ -3073,6 +3133,8 @@ definitions:
       is_auth_disabled:
         description: RTMP 推流配置
         type: boolean
+      legacy_pull:
+        type: boolean
       media_server_id:
         description: 媒体服务器 ID
         type: string
@@ -3170,6 +3232,44 @@ definitions:
       webrtc:
         type: string
     type: object
+  upgrader.Task:
+    properties:
+      backup:
+        type: string
+      events:
+        items:
+          $ref: '#/definitions/upgrader.TaskEvent'
+        type: array
+      id:
+        type: string
+      message:
+        type: string
+      package_id:
+        type: string
+      phase:
+        type: string
+      previous_image:
+        type: string
+      previous_version:
+        type: string
+      started_at:
+        type: string
+      target_image:
+        type: string
+      updated_at:
+        type: string
+      version:
+        type: string
+    type: object
+  upgrader.TaskEvent:
+    properties:
+      message:
+        type: string
+      phase:
+        type: string
+      time:
+        type: string
+    type: object
 info:
   contact: {}
   description: |-
@@ -3186,9 +3286,6 @@ info:
   title: VisionNexus API
   version: 1.0.0
 paths:
-  /app/upgrade/install: {"post": {"summary": "创建异步安装任务", "description": "仅本平台管理员。备份配置与数据库后安装兼容镜像，健康检查失败自动回滚。用状态接口轮询，任务在重启后保留。", "tags": ["System"], "produces": ["application/json"], "security": [{"BearerAuth": []}], "responses": {"202": {"description": "OK", "schema": {"$ref": "#/definitions/upgrader.Task"}}, "401": {"description": "需要登录", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}, "403": {"description": "仅本平台管理员", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}, "503": {"description": "升级服务未配置或不可用", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}, "400": {"description": "发布包无效、不兼容或任务冲突", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}, "404": {"description": "发布包无效、不兼容或任务冲突", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}, "409": {"description": "发布包无效、不兼容或任务冲突", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}, "500": {"description": "发布包无效、不兼容或任务冲突", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}}, "parameters": [{"name": "body", "in": "body", "required": true, "schema": {"type": "object", "required": ["package_id"], "properties": {"package_id": {"type": "string"}}}}], "consumes": ["application/json"]}}
-  /app/upgrade/packages: {"post": {"summary": "上传并校验签名发布包", "description": "仅本平台管理员。上传原始 .visionnexus-release.tar.gz，Content-Length 必填，最大2GiB。校验签名、摘要和架构；上传不会触发安装。", "tags": ["System"], "produces": ["application/json"], "security": [{"BearerAuth": []}], "responses": {"201": {"description": "OK", "schema": {"$ref": "#/definitions/api.UpgradeRelease"}}, "401": {"description": "需要登录", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}, "403": {"description": "仅本平台管理员", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}, "503": {"description": "升级服务未配置或不可用", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}, "400": {"description": "上传校验、任务冲突或空间不足", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}, "409": {"description": "上传校验、任务冲突或空间不足", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}, "413": {"description": "上传校验、任务冲突或空间不足", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}, "507": {"description": "上传校验、任务冲突或空间不足", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}}, "parameters": [{"name": "package", "in": "body", "required": true, "schema": {"type": "string", "format": "binary"}}], "consumes": ["application/octet-stream"]}}
-  /app/upgrade/status: {"get": {"summary": "读取签名发布库和最近升级任务", "description": "仅接受本平台管理员 Authorization: Bearer JWT。", "tags": ["System"], "produces": ["application/json"], "security": [{"BearerAuth": []}], "responses": {"200": {"description": "OK", "schema": {"$ref": "#/definitions/api.UpgradeStatus"}}, "401": {"description": "需要登录", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}, "403": {"description": "仅本平台管理员", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}, "503": {"description": "升级服务未配置或不可用", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}}}}
   /app/metrics/api:
     get:
       produces:
@@ -3205,8 +3302,194 @@ paths:
       summary: 获取服务指标
       tags:
       - System
-  /app/upgrade: {"post": {"summary": "旧升级入口已停用", "description": "旧 SSE 下载入口已停用，请改用签名发布包上传与安装接口。", "tags": ["System"], "produces": ["application/json"], "security": [{"BearerAuth": []}], "responses": {"410": {"description": "OK", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}, "401": {"description": "需要登录", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}, "403": {"description": "仅本平台管理员", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}, "503": {"description": "升级服务未配置或不可用", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}}}}
-  /app/version/check: {"get": {"summary": "兼容入口：读取本平台发布库状态", "description": "仅本平台管理员。与 /app/upgrade/status 返回相同结构，不再查询上游 GitHub。", "tags": ["System"], "produces": ["application/json"], "security": [{"BearerAuth": []}], "responses": {"200": {"description": "OK", "schema": {"$ref": "#/definitions/api.UpgradeStatus"}}, "401": {"description": "需要登录", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}, "403": {"description": "仅本平台管理员", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}, "503": {"description": "升级服务未配置或不可用", "schema": {"$ref": "#/definitions/api.SwaggerErrorResponse"}}}}}
+  /app/upgrade:
+    post:
+      deprecated: true
+      description: 旧 SSE 下载入口已停用，请改用签名发布包上传与安装接口。
+      produces:
+      - application/json
+      responses:
+        "401":
+          description: 需要登录
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+        "403":
+          description: 仅本平台管理员
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+        "410":
+          description: 旧下载接口已停用
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 旧升级入口已停用
+      tags:
+      - System
+  /app/upgrade/install:
+    post:
+      consumes:
+      - application/json
+      description: 仅本平台管理员。备份配置与数据库后安装兼容镜像，健康检查失败自动回滚。用状态接口轮询，任务在重启后保留。
+      parameters:
+      - description: 已上传的发布包编号
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.UpgradeInstallInput'
+      produces:
+      - application/json
+      responses:
+        "202":
+          description: 已受理安装任务
+          schema:
+            $ref: '#/definitions/upgrader.Task'
+        "400":
+          description: 请求或发布包编号无效
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+        "401":
+          description: 需要登录
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+        "403":
+          description: 仅本平台管理员
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+        "404":
+          description: 发布包不存在
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+        "409":
+          description: 版本不兼容或任务冲突
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+        "500":
+          description: 任务记录保存失败
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+        "503":
+          description: 升级服务未配置或不可用
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 创建异步安装任务
+      tags:
+      - System
+  /app/upgrade/packages:
+    post:
+      consumes:
+      - application/octet-stream
+      description: 仅本平台管理员可上传原始 .visionnexus-release.tar.gz 文件。必须提供 Content-Length，最大
+        2 GiB。服务校验签名、摘要和架构，上传不会触发安装。
+      parameters:
+      - description: 签名发布包原始字节
+        in: body
+        name: package
+        required: true
+        schema:
+          format: binary
+          type: string
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: 发布包已保存
+          schema:
+            $ref: '#/definitions/api.UpgradeRelease'
+        "400":
+          description: 发布包校验失败
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+        "401":
+          description: 需要登录
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+        "403":
+          description: 仅本平台管理员
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+        "409":
+          description: 已有上传或安装任务
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+        "413":
+          description: 发布包长度无效或超过上限
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+        "500":
+          description: 发布包保存失败
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+        "503":
+          description: 升级服务未配置或不可用
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+        "507":
+          description: 升级磁盘空间不足
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 上传并校验签名发布包
+      tags:
+      - System
+  /app/upgrade/status:
+    get:
+      description: '仅接受本平台管理员 Authorization: Bearer JWT。'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.UpgradeStatus'
+        "401":
+          description: 需要登录
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+        "403":
+          description: 仅本平台管理员
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+        "503":
+          description: 升级服务未配置或不可用
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 读取签名发布库和最近升级任务
+      tags:
+      - System
+  /app/version/check:
+    get:
+      description: 仅本平台管理员。与 /app/upgrade/status 返回相同结构，不再查询上游 GitHub。
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.UpgradeStatus'
+        "401":
+          description: 需要登录
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+        "403":
+          description: 仅本平台管理员
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+        "503":
+          description: 升级服务未配置或不可用
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 兼容入口，读取本平台发布库状态
+      tags:
+      - System
   /capture_schedules:
     get:
       parameters:
@@ -3338,6 +3621,10 @@ paths:
       - description: 下载文件
         in: query
         name: download
+        type: boolean
+      - description: 读取缩略图；下载时仍返回原图
+        in: query
+        name: thumbnail
         type: boolean
       produces:
       - image/jpeg
@@ -3913,6 +4200,10 @@ paths:
         name: id
         required: true
         type: string
+      - description: 读取缩略图
+        in: query
+        name: thumbnail
+        type: boolean
       produces:
       - image/jpeg
       responses:

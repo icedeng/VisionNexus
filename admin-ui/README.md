@@ -97,4 +97,4 @@ VITE_EASYPLAYER_SCRIPT_URL=/easyplayer/EasyPlayer-pro.js
 
 `EasyPlayer-decode.js`、`EasyPlayer-lib.js`、`EasyPlayer-pro.wasm`、`EasyPlayer-snap.wasm` 需与 `EasyPlayer-pro.js` 保持在同一目录。后续替换播放器只需实现并注册 `PlayerAdapter`，无需修改业务页面。
 
-上游仓库当前没有 `LICENSE` 文件；公开源码的版权与再分发条件仍应由使用方结合实际发布场景确认。
+项目维护者已确认这五个运行文件可随 VisionNexus 原样再分发。发布前请按[文件清单与 SHA-256 摘要](public/easyplayer/UPSTREAM.md)核对。修改、替换或升级播放器文件时，请重新确认授权范围，详见[第三方组件与许可清单](../THIRD_PARTY_NOTICES.md)。

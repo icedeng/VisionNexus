@@ -12,9 +12,9 @@ import (
 
 	"github.com/icedeng/VisionNexus/internal/core/ipc"
 	"github.com/icedeng/VisionNexus/internal/core/sms"
+	sdp "github.com/icedeng/VisionNexus/pkg/gbs/internal/sdp"
 	"github.com/icedeng/VisionNexus/pkg/gbs/sip"
 	"github.com/icedeng/VisionNexus/pkg/zlm"
-	sdp "github.com/panjjo/gosdp"
 )
 
 const (
@@ -1497,6 +1497,6 @@ func buildVoiceSDP(channelID, ipAddress string, port int, streamMode int8, ssrc 
 		Medias: []sdp.Media{audio},
 		SSRC:   ssrc,
 	}
-	body := msg.Append(nil).AppendTo(nil)
+	body := msg.Encode()
 	return append(body, "f=v/////a/1/8/1\r\n"...), nil
 }

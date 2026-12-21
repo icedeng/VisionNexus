@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/icedeng/VisionNexus/internal/core/event"
 	op "github.com/icedeng/VisionNexus/internal/core/openplatform"
 	sc "github.com/icedeng/VisionNexus/internal/core/sightcore"
@@ -36,6 +37,44 @@ func (b *sightCoreBridge) importEvent(raw []byte) error {
 	}
 	return b.store.Ingest(raw, notify)
 }
+
+// 单平台的变化流覆盖全部来源。仅忽略已向控制面核实的其他系统视频源。
+// 缺失本地映射、未完成发布、归属不明和入库错误仍须阻止确认与游标推进。
+func (b *sightCoreBridge) importScopedEvent(ctx context.Context, raw []byte, foreign map[string]bool) (bool, error) {
+	err := b.importEvent(raw)
+	if !errors.Is(err, sc.ErrUnboundSource) {
+		return false, err
+	}
+	var input struct {
+		SourceID string `json:"source_id"`
+	}
+	if json.Unmarshal(raw, &input) != nil || len(input.SourceID) != 36 || uuid.Validate(input.SourceID) != nil {
+		return false, err
+	}
+	if foreign[input.SourceID] {
+		return true, nil
+	}
+	cfg, e := b.store.Connection(ctx)
+	if e != nil || !cfg.Enabled || !cfg.SinglePlatform() {
+		return false, err
+	}
+	var source struct {
+		ID       string `json:"id"`
+		External string `json:"external_source_ref"`
+	}
+	if e = b.store.JSON(ctx, "GET", "/v1/sources/"+input.SourceID, nil, &source, "", "visionnexus:event-owner"); e != nil {
+		return false, e
+	}
+	ref := strings.TrimSpace(source.External)
+	if source.ID != input.SourceID || ref == "" || strings.HasPrefix(strings.ToLower(ref), "visionnexus:") {
+		return false, err
+	}
+	if foreign != nil {
+		foreign[input.SourceID] = true
+	}
+	return true, nil
+}
+
 func (b *sightCoreBridge) mountEvents(r *gin.Engine) {
 	r.POST("/integrations/sightcore/events", b.ready, b.callback)
 	g := r.Group("/admin/sightcore", strictOpenAdmin(b.uc), b.ready)
@@ -121,8 +160,13 @@ func (b *sightCoreBridge) callback(c *gin.Context) {
 		scError(c, 400, "签名身份与负载不一致")
 		return
 	}
-	if e = b.importEvent(envelope.Transition); e != nil {
+	ignored, e := b.importScopedEvent(c.Request.Context(), envelope.Transition, nil)
+	if e != nil {
 		scError(c, 409, "事件尚未可靠入库，等待缺口补拉或检查宿主策略与事务结构")
+		return
+	}
+	if ignored {
+		c.JSON(200, gin.H{"accepted": false, "ignored": true})
 		return
 	}
 	c.JSON(200, gin.H{"accepted": true})
@@ -162,12 +206,15 @@ func (b *sightCoreBridge) pullEvents(ctx context.Context) {
 		e = b.store.JSON(ctx, "GET", "/v1/event-changes?limit=100&after_change_seq="+strconv.FormatInt(state.LastChangeSeq, 10), nil, &page, "", "visionnexus:event-pull")
 	}
 	if e == nil {
+		foreign := make(map[string]bool)
+		last := state.LastChangeSeq
 		for _, item := range page.Items {
-			if item.ChangeSeq <= state.LastChangeSeq {
+			if item.ChangeSeq <= last || item.ChangeSeq > page.AfterChangeSeq {
 				e = errors.New("变化提交顺序无效")
 				break
 			}
-			if e = b.importEvent(item.Transition); e != nil {
+			last = item.ChangeSeq
+			if _, e = b.importScopedEvent(ctx, item.Transition, foreign); e != nil {
 				break
 			}
 		}
@@ -196,10 +243,16 @@ func (b *sightCoreBridge) pullEvents(ctx context.Context) {
 
 func (b *sightCoreBridge) copyEvidence(ctx context.Context) {
 	var rows []sc.Evidence
-	if e := b.store.DB.Where("status IN ?", []string{"pending", "stored", "retrying"}).Order("sequence, id").Limit(8).Find(&rows).Error; e != nil {
+	// 每轮仍限 8 张，优先处理最久未尝试的图片，防止持续失败的工件占满队列。
+	db := b.store.DB.WithContext(ctx)
+	active := []string{"pending", "stored", "retrying"}
+	if e := db.Where("status IN ?", active).Order("updated_at, sequence, id").Limit(8).Find(&rows).Error; e != nil {
 		return
 	}
 	for _, row := range rows {
+		if ctx.Err() != nil {
+			return
+		}
 		err := b.copyOne(ctx, &row)
 		if err != nil {
 			var remote *sc.RemoteError
@@ -215,17 +268,36 @@ func (b *sightCoreBridge) copyEvidence(ctx context.Context) {
 		} else {
 			row.LastError = ""
 		}
-		b.store.DB.Model(&sc.Evidence{}).Where("id = ?", row.ID).Updates(map[string]any{"status": row.Status, "last_error": row.LastError, "updated_at": time.Now()})
+		// 删除事务可能已经取消任务，迟到的网络结果不能将其重新入队。
+		db.Model(&sc.Evidence{}).Where("id = ? AND status IN ?", row.ID, active).Updates(map[string]any{"status": row.Status, "last_error": row.LastError, "updated_at": time.Now()})
 	}
 }
+
 func (b *sightCoreBridge) copyOne(ctx context.Context, row *sc.Evidence) error {
+	relative, err := event.SightCoreImagePath(row.ID)
+	if err != nil {
+		return err
+	}
+	db := b.store.DB.WithContext(ctx)
+	// 本轮取出的后续任务可能已经失效。历史上已删除的事件也不能再次下载或确认。
+	var count int64
+	if err := db.Model(&sc.Incident{}).
+		Joins("JOIN events ON events.id = sightcore_incidents.event_id").
+		Where("sightcore_incidents.id = ? AND sightcore_incidents.source_id = ? AND events.source_key = ?", row.IncidentID, row.SourceID, "sightcore:"+row.IncidentID).
+		Count(&count).Error; err != nil {
+		return err
+	}
+	if count == 0 {
+		row.Status = "cancelled"
+		return nil
+	}
+	final := filepath.Join(system.Getwd(), "configs", "events", relative)
 	// 上轮落盘后可能尚未确认就崩溃；重试先核对文件，避免对已丢失的图片确认转存成功。
 	if row.Status == "stored" {
-		path := filepath.Join(system.Getwd(), "configs", "events", "sightcore", row.ID+".jpg")
-		info, err := os.Lstat(path)
+		info, err := os.Lstat(final)
 		valid := err == nil && info.Mode().IsRegular() && info.Size() == row.SizeBytes
 		if valid {
-			file, err := os.Open(path)
+			file, err := os.Open(final)
 			if err != nil {
 				valid = false
 			} else {
@@ -256,7 +328,7 @@ func (b *sightCoreBridge) copyOne(ctx context.Context, row *sc.Evidence) error {
 		if int64(len(raw)) != row.SizeBytes || hex.EncodeToString(sum[:]) != row.SHA256 || len(raw) < 3 || !bytes.Equal(raw[:3], []byte{255, 216, 255}) {
 			return errors.New("图片摘要、大小或格式不符")
 		}
-		root := filepath.Join(system.Getwd(), "configs", "events", "sightcore")
+		root := filepath.Dir(final)
 		if e = os.MkdirAll(root, 0700); e != nil {
 			return e
 		}
@@ -280,20 +352,8 @@ func (b *sightCoreBridge) copyOne(ctx context.Context, row *sc.Evidence) error {
 		if closeErr != nil {
 			return closeErr
 		}
-		final := filepath.Join(root, row.ID+".jpg")
-		if e = os.Rename(name, final); e != nil {
-			return e
-		}
-		if dir, e := os.Open(root); e == nil {
-			e = dir.Sync()
-			dir.Close()
-			if e != nil {
-				return e
-			}
-		} else {
-			return e
-		}
-		e = b.store.DB.Transaction(func(tx *gorm.DB) error {
+		// 网络和临时文件写入均在事务外。所有图片（包括裁剪图）发布前都必须锁定所属事件。
+		e = db.Transaction(func(tx *gorm.DB) error {
 			var binding sc.Binding
 			if e := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&binding, "source_id = ?", row.SourceID).Error; e != nil {
 				return e
@@ -303,15 +363,29 @@ func (b *sightCoreBridge) copyOne(ctx context.Context, row *sc.Evidence) error {
 				return nil
 			}
 			var incident sc.Incident
-			if e := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&incident, "id = ?", row.IncidentID).Error; e != nil {
+			if e := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&incident, "id = ? AND source_id = ?", row.IncidentID, row.SourceID).Error; e != nil {
 				return e
+			}
+			var owner event.Event
+			err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").
+				Where("id = ? AND source_key = ?", incident.EventID, "sightcore:"+incident.ID).Take(&owner).Error
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				row.Status = "cancelled"
+				return nil
+			}
+			if err != nil {
+				return err
 			}
 			rank := 1
 			if row.Kind == "annotated" {
 				rank = 2
 			}
-			if row.Kind != "crop" && row.Sequence == incident.Sequence && (row.Sequence > incident.ImageSequence || (row.Sequence == incident.ImageSequence && rank > incident.ImageRank)) {
-				result := tx.Model(&event.Event{}).Where("id = ?", incident.EventID).Updates(map[string]any{"image_path": "sightcore/" + row.ID + ".jpg", "revision": gorm.Expr("revision + 1"), "updated_at": time.Now()})
+			matches, err := incident.MatchesImage(tx, *row)
+			if err != nil {
+				return err
+			}
+			if matches && (row.Sequence > incident.ImageSequence || (row.Sequence == incident.ImageSequence && rank > incident.ImageRank)) {
+				result := tx.Model(&event.Event{}).Where("id = ?", incident.EventID).Updates(map[string]any{"image_path": relative, "revision": gorm.Expr("revision + 1"), "updated_at": time.Now()})
 				if result.Error != nil {
 					return result.Error
 				}
@@ -325,8 +399,19 @@ func (b *sightCoreBridge) copyOne(ctx context.Context, row *sc.Evidence) error {
 					return e
 				}
 			}
-			row.Status = "stored"
-			return tx.Model(&sc.Evidence{}).Where("id = ?", row.ID).Updates(map[string]any{"status": "stored", "updated_at": time.Now()}).Error
+			// SQLite 在第一次写入时取得写锁。先写状态再发布文件，失败时事务回滚。
+			if err := tx.Model(&sc.Evidence{}).Where("id = ?", row.ID).Update("status", "stored").Error; err != nil {
+				return err
+			}
+			if err := os.Rename(name, final); err != nil {
+				return err
+			}
+			dir, err := os.Open(root)
+			if err != nil {
+				return err
+			}
+			defer dir.Close()
+			return dir.Sync()
 		})
 		if e != nil {
 			return e
@@ -334,6 +419,14 @@ func (b *sightCoreBridge) copyOne(ctx context.Context, row *sc.Evidence) error {
 		if row.Status == "cancelled" {
 			return nil
 		}
+		row.Status = "stored"
+	}
+	if err := db.Model(&sc.Evidence{}).Where("id = ? AND status = ?", row.ID, "stored").Count(&count).Error; err != nil {
+		return err
+	}
+	if count == 0 {
+		row.Status = "cancelled"
+		return nil
 	}
 	var out any
 	if e := b.store.JSON(ctx, "POST", "/v1/artifacts/"+row.ID+"/transferred", gin.H{"sha256": row.SHA256, "size_bytes": row.SizeBytes}, &out, "", "visionnexus:evidence-copy"); e != nil {

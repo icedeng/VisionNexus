@@ -2,6 +2,7 @@
 package ipc
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 
@@ -59,19 +60,18 @@ func (d Device) Check() error {
 	if d.IsGB28181() && len(d.Username) < 18 {
 		return fmt.Errorf("国标 ID 长度应大于等于 18 位")
 	}
-	if d.IsOnvif() {
-		if d.Username == "" {
-			return fmt.Errorf("用户名不能为空")
-		}
-		if d.Password == "" {
-			return fmt.Errorf("密码不能为空")
-		}
-		if d.IP == "" {
-			return fmt.Errorf("IP不能为空")
-		}
-		if d.Port == 0 {
-			return fmt.Errorf("端口不能为空")
-		}
+	if !d.IsOnvif() {
+		return nil
+	}
+	switch {
+	case d.Username == "":
+		return fmt.Errorf("用户名不能为空")
+	case d.Password == "":
+		return fmt.Errorf("密码不能为空")
+	case d.IP == "":
+		return fmt.Errorf("IP不能为空")
+	case d.Port == 0:
+		return fmt.Errorf("端口不能为空")
 	}
 	return nil
 }
@@ -90,31 +90,11 @@ func (d *Device) GetID() string {
 	return d.ID
 }
 
-func (d *Device) GetName() string {
-	if d.Name != "" {
-		return d.Name
-	}
-	if d.Ext.Name != "" {
-		return d.Ext.Name
-	}
-	if d.DeviceID != "" {
-		return d.DeviceID
-	}
-	return d.ID
-}
-
-func (d *Device) GetGB28181DeviceID() string {
-	// if d.Username != "" {
-	// return d.Username
-	// }
-	return d.DeviceID
-}
+func (d *Device) GetName() string            { return cmp.Or(d.Name, d.Ext.Name, d.DeviceID, d.ID) }
+func (d *Device) GetGB28181DeviceID() string { return d.DeviceID }
 
 func (d *Device) GetType() string {
-	if d.Type != "" {
-		return d.Type
-	}
-	return GetType(d.ID)
+	return resolveProtocol(d.Type, d.ID)
 }
 
 func (d *Device) GetIP() string {

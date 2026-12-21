@@ -46,42 +46,29 @@ func (w WebHookAPI) onWebhookEvents(c *gin.Context) {
 
 	w.log.InfoContext(ctx, "webhook forward event received", "cid", in.CID, "did", in.DID, "label", in.Label)
 
-	imagePath := in.ImagePath
-	if in.ImageBase64 != "" {
-		// 优先解码 base64 图片落盘，避免依赖对方文件路径
-		saved, err := saveEventSnapshot(in.CID, in.StartedAt, in.ImageBase64)
-		if err != nil {
-			w.log.WarnContext(ctx, "webhook forward: save image failed, skipping image", "err", err)
+	row := event.AddEventInput{CID: in.CID, DID: in.DID, Label: in.Label, Model: in.Model, Score: in.Score, Zones: in.Zones, StartedAt: in.StartedAt, EndedAt: in.EndedAt, ImagePath: in.ImagePath}
+	switch {
+	case in.ImageBase64 != "":
+		path, err := saveEventSnapshot(row.CID, row.StartedAt, in.ImageBase64)
+		if err == nil {
+			row.ImagePath = path
 		} else {
-			imagePath = saved
+			w.log.WarnContext(ctx, "webhook forward: save image failed, skipping image", "err", err)
 		}
-	} else if imagePath != "" {
-		validated, err := resolveEventImagePath(imagePath)
+	case row.ImagePath != "":
+		path, err := resolveEventImagePath(row.ImagePath)
 		if err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"code": 1, "msg": "invalid image path"})
 			return
 		}
-		imagePath = validated
+		row.ImagePath = path
 	}
-
-	_, err := w.eventCore.CreateEvent(ctx, &event.AddEventInput{
-		DID:       in.DID,
-		CID:       in.CID,
-		StartedAt: in.StartedAt,
-		EndedAt:   in.EndedAt,
-		Label:     in.Label,
-		Score:     in.Score,
-		Zones:     in.Zones,
-		ImagePath: imagePath,
-		Model:     in.Model,
-	})
-	if err != nil {
+	reply := gin.H{"code": 0, "msg": "ok"}
+	if _, err := w.eventCore.CreateEvent(ctx, &row); err != nil {
 		slog.ErrorContext(ctx, "webhook forward event save failed", "err", err)
-		c.JSON(http.StatusOK, gin.H{"code": 1, "msg": err.Error()})
-		return
+		reply = gin.H{"code": 1, "msg": err.Error()}
 	}
-
-	c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "ok"})
+	c.JSON(http.StatusOK, reply)
 }
 
 // webhookForwardInput 接收来自其他 visionnexus 实例的告警事件 payload
@@ -129,19 +116,16 @@ func saveEventSnapshot(cid string, t orm.Time, snapshotB64 string) (string, erro
 		return "", fmt.Errorf("unsupported snapshot content type")
 	}
 
-	randomSuffix := fmt.Sprintf("%06d", rand.IntN(1000000))
-	filename := fmt.Sprintf("%s_%s%s", t.Format("20060102150405"), randomSuffix, ext)
-
+	filename := fmt.Sprintf("%s_%06d%s", t.Format("20060102150405"), rand.IntN(1_000_000), ext)
 	relativePath := filepath.Join(cid, filename)
 	fullPath := filepath.Join(eventsDir, relativePath)
-
-	if err := os.MkdirAll(filepath.Dir(fullPath), 0o755); err != nil {
+	if err = os.MkdirAll(filepath.Dir(fullPath), 0755); err != nil {
 		return "", fmt.Errorf("create events dir: %w", err)
 	}
-
-	if err := os.WriteFile(fullPath, data, 0o644); err != nil {
+	if err = os.WriteFile(fullPath, data, 0644); err != nil {
 		return "", fmt.Errorf("write file: %w", err)
 	}
+
 	if _, err := thumbnail.Ensure(context.Background(), fullPath); err != nil {
 		slog.Warn("generate webhook event thumbnail", "err", err)
 	}

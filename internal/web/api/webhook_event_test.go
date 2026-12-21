@@ -4,98 +4,67 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"encoding/json"
+	"github.com/gin-gonic/gin"
+	"github.com/icedeng/VisionNexus/internal/conf"
+	"github.com/icedeng/VisionNexus/internal/core/event"
+	"github.com/ixugo/goddd/pkg/orm"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"github.com/gin-gonic/gin"
-	"github.com/icedeng/VisionNexus/internal/conf"
-	"github.com/icedeng/VisionNexus/internal/core/event"
-	"github.com/ixugo/goddd/pkg/orm"
-	"gorm.io/gorm"
 )
 
-// stubEventStorer 实现 event.EventStorer 接口，记录 Add 调用次数
+// 仅实现转发会调用的写入。任何意外的存储操作都应该使测试失败。
 type stubEventStorer struct {
+	event.EventStorer
 	addCount int
+	saved    *event.Event
 }
 
-func (s *stubEventStorer) List(context.Context, *[]*event.Event, orm.Pager, ...orm.QueryOption) (int64, error) {
-	return 0, nil
-}
-func (s *stubEventStorer) Get(context.Context, *event.Event, ...orm.QueryOption) error { return nil }
-func (s *stubEventStorer) Create(_ context.Context, _ *event.Event) error {
+func (s *stubEventStorer) Create(_ context.Context, row *event.Event) error {
+	s.saved = row
 	s.addCount++
 	return nil
 }
 
-func (s *stubEventStorer) Update(_ context.Context, _ *event.Event, _ func(*event.Event), _ ...orm.QueryOption) error {
-	return nil
-}
+type eventSink struct{ storage event.EventStorer }
 
-func (s *stubEventStorer) Delete(_ context.Context, _ *event.Event, _ ...orm.QueryOption) error {
-	return nil
-}
-func (s *stubEventStorer) Count(context.Context, ...orm.QueryOption) (int64, error)   { return 0, nil }
-func (s *stubEventStorer) Session(_ context.Context, _ ...func(*gorm.DB) error) error { return nil }
-func (s *stubEventStorer) UpdateWithSession(_ *gorm.DB, _ *event.Event, _ func(*event.Event) error, _ ...orm.QueryOption) error {
-	return nil
-}
-
-// stubStorer 实现 event.Storer
-type stubStorer struct{ ev *stubEventStorer }
-
-func (s *stubStorer) Event() event.EventStorer { return s.ev }
-
-// makeWebhookEngine 使用实际 Webhook 路由与鉴权中间件
-func makeWebhookEngine(recvSecret string, ev *stubEventStorer) *gin.Engine {
-	bc := &conf.Bootstrap{}
-	bc.Server.Webhook.RecvSecret = recvSecret
-
-	hookAPI := WebHookAPI{
-		conf:      bc,
-		eventCore: event.NewCore(&stubStorer{ev}, nil),
-		log:       slog.Default(),
-	}
-
+func (s eventSink) Event() event.EventStorer { return s.storage }
+func makeWebhookEngine(key string, storage *stubEventStorer) *gin.Engine {
+	cfg := conf.DefaultConfig()
+	cfg.Server.Webhook.RecvSecret = key
 	r := gin.New()
-	registerZLMWebhookAPI(r, hookAPI)
+	registerZLMWebhookAPI(r, WebHookAPI{log: slog.Default(), eventCore: event.NewCore(eventSink{storage}, nil), conf: &cfg})
 	return r
 }
-
-// TestWebhookEvents_WrongSecret 验证 query secret 鉴权失败时返回 401
-func TestWebhookEvents_WrongSecret(t *testing.T) {
-	ev := &stubEventStorer{}
-	r := makeWebhookEngine("recv-secret", ev)
-
-	w := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/webhook/events?secret=wrong-secret", bytes.NewReader([]byte(`{}`)))
-	req.Header.Set("Content-Type", "application/json")
-	r.ServeHTTP(w, req)
-
-	if w.Code != http.StatusUnauthorized {
-		t.Errorf("expected 401, got %d", w.Code)
-	}
-	if ev.addCount != 0 {
-		t.Error("expected no event saved on auth failure")
-	}
-}
-
-// TestWebhookEvents_NoSecret 验证无 secret 时返回 401
-func TestWebhookEvents_NoSecret(t *testing.T) {
-	ev := &stubEventStorer{}
-	r := makeWebhookEngine("recv-secret", ev)
-
-	w := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/webhook/events", bytes.NewReader([]byte(`{}`)))
-	req.Header.Set("Content-Type", "application/json")
-	r.ServeHTTP(w, req)
-
-	if w.Code != http.StatusUnauthorized {
-		t.Errorf("expected 401, got %d", w.Code)
+func TestWebhookEventsDelivery(t *testing.T) {
+	const valid = `{"cid":"cam001","did":"dev001","label":"car","score":0.9,"model":"yolov8"}`
+	for _, sample := range []struct {
+		name, query, header, body string
+		status, writes            int
+	}{
+		{"WrongSecret", "?secret=wrong", "", "{}", 401, 0}, {"NoSecret", "", "", "{}", 401, 0},
+		{"HeaderSecret", "", "sample", `{"cid":"cam001","label":"car","score":0.9}`, 200, 1},
+		{"Forward_RecvSecret", "?secret=sample", "", valid, 200, 1}, {"Forward_WrongSecret", "?secret=wrong", "", valid, 401, 0},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			store := new(stubEventStorer)
+			server := makeWebhookEngine("sample", store)
+			req := httptest.NewRequest("POST", "/webhook/events"+sample.query, strings.NewReader(sample.body))
+			req.Header.Set("Content-Type", "application/json")
+			if sample.header != "" {
+				req.Header.Set("Secret", sample.header)
+			}
+			rec := httptest.NewRecorder()
+			server.ServeHTTP(rec, req)
+			if rec.Code != sample.status || store.addCount != sample.writes {
+				t.Fatalf("status %d writes %d", rec.Code, store.addCount)
+			}
+			if sample.writes == 1 && (store.saved.CID != "cam001" || store.saved.Label != "car" || store.saved.Score != 0.9) {
+				t.Fatal("事件字段变化")
+			}
+		})
 	}
 }
 
@@ -124,76 +93,6 @@ func TestSaveEventSnapshotRejectsOversizeAndNonImage(t *testing.T) {
 	jpeg := base64.StdEncoding.EncodeToString([]byte{0xff, 0xd8, 0xff, 0xdb, 0x00, 0x43})
 	if _, err := saveEventSnapshot("../cam", orm.Time{}, jpeg); err == nil {
 		t.Fatal("unsafe camera id accepted")
-	}
-}
-
-// TestWebhookEvents_HeaderSecret 验证 Secret: <secret> header 方式也被接受
-func TestWebhookEvents_HeaderSecret(t *testing.T) {
-	const recvSecret = "recv-via-header"
-	ev := &stubEventStorer{}
-	r := makeWebhookEngine(recvSecret, ev)
-
-	payload := webhookForwardInput{CID: "cam001", Label: "car", Score: 0.9}
-	body, _ := json.Marshal(payload)
-
-	w := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/webhook/events", bytes.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Secret", recvSecret)
-	r.ServeHTTP(w, req)
-
-	if w.Code != http.StatusOK {
-		t.Errorf("expected 200, got %d, body: %s", w.Code, w.Body.String())
-	}
-	if ev.addCount != 1 {
-		t.Errorf("expected 1 event saved, got %d", ev.addCount)
-	}
-}
-
-// TestWebhookEvents_Forward_RecvSecret 验证 visionnexus 转发路径：query secret 鉴权 + 事件入库
-func TestWebhookEvents_Forward_RecvSecret(t *testing.T) {
-	const recvSecret = "recv-secret-abc"
-	ev := &stubEventStorer{}
-	r := makeWebhookEngine(recvSecret, ev)
-
-	payload := webhookForwardInput{
-		DID:   "dev001",
-		CID:   "cam001",
-		Label: "car",
-		Score: 0.9,
-		Model: "yolov8",
-	}
-	body, _ := json.Marshal(payload)
-
-	w := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/webhook/events?secret="+recvSecret, bytes.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	r.ServeHTTP(w, req)
-
-	if w.Code != http.StatusOK {
-		t.Errorf("expected 200, got %d, body: %s", w.Code, w.Body.String())
-	}
-	if ev.addCount != 1 {
-		t.Errorf("expected 1 event saved, got %d", ev.addCount)
-	}
-}
-
-// TestWebhookEvents_Forward_WrongSecret 验证 visionnexus 转发路径：错误 secret 返回 401
-func TestWebhookEvents_Forward_WrongSecret(t *testing.T) {
-	ev := &stubEventStorer{}
-	r := makeWebhookEngine("correct-recv", ev)
-
-	body := []byte(`{"cid":"cam001","label":"person"}`)
-	w := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/webhook/events?secret=wrong", bytes.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	r.ServeHTTP(w, req)
-
-	if w.Code != http.StatusUnauthorized {
-		t.Errorf("expected 401, got %d", w.Code)
-	}
-	if ev.addCount != 0 {
-		t.Error("expected no event saved on wrong secret")
 	}
 }
 

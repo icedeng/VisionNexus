@@ -14,109 +14,58 @@ import (
 	"github.com/icedeng/VisionNexus/internal/core/recording"
 )
 
-// 缓存已处理的纯视频文件，避免重复 remux
-var (
-	videoOnlyCache     = make(map[string]string) // 原始路径 -> 纯视频路径
-	videoOnlyCacheLock sync.RWMutex
-)
+// 仅为已有调用方保留纯视频兼容处理器，默认路由未挂载。
+var videoOnlyFiles sync.Map
 
-// serveVideoOnly 提供纯视频文件（移除音频轨道）
-// 路径: /static/recordings-video/{path}
-// HLS.js 无法处理 G.711 音频，需要提供纯视频版本
 func (a RecordingAPI) serveVideoOnly(c *gin.Context) {
-	// 获取请求路径
-	requestPath := c.Param("path")
-	if requestPath == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"code": 1, "msg": "path is required"})
+	fail := func(status int, msg string) { c.JSON(status, gin.H{"msg": msg, "code": 1}) }
+	raw := c.Param("path")
+	if raw == "" {
+		fail(http.StatusBadRequest, "path is required")
 		return
 	}
-
-	// 构建原始文件路径
-	originalPath, err := a.recordingCore.ResolvePath(requestPath)
+	path, err := a.recordingCore.ResolvePath(raw)
 	if err != nil {
-		c.JSON(http.StatusForbidden, gin.H{"code": 1, "msg": "invalid path"})
+		fail(http.StatusForbidden, "invalid path")
 		return
 	}
-
-	// 检查原始文件是否存在
-	if _, err := os.Stat(originalPath); os.IsNotExist(err) {
-		c.JSON(http.StatusNotFound, gin.H{"code": 1, "msg": "file not found"})
+	if _, err = os.Stat(path); os.IsNotExist(err) {
+		fail(http.StatusNotFound, "file not found")
 		return
 	}
-
-	// 检查缓存
-	videoOnlyCacheLock.RLock()
-	cachedPath, exists := videoOnlyCache[originalPath]
-	videoOnlyCacheLock.RUnlock()
-
-	if exists {
-		// 检查缓存文件是否存在
-		if _, err := os.Stat(cachedPath); err == nil {
-			c.File(cachedPath)
+	if hit, ok := videoOnlyFiles.Load(path); ok {
+		if _, err = os.Stat(hit.(string)); err == nil {
+			c.File(hit.(string))
 			return
 		}
 	}
-
-	// 生成纯视频文件
-	videoOnlyPath, err := a.createVideoOnlyFile(originalPath)
+	result, err := a.createVideoOnlyFile(path)
 	if err != nil {
-		slog.Error("创建纯视频文件失败", "path", originalPath, "err", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"code": 1, "msg": err.Error()})
+		slog.Error("创建纯视频文件失败", "path", path, "err", err)
+		fail(500, err.Error())
 		return
 	}
-
-	// 缓存
-	videoOnlyCacheLock.Lock()
-	videoOnlyCache[originalPath] = videoOnlyPath
-	videoOnlyCacheLock.Unlock()
-
-	c.File(videoOnlyPath)
+	videoOnlyFiles.Store(path, result)
+	c.File(result)
 }
-
-// createVideoOnlyFile 使用 ffmpeg 创建纯视频文件（移除音频）
-func (a RecordingAPI) createVideoOnlyFile(originalPath string) (string, error) {
-	// 生成输出路径
-	// 使用 MD5 作为文件名，避免路径问题
-	hash := md5.Sum([]byte(originalPath))
-	hashStr := fmt.Sprintf("%x", hash)
-
-	// 在临时目录创建纯视频文件
-	cacheDir, err := a.recordingCore.ResolvePath(".video-cache/cache.mp4")
+func (a RecordingAPI) createVideoOnlyFile(input string) (string, error) {
+	marker, err := a.recordingCore.ResolvePath(".video-cache/cache.mp4")
 	if err != nil {
 		return "", fmt.Errorf("解析缓存目录失败: %w", err)
 	}
-	cacheDir = filepath.Dir(cacheDir)
-	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+	dir := filepath.Dir(marker)
+	if err = os.MkdirAll(dir, 0755); err != nil {
 		return "", fmt.Errorf("创建缓存目录失败: %w", err)
 	}
-
-	outputPath := filepath.Join(cacheDir, hashStr+".mp4")
-
-	// 如果文件已存在，直接返回
-	if _, err := os.Stat(outputPath); err == nil {
-		return outputPath, nil
+	file := filepath.Join(dir, fmt.Sprintf("%x.mp4", md5.Sum([]byte(input))))
+	if _, err = os.Stat(file); err == nil {
+		return file, nil
 	}
-
-	// 使用 ffmpeg 移除音频（仅复制视频流，不转码）
-	// -an: 移除音频
-	// -c:v copy: 视频流直接复制，不转码
-	// -movflags +faststart: 将 moov 放在文件开头，支持边下载边播放
-	cmd := exec.Command("ffmpeg",
-		"-y",               // 覆盖输出文件
-		"-i", originalPath, // 输入文件
-		"-an",          // 移除音频
-		"-c:v", "copy", // 视频直接复制
-		"-movflags", "+faststart", // moov 放开头
-		outputPath,
-	)
-
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("ffmpeg 执行失败: %w, output: %s", err, string(output))
+	args := []string{"-y", "-i", input, "-an", "-c:v", "copy", "-movflags", "+faststart", file}
+	if output, err := exec.Command("ffmpeg", args...).CombinedOutput(); err != nil {
+		return "", fmt.Errorf("ffmpeg 执行失败: %w, output: %s", err, output)
 	}
-
-	slog.Info("创建纯视频文件成功", "original", originalPath, "output", outputPath)
-	return outputPath, nil
+	return file, nil
 }
 
 // RegisterRecordingVideoOnly 注册纯视频静态文件服务

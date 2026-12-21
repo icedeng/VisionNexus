@@ -129,18 +129,13 @@ func (s *DeviceHistoryStore) prune(ctx context.Context, deviceID, kind string) e
 	if cfg.MaxRecords <= 0 {
 		return nil
 	}
-	var overflow []DeviceHistoryRecord
-	if err := s.db.WithContext(ctx).Where("device_id = ? AND kind = ?", deviceID, kind).Order("recorded_at DESC").Offset(cfg.MaxRecords).Find(&overflow).Error; err != nil {
-		return err
-	}
-	if len(overflow) == 0 {
-		return nil
-	}
-	ids := make([]uint64, 0, len(overflow))
-	for _, item := range overflow {
-		ids = append(ids, item.ID)
-	}
-	return s.db.WithContext(ctx).Where("id IN ?", ids).Delete(new(DeviceHistoryRecord)).Error
+	// 在库内筛选并删除，避免积压历史生成超长的 ID 参数列表。
+	db := s.db.WithContext(ctx)
+	candidates := db.Model(new(DeviceHistoryRecord)).
+		Where("device_id = ? AND kind = ?", deviceID, kind).
+		Order("recorded_at DESC")
+	overflow := retentionOverflowIDs(db, candidates, cfg.MaxRecords)
+	return db.Where("id IN (?)", overflow).Delete(new(DeviceHistoryRecord)).Error
 }
 
 func (s *DeviceHistoryStore) List(ctx context.Context, deviceID, kind string, page orm.Pager) ([]*DeviceHistoryRecord, int64, error) {

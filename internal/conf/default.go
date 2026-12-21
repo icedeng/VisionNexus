@@ -18,26 +18,11 @@ func DefaultConfig() Bootstrap {
 					AccessIps: []string{"::1", "127.0.0.1"},
 				},
 			},
-			Webhook: ServerWebhook{},
-			Event:   ServerEvent{RetainDays: 7},
-			Recording: ServerRecording{
-				Disabled:           false,
-				DefaultMode:        "none",
-				StorageDir:         "./configs/recordings",
-				RetainDays:         3,
-				DiskUsageThreshold: 95.0,
-				SegmentSeconds:     300,
-			},
+			Webhook:   ServerWebhook{},
+			Event:     ServerEvent{RetainDays: 7},
+			Recording: defaultRecording(),
 		},
-		Data: Data{
-			Database: Database{
-				Dsn:             "./configs/data.db",
-				MaxIdleConns:    10,
-				MaxOpenConns:    50,
-				ConnMaxLifetime: Duration(6 * time.Hour),
-				SlowThreshold:   Duration(200 * time.Millisecond),
-			},
-		},
+		Data: Data{Database: defaultDatabase()},
 		Sip: SIP{
 			Host:               "",
 			Port:               15060,
@@ -128,13 +113,12 @@ func DefaultConfig() Bootstrap {
 			StreamNoneReaderDelaySeconds:   180,
 			Type:                           "zlm",
 		},
-		Log: Log{
-			Dir:          "./logs",
-			Level:        "error",
-			MaxAge:       0,
-			MaxDays:      7,
-			MaxSize:      50,
-			RotationTime: Duration(12 * time.Hour),
-		},
+		Log: Log{Level: "error", Dir: "./logs", RotationTime: Duration(12 * time.Hour), MaxSize: 50, MaxDays: 7},
 	}
+}
+func defaultRecording() ServerRecording {
+	return ServerRecording{StorageDir: "./configs/recordings", DefaultMode: "none", SegmentSeconds: 300, RetainDays: 3, DiskUsageThreshold: 95}
+}
+func defaultDatabase() Database {
+	return Database{Dsn: "./configs/data.db", SlowThreshold: Duration(time.Second / 5), ConnMaxLifetime: Duration(time.Hour * 6), MaxOpenConns: 50, MaxIdleConns: 10}
 }

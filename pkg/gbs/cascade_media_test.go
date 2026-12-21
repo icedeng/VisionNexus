@@ -3029,6 +3029,15 @@ func TestResolveCascadeChannelUsesPreferredDirectPlatform(t *testing.T) {
 }
 
 func TestCascadeRealtimeInviteEstablishesAndReleasesB2BUA(t *testing.T) {
+	testCascadeRealtimeRoute(t, false)
+}
+
+func TestCascadeUnconfirmedRouteStopsBeforeForwarding(t *testing.T) {
+	testCascadeRealtimeRoute(t, true)
+}
+
+func testCascadeRealtimeRoute(t *testing.T, mismatch bool) {
+	t.Helper()
 	adapter, persistentDevice, persistentChannel := newCascadeMediaCore(t)
 	routeDevice := &ipc.Device{ID: "GB_cascade_path_c", DeviceID: testCascadePathC, Type: ipc.TypeGB28181, IsOnline: true}
 	routeChannel := &ipc.Channel{
@@ -3074,7 +3083,11 @@ func TestCascadeRealtimeInviteEstablishesAndReleasesB2BUA(t *testing.T) {
 		key := resolvePlaySessionKey(in.Channel.DeviceID, in.Channel.ChannelID, in.sessionKey)
 		createdStreamID = in.streamID
 		downstreamResponse := sip.NewResponse("", sip.DefaultSipVersion, http.StatusOK, "OK", nil, nil)
-		downstreamResponse.AppendHeader(&sip.GenericHeader{HeaderName: cascadeRoutePathHeader, Contents: in.preferredPath})
+		confirmed := in.preferredPath
+		if mismatch {
+			confirmed = testCascadePathC
+		}
+		downstreamResponse.AppendHeader(&sip.GenericHeader{HeaderName: cascadeRoutePathHeader, Contents: confirmed})
 		api.streams.Store(key, &Streams{
 			DeviceID: in.Channel.DeviceID, ChannelID: in.Channel.ChannelID, StreamID: createdStreamID,
 			Resp: downstreamResponse, mediaServer: mediaServer,
@@ -3129,6 +3142,18 @@ func TestCascadeRealtimeInviteEstablishesAndReleasesB2BUA(t *testing.T) {
 	select {
 	case payload := <-connection.writes:
 		response := string(payload)
+		if mismatch {
+			if !strings.HasPrefix(response, "SIP/2.0 502 ") || !strings.Contains(response, "downstream did not confirm preferred cascade path") {
+				t.Fatalf("unexpected path rejection: %s", response)
+			}
+			if media.startCalls != 0 || media.stopped.SSRC != "" || playCalls != 1 || stopCalls != 1 || createdStreamID == "" || media.closed.StreamID != createdStreamID {
+				t.Fatalf("route rejection: forwarded=%d play=%d stopped=%d closed=%q", media.startCalls, playCalls, stopCalls, media.closed.StreamID)
+			}
+			if _, ok := api.inviteDialogs.Load(string(callID)); ok {
+				t.Fatal("rejected route retained dialog")
+			}
+			return
+		}
 		for _, expected := range []string{
 			"SIP/2.0 200 OK", "m=video 40000 RTP/AVP 96", "a=sendonly", "y=0100000011",
 			"X-RoutePath: " + worker.platform.localID + "-" + testCascadePathC + "-" + testCascadePathE,

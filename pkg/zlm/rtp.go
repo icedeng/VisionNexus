@@ -22,24 +22,17 @@ type ConnectRTPServerResponse struct {
 	Msg  string `json:"msg"`
 }
 
+func (reply ConnectRTPServerResponse) status() FixedHeader {
+	return FixedHeader{Code: reply.Code, Msg: reply.Msg}
+}
+
 // ConnectRTPServer 让主动 TCP 模式的 RTP 服务连接设备在 SDP 应答中声明的地址。
 func (e *Engine) ConnectRTPServer(in ConnectRTPServerRequest) (*ConnectRTPServerResponse, error) {
 	return e.ConnectRTPServerContext(context.Background(), in)
 }
 
 func (e *Engine) ConnectRTPServerContext(ctx context.Context, in ConnectRTPServerRequest) (*ConnectRTPServerResponse, error) {
-	body, err := struct2map(in)
-	if err != nil {
-		return nil, err
-	}
-	var resp ConnectRTPServerResponse
-	if err := e.postContext(ctx, connectRtpServer, body, &resp); err != nil {
-		return nil, err
-	}
-	if err := e.ErrHandle(resp.Code, resp.Msg); err != nil {
-		return nil, err
-	}
-	return &resp, nil
+	return command[ConnectRTPServerResponse](e, ctx, connectRtpServer, in)
 }
 
 type OpenRTPServerResponse struct {
@@ -68,18 +61,7 @@ func (e *Engine) StartSendRTPTalk(in StartSendRTPTalkRequest) (*StartSendRTPResp
 }
 
 func (e *Engine) StartSendRTPTalkContext(ctx context.Context, in StartSendRTPTalkRequest) (*StartSendRTPResponse, error) {
-	body, err := struct2map(in)
-	if err != nil {
-		return nil, err
-	}
-	var resp StartSendRTPResponse
-	if err := e.postContext(ctx, startSendRtpTalk, body, &resp); err != nil {
-		return nil, err
-	}
-	if err := e.ErrHandle(resp.Code, resp.Msg); err != nil {
-		return nil, err
-	}
-	return &resp, nil
+	return command[StartSendRTPResponse](e, ctx, startSendRtpTalk, in)
 }
 
 type OpenRTPServerRequest struct {
@@ -96,19 +78,11 @@ func (e *Engine) OpenRTPServer(in OpenRTPServerRequest) (*OpenRTPServerResponse,
 	return e.OpenRTPServerContext(context.Background(), in)
 }
 
+func (reply OpenRTPServerResponse) status() FixedHeader {
+	return FixedHeader{Code: reply.Code, Msg: reply.Msg}
+}
 func (e *Engine) OpenRTPServerContext(ctx context.Context, in OpenRTPServerRequest) (*OpenRTPServerResponse, error) {
-	body, err := struct2map(in)
-	if err != nil {
-		return nil, err
-	}
-	var resp OpenRTPServerResponse
-	if err := e.postContext(ctx, openRtpServer, body, &resp); err != nil {
-		return nil, err
-	}
-	if err := e.ErrHandle(resp.Code, resp.Msg); err != nil {
-		return nil, err
-	}
-	return &resp, nil
+	return command[OpenRTPServerResponse](e, ctx, openRtpServer, in)
 }
 
 type CloseRTPServerRequest struct {
@@ -120,6 +94,10 @@ type CloseRTPServerResponse struct {
 	Hit  int `json:"hit"` // 是否找到记录并关闭
 }
 
+func (reply CloseRTPServerResponse) status() FixedHeader {
+	return FixedHeader{Code: reply.Code, Msg: "rtp close err"}
+}
+
 // CloseRTPServer 关闭 GB28181 RTP 接收端口
 // https://docs.zlmediakit.com/zh/guide/media_server/restful_api.html#_25%E3%80%81-index-api-closertpserver
 func (e *Engine) CloseRTPServer(in CloseRTPServerRequest) (*CloseRTPServerResponse, error) {
@@ -127,18 +105,7 @@ func (e *Engine) CloseRTPServer(in CloseRTPServerRequest) (*CloseRTPServerRespon
 }
 
 func (e *Engine) CloseRTPServerContext(ctx context.Context, in CloseRTPServerRequest) (*CloseRTPServerResponse, error) {
-	body, err := struct2map(in)
-	if err != nil {
-		return nil, err
-	}
-	var resp CloseRTPServerResponse
-	if err := e.postContext(ctx, closeRtpServer, body, &resp); err != nil {
-		return nil, err
-	}
-	if err := e.ErrHandle(resp.Code, "rtp close err"); err != nil {
-		return nil, err
-	}
-	return &resp, nil
+	return command[CloseRTPServerResponse](e, ctx, closeRtpServer, in)
 }
 
 // StartSendRTPRequest 描述 ZLMediaKit 主动发送 RTP 的参数。
@@ -166,24 +133,17 @@ type StartSendRTPResponse struct {
 	TCPRTCP       *bool  `json:"tcp_rtcp"`
 }
 
+func (reply StartSendRTPResponse) status() FixedHeader {
+	return FixedHeader{Code: reply.Code, Msg: reply.Msg}
+}
+
 // StartSendRTP 从已有媒体流向指定地址发送 RTP。
 func (e *Engine) StartSendRTP(in StartSendRTPRequest) (*StartSendRTPResponse, error) {
 	return e.StartSendRTPContext(context.Background(), in)
 }
 
 func (e *Engine) StartSendRTPContext(ctx context.Context, in StartSendRTPRequest) (*StartSendRTPResponse, error) {
-	body, err := struct2map(in)
-	if err != nil {
-		return nil, err
-	}
-	var resp StartSendRTPResponse
-	if err := e.postContext(ctx, startSendRtp, body, &resp); err != nil {
-		return nil, err
-	}
-	if err := e.ErrHandle(resp.Code, resp.Msg); err != nil {
-		return nil, err
-	}
-	return &resp, nil
+	return command[StartSendRTPResponse](e, ctx, startSendRtp, in)
 }
 
 type StopSendRTPRequest struct {
@@ -198,22 +158,15 @@ type StopSendRTPResponse struct {
 	Msg  string `json:"msg"`
 }
 
+func (reply StopSendRTPResponse) status() FixedHeader {
+	return FixedHeader{Code: reply.Code, Msg: reply.Msg}
+}
+
 // StopSendRTP 停止指定 SSRC 的 RTP 发送任务。
 func (e *Engine) StopSendRTP(in StopSendRTPRequest) (*StopSendRTPResponse, error) {
 	return e.StopSendRTPContext(context.Background(), in)
 }
 
 func (e *Engine) StopSendRTPContext(ctx context.Context, in StopSendRTPRequest) (*StopSendRTPResponse, error) {
-	body, err := struct2map(in)
-	if err != nil {
-		return nil, err
-	}
-	var resp StopSendRTPResponse
-	if err := e.postContext(ctx, stopSendRtp, body, &resp); err != nil {
-		return nil, err
-	}
-	if err := e.ErrHandle(resp.Code, resp.Msg); err != nil {
-		return nil, err
-	}
-	return &resp, nil
+	return command[StopSendRTPResponse](e, ctx, stopSendRtp, in)
 }

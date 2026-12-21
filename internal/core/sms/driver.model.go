@@ -10,14 +10,19 @@ import (
 
 const MediaServerProxyRoutePrefix = "_media"
 
+// ResolveMediaServerID 仅在没有指定节点时使用默认节点。
+func ResolveMediaServerID(id string) string {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return DefaultMediaServerID
+	}
+	return id
+}
+
 // MediaServerProxySegment 把媒体节点 ID 编码为播放器代理路径段。
 // 路径携带节点归属后，HLS 相对分片也会自然继承相同路由。
 func MediaServerProxySegment(mediaServerID string) string {
-	id := strings.TrimSpace(mediaServerID)
-	if id == "" {
-		id = DefaultMediaServerID
-	}
-	return url.PathEscape(id)
+	return url.PathEscape(ResolveMediaServerID(mediaServerID))
 }
 
 func MediaServerProxyRoute(mediaServerID string) string {

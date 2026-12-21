@@ -1,11 +1,12 @@
 package gbs
 
 import (
+	"cmp"
 	"context"
 	"encoding/xml"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -933,66 +934,42 @@ type RecordInfo struct {
 	End   int64 `json:"end" bson:"end"`
 }
 
-// 将返回的多组数据合并，时间连续的进行合并，最后按照天返回数据，返回为某天内时间段列表
+// transRecordList 合并重叠或相接的录像区间，按北京时间逐日输出，不修改原始分包。
 func transRecordList(data [][]int64) Records {
-	valid := make([][]int64, 0, len(data))
-	for _, interval := range data {
-		if len(interval) < 2 || interval[0] >= interval[1] {
-			continue
+	intervals := make([]RecordInfo, 0, len(data))
+	for _, pair := range data {
+		if len(pair) >= 2 && pair[0] < pair[1] {
+			intervals = append(intervals, RecordInfo{Start: pair[0], End: pair[1]})
 		}
-		valid = append(valid, []int64{interval[0], interval[1]})
 	}
-	if len(valid) == 0 {
+	if len(intervals) == 0 {
 		return Records{}
 	}
-	res := Records{}
-	list := map[string][]RecordInfo{}
-	sort.Slice(valid, func(i, j int) bool {
-		return valid[i][0] < valid[j][0]
-	})
-	merged := make([][]int64, 0, len(valid))
-	current := valid[0]
-	for _, interval := range valid[1:] {
-		if interval[0] <= current[1] {
-			if interval[1] > current[1] {
-				current[1] = interval[1]
-			}
-			continue
-		}
-		merged = append(merged, current)
-		current = interval
-	}
-	merged = append(merged, current)
+	slices.SortFunc(intervals, func(a, b RecordInfo) int { return cmp.Compare(a.Start, b.Start) })
 
-	dates := make([]string, 0)
-	for _, interval := range merged {
-		segmentStart, intervalEnd := interval[0], interval[1]
-		startTime := time.Unix(segmentStart, 0).In(sip.GBTimeLocation())
-		dayStart := time.Date(startTime.Year(), startTime.Month(), startTime.Day(), 0, 0, 0, 0, sip.GBTimeLocation())
-		for segmentStart < intervalEnd {
-			nextDay := dayStart.AddDate(0, 0, 1)
-			segmentEnd := intervalEnd
-			if segmentEnd >= nextDay.Unix() {
-				segmentEnd = nextDay.Unix() - 1
+	var result Records
+	var midnight int64
+	zone := sip.GBTimeLocation()
+	for len(intervals) > 0 {
+		span := intervals[0]
+		intervals = intervals[1:]
+		for len(intervals) > 0 && intervals[0].Start <= span.End {
+			span.End = max(span.End, intervals[0].End)
+			intervals = intervals[1:]
+		}
+		for span.Start < span.End {
+			if len(result.Data) == 0 || span.Start >= midnight {
+				day := time.Unix(span.Start, 0).In(zone)
+				midnight = time.Date(day.Year(), day.Month(), day.Day()+1, 0, 0, 0, 0, zone).Unix()
+				result.Data = append(result.Data, RecordDate{Date: day.Format(time.DateOnly)})
 			}
-			date := dayStart.Format("2006-01-02")
-			if _, exists := list[date]; !exists {
-				dates = append(dates, date)
-				res.DayTotal++
-			}
-			list[date] = append(list[date], RecordInfo{Start: segmentStart, End: segmentEnd})
-			res.TimeNum++
-			segmentStart = nextDay.Unix()
-			dayStart = nextDay
+			// 保留原接口的秒级边界，恰好结束于午夜时不创建次日空段。
+			bucket := &result.Data[len(result.Data)-1]
+			bucket.Items = append(bucket.Items, RecordInfo{Start: span.Start, End: min(span.End, midnight-1)})
+			result.TimeNum++
+			span.Start = midnight
 		}
 	}
-	resData := make([]RecordDate, 0, len(dates))
-	for _, date := range dates {
-		resData = append(resData, RecordDate{
-			Date:  date,
-			Items: list[date],
-		})
-	}
-	res.Data = resData
-	return res
+	result.DayTotal = len(result.Data)
+	return result
 }

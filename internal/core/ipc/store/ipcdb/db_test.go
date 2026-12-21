@@ -1,18 +1,14 @@
 package ipcdb
 
 import (
-	"github.com/DATA-DOG/go-sqlmock"
-	"gorm.io/driver/postgres"
-	"gorm.io/gorm"
+	"github.com/icedeng/VisionNexus/internal/data/dbtest"
+	"testing"
 )
 
-func generateMockDB() (*gorm.DB, sqlmock.Sqlmock, error) {
-	db, mock, err := sqlmock.New()
-	if err != nil {
-		return nil, nil, err
+// 禁止在关闭自动迁移的启动路径上查询或建表。
+func TestDisabledMigrationDoesNotTouchDatabase(t *testing.T) {
+	db, _ := dbtest.Open(t)
+	if NewDB(db).AutoMigrate(false).db != db {
+		t.Fatal("连接发生变化")
 	}
-	gormDB, err := gorm.Open(postgres.New(postgres.Config{
-		Conn: db,
-	}), &gorm.Config{})
-	return gormDB, mock, err
 }

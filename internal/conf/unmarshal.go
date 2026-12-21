@@ -2,22 +2,24 @@ package conf
 
 import (
 	"os"
+	"path/filepath"
 
 	"github.com/pelletier/go-toml/v2"
 )
 
-// SetupConfig 从文件读取内容初始化配置
+// SetupConfig 读取后收紧配置文件权限，再应用兼容规则。
 func SetupConfig(v any, path string) error {
 	b, err := os.ReadFile(path)
+	if err == nil {
+		err = os.Chmod(path, 0600)
+	}
+	if err == nil {
+		err = toml.Unmarshal(b, v)
+	}
 	if err != nil {
 		return err
 	}
-	if err := os.Chmod(path, 0o600); err != nil {
-		return err
-	}
-	if err := toml.Unmarshal(b, v); err != nil {
-		return err
-	}
+
 	// 兼容升级前不存在 DeviceHistory 配置段的文件；只有显式配置 0 才表示不限制。
 	if bootstrap, ok := v.(*Bootstrap); ok {
 		var sections struct {
@@ -52,21 +54,21 @@ func SetupConfig(v any, path string) error {
 	return nil
 }
 
-// WriteConfig 将配置写回文件
+// WriteConfig 使用同目录私有临时文件，完整编码并关闭成功后再替换配置。
 func WriteConfig(v any, path string) error {
-	tmp := path + ".tmp"
-	_ = os.RemoveAll(tmp)
-
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	file, err := os.CreateTemp(filepath.Dir(path), ".config-*")
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	if err := toml.NewEncoder(f).SetIndentTables(true).Encode(v); err != nil {
-		return err
+	tmp := file.Name()
+	defer os.Remove(tmp)
+	encodeErr := toml.NewEncoder(file).SetIndentTables(true).Encode(v)
+	closeErr := file.Close()
+	if encodeErr != nil {
+		return encodeErr
 	}
-	if err := f.Close(); err != nil {
-		return err
+	if closeErr != nil {
+		return closeErr
 	}
 	return os.Rename(tmp, path)
 }

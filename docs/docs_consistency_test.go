@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/goccy/go-yaml"
 )
 
 func TestGB28181ZLMediaKitDeploymentUsesPatchedCommit(t *testing.T) {
@@ -188,6 +190,22 @@ func TestSwaggerGoTemplateMatchesJSON(t *testing.T) {
 		t.Fatalf("decode swagger.json: %v", err)
 	}
 
+	yamlBody, err := os.ReadFile("swagger.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	converted, err := yaml.YAMLToJSON(yamlBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var yamlDoc any
+	if err := json.Unmarshal(converted, &yamlDoc); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(yamlDoc, fileDoc) {
+		t.Fatalf("Swagger YAML 与 JSON 不一致，%s", firstSwaggerDifference(yamlDoc, fileDoc, "$"))
+	}
+
 	var generatedDoc any
 	if err := json.Unmarshal([]byte(SwaggerInfo.ReadDoc()), &generatedDoc); err != nil {
 		if syntax, ok := err.(*json.SyntaxError); ok {
@@ -204,6 +222,60 @@ func TestSwaggerGoTemplateMatchesJSON(t *testing.T) {
 		if !reflect.DeepEqual(generatedObject[section], fileObject[section]) {
 			t.Fatalf("docs.go Swagger template and swagger.json are inconsistent: %s", firstSwaggerDifference(generatedObject[section], fileObject[section], "$."+section))
 		}
+	}
+}
+
+// 升级接口通过闭包注册，普通的函数声明扫描会漏掉整组接口。
+func TestSwaggerAdminUpgrade(t *testing.T) {
+	var doc struct {
+		Paths map[string]map[string]struct {
+			Security  []map[string][]string
+			Responses map[string]struct {
+				Schema struct {
+					Ref string `json:"$ref"`
+				}
+			}
+			Consumes   []string
+			Parameters []struct {
+				In       string
+				Required bool
+				Schema   struct {
+					Type, Format string
+					Ref          string `json:"$ref"`
+				}
+			}
+		}
+		Definitions map[string]struct{ Required []string }
+	}
+	if err := json.Unmarshal([]byte(SwaggerInfo.ReadDoc()), &doc); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct{ method, path, code, model string }{
+		{"get", "/app/version/check", "200", "api.UpgradeStatus"},
+		{"get", "/app/upgrade/status", "200", "api.UpgradeStatus"},
+		{"post", "/app/upgrade/packages", "201", "api.UpgradeRelease"},
+		{"post", "/app/upgrade/install", "202", "upgrader.Task"},
+		{"post", "/app/upgrade", "410", "api.SwaggerErrorResponse"},
+	} {
+		op := doc.Paths[test.path][test.method]
+		if !reflect.DeepEqual(op.Security, []map[string][]string{{"BearerAuth": {}}}) {
+			t.Errorf("%s %s 缺少管理员认证声明", test.method, test.path)
+		}
+		if _, ok := doc.Definitions[test.model]; !ok || op.Responses[test.code].Schema.Ref != "#/definitions/"+test.model {
+			t.Errorf("%s %s 缺少 %s 响应模型 %s", test.method, test.path, test.code, test.model)
+		}
+	}
+	upload := doc.Paths["/app/upgrade/packages"]["post"]
+	if !reflect.DeepEqual(upload.Consumes, []string{"application/octet-stream"}) || len(upload.Parameters) != 1 {
+		t.Fatal("上传必须接收发布包原始字节")
+	}
+	param := upload.Parameters[0]
+	if !param.Required || param.In != "body" || param.Schema.Type != "string" || param.Schema.Format != "binary" {
+		t.Fatal("缺少二进制请求体声明")
+	}
+	install := doc.Paths["/app/upgrade/install"]["post"].Parameters
+	if len(install) != 1 || !install[0].Required || install[0].In != "body" || install[0].Schema.Ref != "#/definitions/api.UpgradeInstallInput" || !reflect.DeepEqual(doc.Definitions["api.UpgradeInstallInput"].Required, []string{"package_id"}) {
+		t.Fatal("安装请求必须指定 package_id")
 	}
 }
 

@@ -220,7 +220,7 @@ func persistedRegistrationBindingActive(device *ipc.Device, now time.Time) bool 
 		!registrationBindingExpired(device.RegisteredAt.Time, device.Expires, now)
 }
 
-// SyncRegistrationBindingRuntime 供 MemoryStorer 在运行态提交锁内同步持久化 REGISTER 绑定状态。
+// SyncRegistrationBindingRuntime 在设备发布前或持有运行态写锁时同步持久化 REGISTER 绑定状态。
 func SyncRegistrationBindingRuntime(runtime *Device, persistent *ipc.Device) {
 	if runtime == nil || persistent == nil {
 		return
@@ -338,37 +338,26 @@ func (d *Device) IsOnlineNow() bool {
 func (d *Device) PasswordValue() string { return d.runtimeSnapshot().Password }
 
 func NewDevice(conn sip.Connection, d *ipc.Device) *Device {
-	uri, err := sip.ParseURI(fmt.Sprintf("sip:%s@%s", d.GetGB28181DeviceID(), d.Address))
-	if err != nil {
-		slog.Error("parse uri", "err", err, "did", d.ID)
+	endpoint := "sip:" + d.GetGB28181DeviceID() + "@" + d.Address
+	target, parseErr := sip.ParseURI(endpoint)
+	if parseErr != nil {
+		slog.Error("parse uri", "err", parseErr, "did", d.ID)
 		return nil
 	}
-
-	addr, err := net.ResolveUDPAddr("udp", d.Address)
-	if err != nil {
-		slog.Error("resolve udp addr", "err", err, "did", d.ID)
+	source, resolveErr := net.ResolveUDPAddr("udp", d.Address)
+	if resolveErr != nil {
+		slog.Error("resolve udp addr", "err", resolveErr, "did", d.ID)
 		return nil
 	}
-
-	c := Device{
-		conn:   conn,
-		source: addr,
-		to: &sip.Address{
-			URI:    uri,
-			Params: sip.NewParams(),
-		},
-		Address:                d.Address,
-		LastKeepaliveAt:        d.KeepaliveAt.Time,
-		LastRegisterAt:         d.RegisteredAt.Time,
-		Expires:                d.Expires,
-		IsOnline:               d.IsOnline,
-		registrationClosed:     persistedRegistrationClosed(d),
-		Password:               d.Password,
+	runtime := &Device{
+		conn:                   conn,
+		source:                 source,
+		to:                     &sip.Address{URI: target, Params: sip.NewParams()},
 		gbVersion:              string(deviceProtocolVersion(d.Ext)),
 		gbDisabledCapabilities: gbDisabledCapabilitySet(d.Ext.GBDisabledCapabilities),
 	}
-
-	return &c
+	SyncRegistrationBindingRuntime(runtime, d)
+	return runtime
 }
 
 // GBVersion 返回设备实际使用的附录 I 协议版本号（1.0/1.1/2.0/3.0）。
@@ -531,46 +520,14 @@ func newDevice(network, address string, conn sip.Connection) *Device {
 	if network == "tcp" {
 		return nil
 	}
-
-	raddr, err := net.ResolveUDPAddr(network, address)
+	peer, err := net.ResolveUDPAddr(network, address)
 	if err != nil {
 		return nil
 	}
-
-	var dev Device
-	dev.source = raddr
-	dev.conn = conn
-	return &dev
+	return &Device{conn: conn, source: peer}
 }
 
-// func NewClient() *Client {
-// 	return &Client{
-// 		devices: conc.Map[string, *Device]{},
-// 	}
-// }
-
-// func (c *Client) Store(deviceID string, in *Device) {
-// 	v, ok := c.devices.LoadOrStore(deviceID, in)
-// 	if ok {
-// 		v.conn = in.conn
-// 		v.source = in.source
-// 		v.to = in.to
-// 		v.lastKeepaliveAt = in.lastKeepaliveAt
-// 		v.lastRegisterAt = in.lastRegisterAt
-// 	}
-// }
-
-// func (c *Client) Load(deviceID string) (*Device, bool) {
-// 	return c.devices.Load(deviceID)
-// }
-
-func (c *Device) GetChannel(channelID string) (*Channel, bool) {
-	return c.Channels.Load(channelID)
-}
-
-// func (c *Client) Delete(deviceID string) {
-// 	c.devices.Delete(deviceID)
-// }
+func (c *Device) GetChannel(channelID string) (*Channel, bool) { return c.Channels.Load(channelID) }
 
 // Devices NVR  设备信息
 type Devices struct {
@@ -940,104 +897,49 @@ func (i *CatalogItemInfo) UnmarshalXML(decoder *xml.Decoder, start xml.StartElem
 	return nil
 }
 
-// 同步摄像头编码格式
-func SyncDevicesCodec(ssrc, deviceid string) {
-	resp := zlmGetMediaList(zlmGetMediaListReq{streamID: ssrc})
-	if resp.Code != 0 {
-		// logrus.Errorln("syncDevicesCodec fail", ssrc, resp)
-		return
-	}
-	if len(resp.Data) == 0 {
-		// logrus.Errorln("syncDevicesCodec fail", ssrc, "not found data", resp)
-		return
-	}
-	for _, data := range resp.Data {
-		if len(data.Tracks) == 0 {
-			// logrus.Errorln("syncDevicesCodec fail", ssrc, "not found tracks", resp)
-		}
+// SyncDevicesCodec 兼容已有查询入口。当前没有向通道写回编码信息的流程。
+func SyncDevicesCodec(ssrc, _ string) { _ = zlmGetMediaList(zlmGetMediaListReq{streamID: ssrc}) }
 
-		for _, track := range data.Tracks {
-			if track.Type == 0 {
-				// 视频
-				// device := Channels{DeviceID: deviceid}
-				// if err := db.Get(db.DBClient, &device); err == nil {
-				// 	device.VF = transZLMDeviceVF(track.CodecID)
-				// 	device.Height = track.Height
-				// 	device.Width = track.Width
-				// 	device.FPS = track.FPS
-				// 	db.Save(db.DBClient, &device)
-				// } else {
-				// 	// logrus.Errorln("syncDevicesCodec deviceid not found,deviceid:", deviceid)
-				// }
-			}
-		}
+func viaParameter(hop *sip.ViaHop, key string) string {
+	value, found := hop.Params.Get(key)
+	if !found || value == nil {
+		return ""
 	}
+	return value.String()
 }
 
-// 从请求中解析出设备信息
 func parserDevicesFromReqeust(req *sip.Request) (Devices, bool) {
-	u := Devices{}
-	header, ok := req.From()
+	from, ok := req.From()
+	if !ok || from.Address == nil || from.Address.User() == nil {
+		return Devices{}, false
+	}
+	target := from.Address
+	device := Devices{DeviceID: target.User().String(), Region: target.Host()}
+	top, ok := req.ViaHop()
 	if !ok {
-		// logrus.Warningln("not found from header from request", req.String())
-		return u, false
+		return device, false
 	}
-	if header.Address == nil {
-		// logrus.Warningln("not found from user from request", req.String())
-		return u, false
-	}
-	if header.Address.User() == nil {
-		// logrus.Warningln("not found from user from request", req.String())
-		return u, false
-	}
-	u.DeviceID = header.Address.User().String()
-	u.Region = header.Address.Host()
-	via, ok := req.ViaHop()
-	if !ok {
-		// logrus.Info("not found ViaHop from request", req.String())
-		return u, false
-	}
-	u.Host = via.Host
-	u.Port = via.Port.String()
-	report, ok := via.Params.Get("rport")
-	if ok && report != nil {
-		u.Rport = report.String()
-	}
-	raddr, ok := via.Params.Get("received")
-	if ok && raddr != nil {
-		u.RAddr = raddr.String()
-	}
-
-	u.TransPort = via.Transport
-	u.URIStr = header.Address.String()
-	u.addr = sip.NewAddressFromFromHeader(header)
-	u.Source = req.Source().String()
-	u.source = req.Source()
-
-	headers := req.GetHeaders("Expires")
-	if len(headers) != 0 {
-		header := headers[0]
-		splits := strings.Split(header.String(), ":")
-		if len(splits) == 2 {
-			u.Expire = splits[1][1:]
+	device.Host, device.Port, device.TransPort = top.Host, top.Port.String(), top.Transport
+	device.Rport, device.RAddr = viaParameter(top, "rport"), viaParameter(top, "received")
+	device.URIStr, device.addr = target.String(), sip.NewAddressFromFromHeader(from)
+	device.source = req.Source()
+	device.Source = device.source.String()
+	if fields := req.GetHeaders("Expires"); len(fields) > 0 {
+		_, raw, ok := strings.Cut(fields[0].String(), ":")
+		if ok && raw != "" && !strings.Contains(raw, ":") {
+			device.Expire = raw[1:]
 		}
 	}
-
-	return u, true
-}
-
-var deviceStatusMap = map[string]string{
-	"ON":      m.DeviceStatusON,
-	"OK":      m.DeviceStatusON,
-	"ONLINE":  m.DeviceStatusON,
-	"OFFLINE": m.DeviceStatusOFF,
-	"OFFILE":  m.DeviceStatusOFF,
-	"OFF":     m.DeviceStatusOFF,
+	return device, true
 }
 
 func transDeviceStatus(status string) string {
-	if v, ok := deviceStatusMap[status]; ok {
-		return v
+	switch status {
+	case "ON", "OK", "ONLINE":
+		return m.DeviceStatusON
+	case "OFF", "OFFLINE", "OFFILE":
+		return m.DeviceStatusOFF
+	default:
+		return status
 	}
-	return status
 }

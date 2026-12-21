@@ -10,45 +10,34 @@ type ProgressReader struct {
 	Total   int64
 	Current atomic.Int64
 	io.Reader
-	OnProgress func(current, total int64)
+	OnProgress func(int64, int64)
 	quit       chan struct{}
 }
 
-func NewProgressReader(total int64, reader io.Reader, onProgress func(current, total int64)) *ProgressReader {
-	p := ProgressReader{
-		Total:      total,
-		Reader:     reader,
-		OnProgress: onProgress,
-		quit:       make(chan struct{}, 1),
+func NewProgressReader(total int64, source io.Reader, callback func(int64, int64)) *ProgressReader {
+	reader := &ProgressReader{Reader: source, OnProgress: callback, Total: total, quit: make(chan struct{})}
+	if callback != nil {
+		go reader.Start()
 	}
-	if onProgress != nil {
-		go p.Start()
-	}
-
-	return &p
+	return reader
 }
-
-func (p *ProgressReader) Close() {
-	close(p.quit)
+func (r *ProgressReader) Read(dst []byte) (n int, err error) {
+	n, err = r.Reader.Read(dst)
+	r.Current.Add(int64(n))
+	return
 }
-
-func (p *ProgressReader) Start() {
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
-
+func (r *ProgressReader) Close() { close(r.quit) }
+func (r *ProgressReader) Start() {
+	interval := time.NewTicker(time.Second / 10)
+	defer interval.Stop()
+	report := func() { r.OnProgress(r.Current.Load(), r.Total) }
 	for {
 		select {
-		case <-ticker.C:
-			p.OnProgress(p.Current.Load(), p.Total)
-		case <-p.quit:
-			p.OnProgress(p.Current.Load(), p.Total)
+		case <-r.quit:
+			report()
 			return
+		case <-interval.C:
+			report()
 		}
 	}
-}
-
-func (p *ProgressReader) Read(b []byte) (int, error) {
-	n, err := p.Reader.Read(b)
-	p.Current.Add(int64(n))
-	return n, err
 }

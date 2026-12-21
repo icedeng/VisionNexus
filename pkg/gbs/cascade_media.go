@@ -15,10 +15,10 @@ import (
 
 	"github.com/icedeng/VisionNexus/internal/core/ipc"
 	"github.com/icedeng/VisionNexus/internal/core/sms"
+	sdp "github.com/icedeng/VisionNexus/pkg/gbs/internal/sdp"
 	"github.com/icedeng/VisionNexus/pkg/gbs/sip"
 	"github.com/icedeng/VisionNexus/pkg/zlm"
 	"github.com/ixugo/goddd/pkg/orm"
-	sdp "github.com/panjjo/gosdp"
 )
 
 const (
@@ -508,6 +508,20 @@ func (g *GB28181API) sipInviteCascade(ctx *sip.Context, callID string, worker *c
 			return
 		}
 	}
+	// 先核对下级实际路径，避免在拒绝会话前已向上级转发媒体。
+	response := sip.NewResponseFromRequest("", ctx.Request, http.StatusOK, "OK", nil)
+	response.AppendHeader(&sip.ContentTypeSDP)
+	if contact := worker.contactAddress(); contact != nil {
+		response.AppendHeader(&sip.ContactHeader{DisplayName: contact.DisplayName, Address: contact.URI.Clone(), Params: contact.Params.Clone()})
+	}
+	version := sip.XGBVer(worker.protocolVersion())
+	response.AppendHeader(&version)
+	if err := appendCascadeRoutePath(response, worker, source.stream.Resp, offer.PreferredPath); err != nil {
+		// 此时引用尚未移交会话，仅释放本次取得的下级源。
+		g.releaseCascadeSource(source, false)
+		fail(http.StatusBadGateway, err)
+		return
+	}
 	if !g.attachCascadeSource(session, source, mediaServer) {
 		return
 	}
@@ -605,17 +619,7 @@ func (g *GB28181API) sipInviteCascade(ctx *sip.Context, callID string, worker *c
 		fail(http.StatusInternalServerError, err)
 		return
 	}
-	response := sip.NewResponseFromRequest("", ctx.Request, http.StatusOK, "OK", answer)
-	response.AppendHeader(&sip.ContentTypeSDP)
-	if contact := worker.contactAddress(); contact != nil {
-		response.AppendHeader(&sip.ContactHeader{DisplayName: contact.DisplayName, Address: contact.URI.Clone(), Params: contact.Params.Clone()})
-	}
-	version := sip.XGBVer(worker.protocolVersion())
-	response.AppendHeader(&version)
-	if err := appendCascadeRoutePath(response, worker, source.stream.Resp, offer.PreferredPath); err != nil {
-		fail(http.StatusBadGateway, err)
-		return
-	}
+	response.SetBody(answer, true)
 	dialog.mu.Lock()
 	if dialog.Cancelled || sessionCtx.Err() != nil {
 		dialog.mu.Unlock()
@@ -1602,7 +1606,7 @@ func buildCascadeSDPAnswer(localID string, server *sms.MediaServer, offer *casca
 	if err := validateGBMediaDescriptionForVersion(mediaDescription, offer.Version); err != nil {
 		return nil, fmt.Errorf("invalid cascade source media description: %w", err)
 	}
-	body := message.Append(nil).AppendTo(nil)
+	body := message.Encode()
 	body = append(body, "f="...)
 	body = append(body, mediaDescription...)
 	return append(body, '\r', '\n'), nil
@@ -1651,7 +1655,7 @@ func buildCascadeDirectTCPSDPAnswer(localID string, offer *cascadeVideoOffer, ad
 	if err := validateGBMediaDescriptionForVersion(mediaDescription, offer.Version); err != nil {
 		return nil, fmt.Errorf("invalid cascade direct TCP source media description: %w", err)
 	}
-	body := message.Append(nil).AppendTo(nil)
+	body := message.Encode()
 	body = append(body, "f="...)
 	body = append(body, mediaDescription...)
 	return append(body, '\r', '\n'), nil

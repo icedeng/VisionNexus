@@ -15,9 +15,6 @@ import (
 	"github.com/ixugo/goddd/pkg/ws"
 )
 
-// wsHub 全局 WebSocket Hub 实例，供各模块广播告警
-var wsHub *adminSockets
-
 // 每个会话代次使用独立 Hub，关闭整个旧 Hub 也会拦住正在握手的旧连接。
 type adminSockets struct {
 	mu     sync.RWMutex
@@ -60,57 +57,34 @@ func (s *adminSockets) Close() {
 	}
 }
 
-// broadcastWarn 向所有已认证的 WebSocket 客户端广播一条通用警告通知
-func broadcastWarn(msg string) {
-	if wsHub == nil {
-		return
+func (s *adminSockets) deviceNotice(kind string) func(string, string, string) {
+	return func(message, id, name string) {
+		fields := map[string]string{"device_id": id, "name": name, "msg": message}
+		s.Broadcast(ws.NewMessage(kind, fields))
 	}
-	wsHub.Broadcast(ws.NewMessage("warn", map[string]string{"msg": msg}))
 }
-
-// broadcastIPCWarn 向所有已认证的 WebSocket 客户端广播一条设备相关警告通知
-func broadcastIPCWarn(msg, deviceID, name string) {
-	if wsHub == nil {
-		return
-	}
-	wsHub.Broadcast(ws.NewMessage("ipc_warn", map[string]string{"msg": msg, "device_id": deviceID, "name": name}))
-}
-
-// broadcastIPCInfo 向所有已认证的 WebSocket 客户端广播一条设备相关信息通知
-func broadcastIPCInfo(msg, deviceID, name string) {
-	if wsHub == nil {
-		return
-	}
-	wsHub.Broadcast(ws.NewMessage("ipc_info", map[string]string{"msg": msg, "device_id": deviceID, "name": name}))
-}
-
-// registerWS 注册 WebSocket 路由并初始化 Hub
 func registerWS(r *gin.Engine, uc *Usecase) {
-	sockets := uc.UserAPI.sockets
-	sockets.create = func() ws.Huber { return newAdminHub(uc) }
-	sockets.reset()
-	r.GET("/ws", func(c *gin.Context) { sockets.ServeHTTP(c.Writer, c.Request) })
-	wsHub = sockets
-	notify.SetWarnFunc(broadcastWarn)
-	notify.SetIPCWarnFunc(broadcastIPCWarn)
-	notify.SetIPCInfoFunc(broadcastIPCInfo)
+	sessions := uc.UserAPI.sockets
+	sessions.create = func() ws.Huber { return newAdminHub(uc) }
+	sessions.reset()
+	r.GET("/ws", gin.WrapH(sessions))
+	notify.SetWarnFunc(func(message string) { sessions.Broadcast(ws.NewMessage("warn", map[string]string{"msg": message})) })
+	notify.SetIPCWarnFunc(sessions.deviceNotice("ipc_warn"))
+	notify.SetIPCInfoFunc(sessions.deviceNotice("ipc_info"))
 }
-
 func newAdminHub(uc *Usecase) ws.Huber {
-	hub := ws.NewHub(func(c *ws.Config) {
-		c.MaxConnections = 128
-	})
-
+	hub := ws.NewHub(func(options *ws.Config) { options.MaxConnections = 128 })
 	hub.SetAuthHandler(func(message ws.Message) (string, error) {
-		var data struct {
+		data := struct {
 			Token string `json:"token"`
-		}
-		if err := json.Unmarshal(message.Data(), &data); err != nil {
+		}{}
+		switch {
+		case json.Unmarshal(message.Data(), &data) != nil:
 			return "", fmt.Errorf("invalid auth message")
-		}
-		if data.Token == "" {
+		case len(data.Token) == 0:
 			return "", fmt.Errorf("token is empty")
 		}
+
 		claims, err := web.ParseToken(data.Token, uc.Conf.Server.HTTP.JwtSecret)
 		if err != nil {
 			return "", fmt.Errorf("invalid token")

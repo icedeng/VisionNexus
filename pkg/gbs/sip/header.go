@@ -1,114 +1,65 @@
 package sip
 
 import (
-	"bytes"
+	"cmp"
 	"fmt"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 )
 
-// HeadersBuilder HeadersBuilder
+// HeadersBuilder 按发送顺序组装请求头，地址单独复制，Via 由调用方与构造器共享。
 type HeadersBuilder struct {
-	protocol        string
-	protocolVersion string
-	host            string
-	transport       string
-
-	contentType *ContentType
-	method      string
+	host        string
+	via         ViaHeader
 	from        *FromHeader
 	to          *ToHeader
 	contact     *ContactHeader
-	via         ViaHeader
-	cseq        *CSeq
 	callID      *CallID
-	generic     map[string]Header
+	cseq        *CSeq
+	contentType *ContentType
 	userAgent   *UserAgentHeader
 	maxForwards *MaxForwards
 	allow       *AllowHeader
 	supported   *SupportedHeader
 	XGBVer      *XGBVer
-	// recipient *URI
 }
 
 const defaultMaxForwards = MaxForwards(70)
 
-// NewHeaderBuilder NewHeaderBuilder
 func NewHeaderBuilder() *HeadersBuilder {
-	callID := CallID(RandString(32))
-	maxForwards := defaultMaxForwards
-	userAgent := UserAgentHeader("VisionNexus")
-	return &HeadersBuilder{
-		protocol:        "SIP",
-		protocolVersion: "2.0",
-		transport:       "UDP",
-		cseq:            &CSeq{SeqNo: 1},
-		callID:          &callID,
-		via:             make(ViaHeader, 0),
-		userAgent:       &userAgent,
-		maxForwards:     &maxForwards,
-		generic:         make(map[string]Header),
-		allow:           defaultAllowMethods,
-		supported:       &SupportedHeader{Options: []string{}},
-	}
+	id, agent, limit := CallID(RandString(32)), UserAgentHeader("VisionNexus"), defaultMaxForwards
+	return &HeadersBuilder{callID: &id, userAgent: &agent, maxForwards: &limit,
+		cseq: &CSeq{SeqNo: 1}, allow: defaultAllowMethods, supported: &SupportedHeader{Options: []string{}}, via: ViaHeader{}}
 }
 
-// Build Build
 func (hb *HeadersBuilder) Build() []Header {
-	hdrs := make([]Header, 0)
-	if hb.supported != nil && len(hb.supported.Options) > 0 {
-		hdrs = append(hdrs, hb.supported)
+	fields := make([]Header, 0, 12)
+	// 可选字段在转为 Header 前判断具体指针，避免逐项反射。
+	optional := func(present bool, field Header) {
+		if present {
+			fields = append(fields, field)
+		}
 	}
-	if hb.allow != nil {
-		hdrs = append(hdrs, hb.allow)
+	optional(hb.supported != nil && len(hb.supported.Options) > 0, hb.supported)
+	optional(hb.allow != nil, hb.allow)
+	if len(hb.via) > 0 {
+		fields = append(fields, slices.Clone(hb.via))
 	}
-	// if hb.route != nil {
-	// 	hdrs = append(hdrs, hb.route)
-	// }
-	if len(hb.via) != 0 {
-		via := make(ViaHeader, 0)
-		via = append(via, hb.via...)
-		hdrs = append(hdrs, via)
-	}
-
-	hdrs = append(hdrs, hb.cseq, hb.from, hb.to, hb.callID)
-
-	if hb.contact != nil {
-		hdrs = append(hdrs, hb.contact)
-	}
-	if hb.maxForwards != nil {
-		hdrs = append(hdrs, hb.maxForwards)
-	}
-	// if hb.expires != nil {
-	// 	hdrs = append(hdrs, hb.expires)
-	// }
-
-	// if hb.accept != nil {
-	// 	hdrs = append(hdrs, hb.accept)
-	// }
-	if hb.userAgent != nil {
-		hdrs = append(hdrs, hb.userAgent)
-	}
-	if hb.contentType != nil {
-		hdrs = append(hdrs, hb.contentType)
-	}
-	if hb.XGBVer != nil {
-		hdrs = append(hdrs, hb.XGBVer)
-	}
-
-	// for _, header := range hb.generic {
-	// 	hdrs = append(hdrs, header)
-	// }
-	return hdrs
+	// 必选字段保持原位置，后续 AppendHeader 负责过滤尚未设置的值。
+	fields = append(fields, hb.cseq, hb.from, hb.to, hb.callID)
+	optional(hb.contact != nil, hb.contact)
+	optional(hb.maxForwards != nil, hb.maxForwards)
+	optional(hb.userAgent != nil, hb.userAgent)
+	optional(hb.contentType != nil, hb.contentType)
+	optional(hb.XGBVer != nil, hb.XGBVer)
+	return fields
 }
 
-func (hb *HeadersBuilder) SetXGBVer() *HeadersBuilder {
-	s := XGBVer("3.0")
-	hb.XGBVer = &s
-	return hb
-}
+func (hb *HeadersBuilder) SetXGBVer() *HeadersBuilder { return hb.SetXGBVerValue("3.0") }
 
-// SetXGBVerValue 设置 X-GB-Ver，支持附录 I 定义的 1.0/1.1/2.0/3.0。
+// SetXGBVerValue 支持附录 I 的四种协议档案。
 func (hb *HeadersBuilder) SetXGBVerValue(ver string) *HeadersBuilder {
 	v := strings.TrimSpace(ver)
 	if v == "" {
@@ -120,154 +71,103 @@ func (hb *HeadersBuilder) SetXGBVerValue(ver string) *HeadersBuilder {
 	return hb
 }
 
-// SetMethod SetMethod
 func (hb *HeadersBuilder) SetMethod(method string) *HeadersBuilder {
-	hb.method = method
 	hb.cseq.MethodName = method
-
 	return hb
 }
 
-// SetSeqNo SetSeqNo
-func (hb *HeadersBuilder) SetSeqNo(seqNo uint) *HeadersBuilder {
-	hb.cseq.SeqNo = uint32(seqNo)
+func (hb *HeadersBuilder) SetSeqNo(seq uint) *HeadersBuilder {
+	hb.cseq.SeqNo = uint32(seq)
 	return hb
 }
 
-// SetFrom FromHeader
-func (hb *HeadersBuilder) SetFrom(address *Address) *HeadersBuilder {
-	if address == nil || address.URI == nil {
-		return hb
+func (hb *HeadersBuilder) prepareAddress(src *Address) *addressField {
+	if src == nil || src.URI == nil {
+		return nil
 	}
-	address = address.Clone()
-	if address.URI.Host() == "" {
-		address.URI.SetHost(hb.host)
+	field := src.cloneField()
+	if field.Address.Host() == "" {
+		field.Address.SetHost(hb.host)
 	}
-	if address.Params == nil {
-		address.Params = NewParams()
-	}
-	if _, ok := address.Params.Get("tag"); !ok {
-		address.Params.Add("tag", String{Str: RandString(32)})
-	}
-
-	hb.from = &FromHeader{
-		DisplayName: address.DisplayName,
-		Address:     address.URI,
-		Params:      address.Params,
-	}
-
-	return hb
+	return &field
 }
 
-// SetTo ToHeader
-func (hb *HeadersBuilder) SetTo(address *Address) *HeadersBuilder {
-	if address == nil || address.URI == nil {
-		return hb
-	}
-	address = address.Clone()
-	if address.URI.Host() == "" {
-		address.URI.SetHost(hb.host)
-	}
-	hb.to = &ToHeader{
-		DisplayName: address.DisplayName,
-		Address:     address.URI,
-		// Params:      address.Params,
+func (hb *HeadersBuilder) SetFrom(src *Address) *HeadersBuilder {
+	if a := hb.prepareAddress(src); a != nil {
+		if a.Params == nil {
+			a.Params = NewParams()
+		}
+		if !a.Params.Has("tag") {
+			a.Params.Add("tag", String{Str: RandString(32)})
+		}
+		hb.from = (*FromHeader)(a)
 	}
 	return hb
 }
 
-// SetTo ToHeader
-func (hb *HeadersBuilder) SetToWithParam(address *Address) *HeadersBuilder {
-	if address == nil || address.URI == nil {
-		return hb
-	}
-	address = address.Clone()
-	if address.URI.Host() == "" {
-		address.URI.SetHost(hb.host)
-	}
-	hb.to = &ToHeader{
-		DisplayName: address.DisplayName,
-		Address:     address.URI,
-		Params:      address.Params,
+func (hb *HeadersBuilder) SetTo(src *Address) *HeadersBuilder { return hb.setRecipient(src, false) }
+func (hb *HeadersBuilder) SetToWithParam(src *Address) *HeadersBuilder {
+	return hb.setRecipient(src, true)
+}
+
+func (hb *HeadersBuilder) setRecipient(src *Address, keepParams bool) *HeadersBuilder {
+	if a := hb.prepareAddress(src); a != nil {
+		if !keepParams {
+			a.Params = nil
+		}
+		hb.to = (*ToHeader)(a)
 	}
 	return hb
 }
 
-// SetContact SetContact
-func (hb *HeadersBuilder) SetContact(address *Address) *HeadersBuilder {
-	if address == nil || address.URI == nil {
-		return hb
+func (hb *HeadersBuilder) SetContact(src *Address) *HeadersBuilder {
+	if a := hb.prepareAddress(src); a != nil {
+		hb.contact = (*ContactHeader)(a)
 	}
-	address = address.Clone()
-	if address.URI.Host() == "" {
-		address.URI.SetHost(hb.host)
-	}
-
-	hb.contact = &ContactHeader{
-		DisplayName: address.DisplayName,
-		Address:     address.URI,
-		Params:      address.Params,
-	}
-
 	return hb
 }
 
-// AddVia AddVia
-func (hb *HeadersBuilder) AddVia(via *ViaHop) *HeadersBuilder {
-	if via == nil {
-		return hb
+func (hb *HeadersBuilder) AddVia(hop *ViaHop) *HeadersBuilder {
+	if hop != nil {
+		hop.ProtocolName = cmp.Or(hop.ProtocolName, "SIP")
+		hop.ProtocolVersion = cmp.Or(hop.ProtocolVersion, "2.0")
+		hop.Transport = cmp.Or(hop.Transport, "UDP")
+		hop.Host = cmp.Or(hop.Host, hb.host)
+		if hop.Params == nil {
+			hop.Params = NewParams()
+		}
+		hb.via = append(hb.via, hop)
 	}
-	if via.ProtocolName == "" {
-		via.ProtocolName = hb.protocol
-	}
-	if via.ProtocolVersion == "" {
-		via.ProtocolVersion = hb.protocolVersion
-	}
-	if via.Transport == "" {
-		via.Transport = hb.transport
-	}
-	if via.Host == "" {
-		via.Host = hb.host
-	}
-	if via.Params == nil {
-		via.Params = NewParams()
-	}
-
-	hb.via = append(hb.via, via)
-
 	return hb
 }
 
-// SetContentType SetContentType
-func (hb *HeadersBuilder) SetContentType(contentType *ContentType) *HeadersBuilder {
-	hb.contentType = contentType
+func (hb *HeadersBuilder) SetContentType(value *ContentType) *HeadersBuilder {
+	hb.contentType = value
 	return hb
 }
 
-// SetCallID SetCallID
-func (hb *HeadersBuilder) SetCallID(callID *CallID) *HeadersBuilder {
-	if callID != nil {
-		hb.callID = callID
+func (hb *HeadersBuilder) SetCallID(value *CallID) *HeadersBuilder {
+	if value != nil {
+		hb.callID = value
 	}
-
 	return hb
 }
 
-// Params Generic list of parameters on a header.
+// Params 既保留线上字段的顺序和拼写，又支持不区分大小写的查找。
 type Params interface {
-	Get(key string) (MaybeString, bool)
-	Add(key string, val MaybeString) Params
-	Clone() Params
-	Equals(params any) bool
-	ToString(sep uint8) string
-	String() string
-	Length() int
 	Items() map[string]MaybeString
 	Keys() []string
-	Has(key string) bool
+	Length() int
+	Has(string) bool
+	Get(string) (MaybeString, bool)
+	Add(string, MaybeString) Params
+	Clone() Params
+	Equals(any) bool
+	String() string
+	ToString(byte) string
 }
 
-// Address Address
+// Address 组合显示名、目标 URI 和独立的头参数。
 type Address struct {
 	DisplayName MaybeString
 	URI         *URI
@@ -275,154 +175,109 @@ type Address struct {
 }
 
 func (addr Address) String() string {
-	return fmt.Sprintf("%s %s", addr.URI.String(), addr.Params.String())
+	return addr.URI.String() + " " + addr.Params.String()
 }
 
-// Clone Clone
 func (addr *Address) Clone() *Address {
-	var name MaybeString
-	var uri *URI
-	var params Params
+	field := addr.cloneField()
+	return &Address{DisplayName: field.DisplayName, URI: field.Address, Params: field.Params}
+}
 
+// 构造地址头时直接填充目标字段，保留独立 URI、头参数及显示名快照。
+func (addr *Address) cloneField() addressField {
+	out := addressField{Address: addr.URI.Clone(), Params: copyParams(addr.Params, nil)}
 	if addr.DisplayName != nil {
-		name = String{Str: addr.DisplayName.String()}
+		out.DisplayName = String{Str: addr.DisplayName.String()}
 	}
-	if addr.URI != nil {
-		uri = addr.URI.Clone()
-	}
-	if addr.Params != nil {
-		params = addr.Params.Clone()
-	}
-
-	return &Address{
-		DisplayName: name,
-		URI:         uri,
-		Params:      params,
-	}
+	return out
 }
 
-// NewAddressFromFromHeader NewAddressFromFromHeader
+// URI 和对话请求需要可写的空参数，其他地址头与 Via 保留缺省状态。
+// 调用方提供的 Params 自行决定复制结果，包括带具体类型的 nil。
+func copyParams(src Params, whenAbsent func() Params) Params {
+	if src != nil {
+		return src.Clone()
+	}
+	if whenAbsent != nil {
+		return whenAbsent()
+	}
+	return nil
+}
+
 func NewAddressFromFromHeader(from *FromHeader) *Address {
-	addr := &Address{
-		DisplayName: from.DisplayName,
-	}
-	if from.Address != nil {
-		addr.URI = from.Address.Clone()
-	}
-	if from.Params != nil {
-		addr.Params = from.Params.Clone()
-	}
-
-	return addr
+	return &Address{DisplayName: from.DisplayName, URI: from.Address.Clone(), Params: copyParams(from.Params, nil)}
 }
 
-// Header is a single SIP header.
+// Header 公开的报文头接口。
 type Header interface {
-	// Name returns header name.
+	fmt.Stringer
 	Name() string
-	// Clone returns copy of header struct.
+	Equals(any) bool
 	Clone() Header
-	String() string
-	Equals(other any) bool
 }
 
-// headers is a struct with methods to work with SIP headers.
 type headers struct {
-	// The logical SIP headers attached to this message.
-	headers map[string][]Header
-	// The order the headers should be displayed in.
 	headerOrder []string
+	headers     map[string][]Header
 }
 
-// CopyHeaders Copy all headers of one type from one message to another.
-// Appending to any headers that were already there.
 func CopyHeaders(name string, from, to Message) {
-	name = strings.ToLower(name)
-	for _, h := range from.GetHeaders(name) {
-		if h == nil {
-			continue
-		}
-		if cloned := h.Clone(); cloned != nil {
-			to.AppendHeader(cloned)
+	for _, field := range from.GetHeaders(strings.ToLower(name)) {
+		if field != nil {
+			if value := field.Clone(); value != nil {
+				to.AppendHeader(value)
+			}
 		}
 	}
 }
 
-func newHeaders(hdrs []Header) *headers {
-	hs := new(headers)
-	hs.headers = make(map[string][]Header)
-	hs.headerOrder = make([]string, 0)
-	for _, header := range hdrs {
-		hs.AppendHeader(header)
+func newHeaders(fields []Header) *headers {
+	h := &headers{headers: make(map[string][]Header), headerOrder: []string{}}
+	for _, field := range fields {
+		h.AppendHeader(field)
 	}
-	return hs
+	return h
 }
 
-// Via Via
-func (hs *headers) Via() (ViaHeader, bool) {
-	hdrs := hs.GetHeaders("Via")
-	if len(hdrs) == 0 {
-		return nil, false
+func firstHeader[T Header](h *headers, name string) (T, bool) {
+	fields := h.GetHeaders(name)
+	if len(fields) == 0 {
+		var zero T
+		return zero, false
 	}
-	via, ok := (hdrs[0]).(ViaHeader)
-	if !ok {
-		return nil, false
-	}
-
-	return via, true
+	value, ok := fields[0].(T)
+	return value, ok
 }
 
-// ViaHop ViaHop
-func (hs *headers) ViaHop() (*ViaHop, bool) {
-	via, ok := hs.Via()
-	if !ok {
+func (h *headers) Via() (ViaHeader, bool) { return firstHeader[ViaHeader](h, "Via") }
+func (h *headers) ViaHop() (*ViaHop, bool) {
+	chain, _ := h.Via()
+	if len(chain) == 0 {
 		return nil, false
 	}
-	hops := []*ViaHop(via)
-	if len(hops) == 0 {
-		return nil, false
-	}
-
-	return hops[0], true
+	return chain[0], true
 }
-
-func (hs *headers) CallID() (*CallID, bool) {
-	hdrs := hs.GetHeaders("Call-ID")
-	if len(hdrs) == 0 {
-		return nil, false
-	}
-	callID, ok := hdrs[0].(*CallID)
-	if !ok {
-		return nil, false
-	}
-	return callID, true
+func (h *headers) CallID() (*CallID, bool)         { return firstHeader[*CallID](h, "Call-ID") }
+func (h *headers) CSeq() (*CSeq, bool)             { return firstHeader[*CSeq](h, "CSeq") }
+func (h *headers) Contact() (*ContactHeader, bool) { return firstHeader[*ContactHeader](h, "Contact") }
+func (h *headers) ContentLength() (*ContentLength, bool) {
+	return firstHeader[*ContentLength](h, "Content-Length")
 }
-
-// CSeq  CSeq
-func (hs *headers) CSeq() (*CSeq, bool) {
-	hdrs := hs.GetHeaders("CSeq")
-	if len(hdrs) == 0 {
-		return nil, false
-	}
-	cseq, ok := hdrs[0].(*CSeq)
-	if !ok {
-		return nil, false
-	}
-	return cseq, true
+func (h *headers) ContentType() (*ContentType, bool) {
+	return firstHeader[*ContentType](h, "Content-Type")
 }
+func (h *headers) From() (*FromHeader, bool) { return firstHeader[*FromHeader](h, "From") }
+func (h *headers) To() (*ToHeader, bool)     { return firstHeader[*ToHeader](h, "To") }
 
-// AppendHeader Add the given header.
-func (hs *headers) AppendHeader(header Header) {
-	if isNilInterfaceValue(header) {
+func (h *headers) AppendHeader(field Header) {
+	if isNilInterfaceValue(field) {
 		return
 	}
-	name := strings.ToLower(header.Name())
-	if _, ok := hs.headers[name]; ok {
-		hs.headers[name] = append(hs.headers[name], header)
-	} else {
-		hs.headers[name] = []Header{header}
-		hs.headerOrder = append(hs.headerOrder, name)
+	key := strings.ToLower(field.Name())
+	if _, exists := h.headers[key]; !exists {
+		h.headerOrder = append(h.headerOrder, key)
 	}
+	h.headers[key] = append(h.headers[key], field)
 }
 
 func isNilInterfaceValue(value any) bool {
@@ -438,149 +293,61 @@ func isNilInterfaceValue(value any) bool {
 	}
 }
 
-func (hs headers) String() string {
-	buffer := bytes.Buffer{}
-	// Construct each header in turn and add it to the message.
-	for typeIdx, name := range hs.headerOrder {
-		headers := hs.headers[name]
-		for idx, header := range headers {
-			buffer.WriteString(header.String())
-			if typeIdx < len(hs.headerOrder) || idx < len(headers) {
-				buffer.WriteString("\r\n")
-			}
+func (h headers) String() string {
+	var b strings.Builder
+	for _, key := range h.headerOrder {
+		for _, field := range h.headers[key] {
+			b.WriteString(field.String())
+			b.WriteString("\r\n")
 		}
 	}
-	return buffer.String()
+	return b.String()
 }
 
-func (hs *headers) GetHeaders(name string) []Header {
-	name = strings.ToLower(name)
-	if hs.headers == nil {
-		hs.headers = map[string][]Header{}
-		hs.headerOrder = []string{}
+func (h *headers) GetHeaders(name string) []Header {
+	if h.headers == nil {
+		*h = *newHeaders(nil)
 	}
-	if headers, ok := hs.headers[name]; ok {
-		return headers
+	if fields, ok := h.headers[strings.ToLower(name)]; ok {
+		return fields
 	}
-
 	return []Header{}
 }
 
-func (hs *headers) Contact() (*ContactHeader, bool) {
-	hdrs := hs.GetHeaders("Contact")
-	if len(hdrs) == 0 {
-		return nil, false
+func (h *headers) Headers() []Header {
+	out := make([]Header, 0, len(h.headerOrder))
+	for _, key := range h.headerOrder {
+		out = append(out, h.headers[key]...)
 	}
-	contactHeader, ok := hdrs[0].(*ContactHeader)
-	if !ok {
-		return nil, false
-	}
-	return contactHeader, true
+	return out
 }
 
-func (hs *headers) ContentLength() (*ContentLength, bool) {
-	hdrs := hs.GetHeaders("Content-Length")
-	if len(hdrs) == 0 {
-		return nil, false
-	}
-	contentLength, ok := hdrs[0].(*ContentLength)
-	if !ok {
-		return nil, false
-	}
-	return contentLength, true
-}
-
-func (hs *headers) ContentType() (*ContentType, bool) {
-	hdrs := hs.GetHeaders("Content-Type")
-	if len(hdrs) == 0 {
-		return nil, false
-	}
-	contentType, ok := hdrs[0].(*ContentType)
-	if !ok {
-		return nil, false
-	}
-	return contentType, true
-}
-
-func (hs *headers) From() (*FromHeader, bool) {
-	hdrs := hs.GetHeaders("From")
-	if len(hdrs) == 0 {
-		return nil, false
-	}
-	from, ok := hdrs[0].(*FromHeader)
-	if !ok {
-		return nil, false
-	}
-	return from, true
-}
-
-func (hs *headers) To() (*ToHeader, bool) {
-	hdrs := hs.GetHeaders("To")
-	if len(hdrs) == 0 {
-		return nil, false
-	}
-	to, ok := hdrs[0].(*ToHeader)
-	if !ok {
-		return nil, false
-	}
-	return to, true
-}
-
-// Gets some headers.
-func (hs *headers) Headers() []Header {
-	hdrs := make([]Header, 0)
-	for _, key := range hs.headerOrder {
-		hdrs = append(hdrs, hs.headers[key]...)
-	}
-
-	return hdrs
-}
-
-func (hs *headers) RemoveHeader(name string) {
-	name = strings.ToLower(name)
-	delete(hs.headers, name)
-	// update order slice
-	for idx, entry := range hs.headerOrder {
-		if entry == name {
-			hs.headerOrder = append(hs.headerOrder[:idx], hs.headerOrder[idx+1:]...)
-			break
-		}
+func (h *headers) RemoveHeader(name string) {
+	key := strings.ToLower(name)
+	delete(h.headers, key)
+	if i := slices.Index(h.headerOrder, key); i >= 0 {
+		h.headerOrder = slices.Delete(h.headerOrder, i, i+1)
 	}
 }
 
-// CloneHeaders returns all cloned headers in slice.
-func (hs *headers) CloneHeaders() []Header {
-	hdrs := make([]Header, 0)
-	for _, header := range hs.Headers() {
-		hdrs = append(hdrs, header.Clone())
+func (h *headers) CloneHeaders() []Header {
+	out := h.Headers()
+	for i := range out {
+		out[i] = out[i].Clone()
 	}
-
-	return hdrs
+	return out
 }
 
-// Params implementation.
 type headerParams struct {
-	params     map[string]MaybeString
 	paramOrder []string
+	params     map[string]MaybeString
 }
 
-// NewParams Create an empty set of parameters.
 func NewParams() Params {
-	return &headerParams{
-		params:     make(map[string]MaybeString),
-		paramOrder: []string{},
-	}
+	return &headerParams{paramOrder: []string{}, params: map[string]MaybeString{}}
 }
-
-// Returns the entire parameter map.
-func (params *headerParams) Items() map[string]MaybeString {
-	return params.params
-}
-
-// Returns a slice of keys, in order.
-func (params *headerParams) Keys() []string {
-	return params.paramOrder
-}
+func (p *headerParams) Keys() []string                { return p.paramOrder }
+func (p *headerParams) Items() map[string]MaybeString { return p.params }
 
 // Returns the requested parameter value.
 func (params *headerParams) Get(key string) (MaybeString, bool) {
@@ -603,170 +370,156 @@ func (params *headerParams) Get(key string) (MaybeString, bool) {
 	return value, found
 }
 
-// Put a new parameter.
-func (params *headerParams) Add(key string, val MaybeString) Params {
-	// Add param to order list if new.
-	if _, ok := params.params[key]; !ok {
-		params.paramOrder = append(params.paramOrder, key)
+func (p *headerParams) Add(name string, value MaybeString) Params {
+	_, exists := p.params[name]
+	p.params[name] = value
+	if !exists {
+		p.paramOrder = append(p.paramOrder, name)
 	}
-
-	// Set param value.
-	params.params[key] = val
-
-	// Return the params so calls can be chained.
-	return params
+	return p
 }
 
-func (params *headerParams) Has(key string) bool {
-	_, ok := params.Get(key)
-	return ok
-}
+func (p *headerParams) Has(name string) bool { _, ok := p.Get(name); return ok }
+func (p *headerParams) Length() int          { return len(p.params) }
+func (p *headerParams) String() string       { return p.ToString('&') }
 
-// Copy a list of params.
-func (params *headerParams) Clone() Params {
-	if params == nil {
-		var dup *headerParams
-		return dup
-	}
-
-	dup := NewParams()
-	for _, key := range params.Keys() {
-		if val, ok := params.params[key]; ok {
-			dup.Add(key, val)
+// Items 允许调用方修改映射，遍历时跳过已移除的键。
+func (p *headerParams) ordered(yield func(string, MaybeString) bool) {
+	for _, name := range p.paramOrder {
+		if value, ok := p.params[name]; ok && !yield(name, value) {
+			return
 		}
 	}
-
-	return dup
 }
 
-// Render params to a string.
-// Note that this does not escape special characters, this should already have been done before calling this method.
-func (params *headerParams) ToString(sep uint8) string {
-	if params == nil {
+func (p *headerParams) Clone() Params {
+	if p == nil {
+		return (*headerParams)(nil)
+	}
+	// Items 可独立增删，按仍可能存在的有序键数预分配，由 Add 合并重插的同名键。
+	size := min(len(p.paramOrder), len(p.params))
+	if size == 0 {
+		return NewParams()
+	}
+	out := &headerParams{
+		paramOrder: make([]string, 0, size),
+		params:     make(map[string]MaybeString, size),
+	}
+	for key, value := range p.ordered {
+		out.Add(key, value)
+	}
+	return out
+}
+
+func (p *headerParams) ToString(sep byte) string {
+	if p == nil {
 		return ""
 	}
-
-	var buffer bytes.Buffer
+	var b strings.Builder
 	first := true
-
-	for _, key := range params.Keys() {
-		val, ok := params.params[key]
-		if !ok {
-			continue
-		}
-
+	for name, value := range p.ordered {
 		if !first {
-			buffer.WriteString(fmt.Sprintf("%c", sep))
+			b.WriteRune(rune(sep))
 		}
 		first = false
-
-		buffer.WriteString(key)
-
-		if val, ok := val.(String); ok {
-			if strings.ContainsAny(val.String(), abnfWs) {
-				buffer.WriteString(fmt.Sprintf("=\"%s\"", val.String()))
+		b.WriteString(name)
+		if v, ok := value.(String); ok {
+			b.WriteByte('=')
+			if strings.ContainsAny(v.Str, abnfWs) {
+				b.WriteByte('"')
+				b.WriteString(v.Str)
+				b.WriteByte('"')
 			} else {
-				buffer.WriteString(fmt.Sprintf("=%s", val.String()))
+				b.WriteString(v.Str)
 			}
 		}
 	}
-
-	return buffer.String()
+	return b.String()
 }
 
-// String returns params joined with '&' char.
-func (params *headerParams) String() string {
-	if params == nil {
-		return ""
+// 参数顺序不影响相等性。左右任一方存在同名歧义时不能选择其中一个值。
+func (p *headerParams) Equals(value any) bool {
+	right, ok := value.(*headerParams)
+	if !ok || right == nil || p == nil || p == right {
+		return ok && p == right
 	}
-
-	return params.ToString('&')
-}
-
-// Returns number of params.
-func (params *headerParams) Length() int {
-	return len(params.params)
-}
-
-// Check if two maps of parameters are equal in the sense of having the same keys with the same values.
-// This does not rely on any ordering of the keys of the map in memory.
-func (params *headerParams) Equals(other any) bool {
-	q, ok := other.(*headerParams)
-	if !ok {
+	if len(p.params) != len(right.params) {
 		return false
 	}
-
-	if params == q {
-		return true
-	}
-	if params == nil && q != nil || params != nil && q == nil {
-		return false
-	}
-
-	if params.Length() == 0 && q.Length() == 0 {
-		return true
-	}
-
-	if params.Length() != q.Length() {
-		return false
-	}
-
-	matched := make(map[string]struct{}, params.Length())
-	for key, pVal := range params.Items() {
-		canonicalKey := strings.ToLower(key)
-		if _, duplicate := matched[canonicalKey]; duplicate {
+	seen := make(map[string]bool, len(p.params))
+	for name, expected := range p.params {
+		key := strings.ToLower(name)
+		if seen[key] {
 			return false
 		}
-		matched[canonicalKey] = struct{}{}
-		qVal, ok := q.Get(key)
-		if !ok {
-			return false
-		}
-		if pVal != qVal {
+		seen[key] = true
+		if actual, found := right.Get(name); !found || actual != expected {
 			return false
 		}
 	}
-
 	return true
 }
 
-// ==================   ContentLengthHeader   ================
+// 标量头保留原来的指针与值两种比较方式。
+func equalValue[T comparable](left *T, value any) bool {
+	switch right := value.(type) {
+	case T:
+		return left != nil && *left == right
+	case *T:
+		return left == right || (left != nil && right != nil && *left == *right)
+	default:
+		return false
+	}
+}
 
-// ContentLength ContentLength header
 type ContentLength uint32
 
-func (contentLength ContentLength) String() string {
-	return fmt.Sprintf("Content-Length: %d", int(contentLength))
-}
+func (*ContentLength) Name() string        { return "Content-Length" }
+func (h ContentLength) String() string     { return "Content-Length: " + strconv.FormatUint(uint64(h), 10) }
+func (h *ContentLength) Clone() Header     { return h }
+func (h *ContentLength) Equals(v any) bool { return equalValue(h, v) }
 
-// Name Name
-func (contentLength *ContentLength) Name() string { return "Content-Length" }
+type CallID string
 
-// Clone Clone
-func (contentLength *ContentLength) Clone() Header { return contentLength }
+func (*CallID) Name() string        { return "Call-ID" }
+func (h CallID) String() string     { return "Call-ID: " + string(h) }
+func (h *CallID) Clone() Header     { return h }
+func (h *CallID) Equals(v any) bool { return equalValue(h, v) }
 
-// Equals Equals
-func (contentLength *ContentLength) Equals(other any) bool {
-	if h, ok := other.(ContentLength); ok {
-		if contentLength == nil {
-			return false
-		}
+type ContentType string
 
-		return *contentLength == h
-	}
-	if h, ok := other.(*ContentLength); ok {
-		if contentLength == h {
-			return true
-		}
-		if contentLength == nil && h != nil || contentLength != nil && h == nil {
-			return false
-		}
+func (*ContentType) Name() string        { return "Content-Type" }
+func (h ContentType) String() string     { return "Content-Type: " + string(h) }
+func (h *ContentType) Clone() Header     { return h }
+func (h *ContentType) Equals(v any) bool { return equalValue(h, v) }
 
-		return *contentLength == *h
-	}
+type Accept string
 
-	return false
-}
+func (*Accept) Name() string        { return "Accept" }
+func (h Accept) String() string     { return "Accept: " + string(h) }
+func (h *Accept) Clone() Header     { return h }
+func (h *Accept) Equals(v any) bool { return equalValue(h, v) }
+
+type UserAgentHeader string
+
+func (*UserAgentHeader) Name() string        { return "User-Agent" }
+func (h UserAgentHeader) String() string     { return "User-Agent: " + string(h) }
+func (h *UserAgentHeader) Clone() Header     { return h }
+func (h *UserAgentHeader) Equals(v any) bool { return equalValue(h, v) }
+
+type Expires uint32
+
+func (*Expires) Name() string        { return "Expires" }
+func (h Expires) String() string     { return "Expires: " + strconv.FormatUint(uint64(h), 10) }
+func (h *Expires) Clone() Header     { return h }
+func (h *Expires) Equals(v any) bool { return equalValue(h, v) }
+
+type MaxForwards uint32
+
+func (*MaxForwards) Name() string        { return "Max-Forwards" }
+func (h MaxForwards) String() string     { return "Max-Forwards: " + strconv.FormatUint(uint64(h), 10) }
+func (h *MaxForwards) Clone() Header     { return h }
+func (h *MaxForwards) Equals(v any) bool { return equalValue(h, v) }
 
 // ==================   viaHeader   ================
 
@@ -774,674 +527,202 @@ func (contentLength *ContentLength) Equals(other any) bool {
 type ViaHeader []*ViaHop
 
 func (via ViaHeader) String() string {
-	var buffer bytes.Buffer
-	buffer.WriteString("Via: ")
-	for idx, hop := range via {
-		buffer.WriteString(hop.String())
-		if idx != len(via)-1 {
-			buffer.WriteString(", ")
+	var b strings.Builder
+	b.WriteString("Via: ")
+	for i, hop := range via {
+		if i > 0 {
+			b.WriteString(", ")
 		}
+		hop.writeVia(&b)
 	}
-
-	return buffer.String()
+	return b.String()
 }
 
-// Name Name
-func (via ViaHeader) Name() string { return "Via" }
+func (ViaHeader) Name() string { return "Via" }
 
-// Clone Clone
 func (via ViaHeader) Clone() Header {
 	if via == nil {
-		var newVie ViaHeader
-		return newVie
+		return ViaHeader(nil)
 	}
-
-	dup := make([]*ViaHop, 0, len(via))
-	for _, hop := range via {
-		dup = append(dup, hop.Clone())
+	out := make(ViaHeader, len(via))
+	for i := range via {
+		out[i] = via[i].Clone()
 	}
-	return ViaHeader(dup)
+	return out
 }
 
-// Equals Equals
 func (via ViaHeader) Equals(other any) bool {
-	if h, ok := other.(ViaHeader); ok {
-		if len(via) != len(h) {
-			return false
-		}
-
-		for i, hop := range via {
-			if !hop.Equals(h[i]) {
-				return false
-			}
-		}
-
-		return true
-	}
-
-	return false
+	right, ok := other.(ViaHeader)
+	return ok && slices.EqualFunc(via, right, func(a, b *ViaHop) bool { return a.Equals(b) })
 }
 
-// ViaHop A single component in a Via header.
-// Via headers are composed of several segments of the same structure, added by successive nodes in a routing chain.
+// ViaHop 记录一跳的协议、传输和发送端地址。省略端口与显式端口 0 分开处理。
 type ViaHop struct {
-	// E.g. 'SIP'.
-	ProtocolName string
-	// E.g. '2.0'.
+	ProtocolName    string
 	ProtocolVersion string
 	Transport       string
 	Host            string
-	// The port for this via hop. This is stored as a pointer type, since it is an optional field.
-	Port   *Port
-	Params Params
+	Port            *Port
+	Params          Params
 }
 
-// SentBy SentBy
 func (hop *ViaHop) SentBy() string {
-	var buf bytes.Buffer
-	buf.WriteString(formatSIPHost(hop.Host))
-	if hop.Port != nil {
-		buf.WriteString(fmt.Sprintf(":%d", *hop.Port))
+	host := formatSIPHost(hop.Host)
+	if hop.Port == nil {
+		return host
 	}
+	return host + ":" + hop.Port.String()
+}
 
-	return buf.String()
+func (hop *ViaHop) writeVia(b *strings.Builder) {
+	b.WriteString(hop.ProtocolName)
+	b.WriteByte('/')
+	b.WriteString(hop.ProtocolVersion)
+	b.WriteByte('/')
+	b.WriteString(hop.Transport)
+	b.WriteByte(' ')
+	b.WriteString(hop.SentBy())
+	if hop.Params != nil && hop.Params.Length() > 0 {
+		b.WriteByte(';')
+		b.WriteString(hop.Params.ToString(';'))
+	}
 }
 
 func (hop *ViaHop) String() string {
-	var buffer bytes.Buffer
-	buffer.WriteString(
-		fmt.Sprintf(
-			"%s/%s/%s %s",
-			hop.ProtocolName,
-			hop.ProtocolVersion,
-			hop.Transport,
-			formatSIPHost(hop.Host),
-		),
-	)
-	if hop.Port != nil {
-		buffer.WriteString(fmt.Sprintf(":%d", *hop.Port))
-	}
-
-	if hop.Params.Length() > 0 {
-		buffer.WriteString(";")
-		buffer.WriteString(hop.Params.ToString(';'))
-	}
-
-	return buffer.String()
+	var b strings.Builder
+	hop.writeVia(&b)
+	return b.String()
 }
 
-// Clone Return an exact copy of this ViaHop.
 func (hop *ViaHop) Clone() *ViaHop {
-	var newHop *ViaHop
 	if hop == nil {
-		return newHop
+		return nil
 	}
-
-	newHop = &ViaHop{
-		ProtocolName:    hop.ProtocolName,
-		ProtocolVersion: hop.ProtocolVersion,
-		Transport:       hop.Transport,
-		Host:            hop.Host,
-	}
-	if hop.Port != nil {
-		newHop.Port = hop.Port.Clone()
-	}
-	if hop.Params != nil {
-		newHop.Params = hop.Params.Clone()
-	}
-
-	return newHop
+	out := *hop
+	out.Port = hop.Port.Clone()
+	out.Params = copyParams(hop.Params, nil)
+	return &out
 }
 
-// Equals Equals
 func (hop *ViaHop) Equals(other any) bool {
-	if h, ok := other.(*ViaHop); ok {
-		if hop == h {
-			return true
-		}
-		if hop == nil && h != nil || hop != nil && h == nil {
-			return false
-		}
-
-		res := hop.ProtocolName == h.ProtocolName &&
-			hop.ProtocolVersion == h.ProtocolVersion &&
-			hop.Transport == h.Transport &&
-			hop.Host == h.Host &&
-			Uint16PtrEq((*uint16)(hop.Port), (*uint16)(h.Port))
-
-		if hop.Params != h.Params {
-			if hop.Params == nil {
-				res = res && h.Params == nil
-			} else {
-				res = res && hop.Params.Equals(h.Params)
-			}
-		}
-
-		return res
+	rhs, ok := other.(*ViaHop)
+	if !ok || hop == nil || rhs == nil {
+		return ok && hop == rhs
 	}
-
-	return false
-}
-
-// ==================   callidHeader   ================
-
-// CallID - 'Call-ID' header.
-type CallID string
-
-func (callId CallID) String() string {
-	return "Call-ID: " + string(callId)
-}
-
-// Name Name
-func (callId *CallID) Name() string { return "Call-ID" }
-
-// Clone Clone
-func (callId *CallID) Clone() Header {
-	return callId
-}
-
-// Equals Equals
-func (callId *CallID) Equals(other any) bool {
-	if h, ok := other.(CallID); ok {
-		if callId == nil {
-			return false
-		}
-
-		return *callId == h
+	if hop.Host != rhs.Host || !hop.Port.Equals(rhs.Port) || hop.Transport != rhs.Transport || hop.ProtocolName != rhs.ProtocolName || hop.ProtocolVersion != rhs.ProtocolVersion {
+		return false
 	}
-	if h, ok := other.(*CallID); ok {
-		if callId == h {
-			return true
-		}
-		if callId == nil && h != nil || callId != nil && h == nil {
-			return false
-		}
-
-		return *callId == *h
-	}
-
-	return false
+	return hop.Params == rhs.Params || (hop.Params != nil && hop.Params.Equals(rhs.Params))
 }
 
-// ==================   CSeqHeader   ================
-
-// CSeq CSeq
+// CSeq 由序号和方法共同标识。
 type CSeq struct {
 	SeqNo      uint32
 	MethodName string
 }
 
-func (cseq *CSeq) String() string {
-	return fmt.Sprintf("CSeq: %d %s", cseq.SeqNo, cseq.MethodName)
+func (*CSeq) Name() string { return "CSeq" }
+func (h *CSeq) String() string {
+	return "CSeq: " + strconv.FormatUint(uint64(h.SeqNo), 10) + " " + h.MethodName
+}
+func (h *CSeq) Clone() Header         { return cloneValue(h) }
+func (h *CSeq) Equals(other any) bool { return equalPointer(h, other) }
+
+func cloneValue[T any](src *T) *T {
+	if src == nil {
+		return nil
+	}
+	out := *src
+	return &out
 }
 
-// Name Name
-func (cseq *CSeq) Name() string { return "CSeq" }
-
-// Clone Clone
-func (cseq *CSeq) Clone() Header {
-	if cseq == nil {
-		var newCSeq *CSeq
-		return newCSeq
-	}
-
-	return &CSeq{
-		SeqNo:      cseq.SeqNo,
-		MethodName: cseq.MethodName,
-	}
+func equalPointer[T comparable](left *T, other any) bool {
+	right, ok := other.(*T)
+	return ok && (left == right || (left != nil && right != nil && *left == *right))
 }
 
-// Equals Equals
-func (cseq *CSeq) Equals(other any) bool {
-	if h, ok := other.(*CSeq); ok {
-		if cseq == h {
-			return true
-		}
-		if cseq == nil && h != nil || cseq != nil && h == nil {
-			return false
-		}
-
-		return cseq.SeqNo == h.SeqNo &&
-			cseq.MethodName == h.MethodName
-	}
-
-	return false
-}
-
-// ==================   toHeader   ================
-
-// ToHeader introduces SIP 'To' header
-type ToHeader struct {
-	// The display name from the header, may be omitted.
+// 具有显示名的三个头共用一种线上格式，各自保留独立类型。
+type addressField struct {
 	DisplayName MaybeString
 	Address     *URI
-	// Any parameters present in the header.
-	Params Params
+	Params      Params
 }
 
-func (to *ToHeader) String() string {
-	var buffer bytes.Buffer
-	buffer.WriteString("To: ")
-
-	if displayName, ok := to.DisplayName.(String); ok && displayName.String() != "" {
-		buffer.WriteString(fmt.Sprintf("\"%s\" ", displayName))
+func (a *addressField) render(name string) string {
+	var b strings.Builder
+	b.WriteString(name)
+	b.WriteString(": ")
+	if label, ok := a.DisplayName.(String); ok && label.Str != "" {
+		b.WriteByte('"')
+		b.WriteString(label.Str)
+		b.WriteString(`" `)
 	}
-
-	buffer.WriteString(fmt.Sprintf("<%s>", to.Address))
-
-	if to.Params != nil && to.Params.Length() > 0 {
-		buffer.WriteString(";")
-		buffer.WriteString(to.Params.ToString(';'))
+	b.WriteByte('<')
+	if a.Address == nil {
+		b.WriteString("<nil>")
+	} else {
+		b.WriteString(a.Address.String())
 	}
-
-	return buffer.String()
+	b.WriteByte('>')
+	if a.Params != nil && a.Params.Length() > 0 {
+		b.WriteByte(';')
+		b.WriteString(a.Params.ToString(';'))
+	}
+	return b.String()
 }
 
-// Name Name
-func (to *ToHeader) Name() string { return "To" }
-
-// Clone Copy the header.
-func (to *ToHeader) Clone() Header {
-	var newTo *ToHeader
-	if to == nil {
-		return newTo
+func (a *addressField) copy() *addressField {
+	if a == nil {
+		return nil
 	}
-
-	newTo = &ToHeader{
-		DisplayName: to.DisplayName,
-	}
-	if to.Address != nil {
-		newTo.Address = to.Address.Clone()
-	}
-	if to.Params != nil {
-		newTo.Params = to.Params.Clone()
-	}
-	return newTo
+	return &addressField{DisplayName: a.DisplayName, Address: a.Address.Clone(), Params: copyParams(a.Params, nil)}
 }
 
-// Equals Equals
-func (to *ToHeader) Equals(other any) bool {
-	if h, ok := other.(*ToHeader); ok {
-		if to == h {
-			return true
-		}
-		if to == nil && h != nil || to != nil && h == nil {
-			return false
-		}
-
-		res := true
-
-		if to.DisplayName != h.DisplayName {
-			if to.DisplayName == nil {
-				res = res && h.DisplayName == nil
-			} else {
-				res = res && to.DisplayName.Equals(h.DisplayName)
-			}
-		}
-
-		if to.Address != h.Address {
-			if to.Address == nil {
-				res = res && h.Address == nil
-			} else {
-				res = res && to.Address.Equals(h.Address)
-			}
-		}
-
-		if to.Params != h.Params {
-			if to.Params == nil {
-				res = res && h.Params == nil
-			} else {
-				res = res && to.Params.Equals(h.Params)
-			}
-		}
-
-		return res
+func (a *addressField) same(b *addressField) bool {
+	if a == b {
+		return true
 	}
-
-	return false
+	if a == nil || b == nil {
+		return false
+	}
+	if a.DisplayName != b.DisplayName && (a.DisplayName == nil || !a.DisplayName.Equals(b.DisplayName)) {
+		return false
+	}
+	if !a.Address.Equals(b.Address) {
+		return false
+	}
+	return a.Params == b.Params || (a.Params != nil && a.Params.Equals(b.Params))
 }
 
-// ==================   fromHeader   ================
+type ToHeader addressField
 
-// FromHeader FromHeader
-type FromHeader struct {
-	// The display name from the header, may be omitted.
-	DisplayName MaybeString
-
-	Address *URI
-
-	// Any parameters present in the header.
-	Params Params
+func (*ToHeader) Name() string     { return "To" }
+func (h *ToHeader) String() string { return (*addressField)(h).render(h.Name()) }
+func (h *ToHeader) Clone() Header  { return (*ToHeader)((*addressField)(h).copy()) }
+func (h *ToHeader) Equals(other any) bool {
+	rhs, ok := other.(*ToHeader)
+	return ok && (*addressField)(h).same((*addressField)(rhs))
 }
 
-func (from *FromHeader) String() string {
-	var buffer bytes.Buffer
-	buffer.WriteString("From: ")
+type FromHeader addressField
 
-	if displayName, ok := from.DisplayName.(String); ok && displayName.String() != "" {
-		buffer.WriteString(fmt.Sprintf("\"%s\" ", displayName))
-	}
-
-	buffer.WriteString(fmt.Sprintf("<%s>", from.Address))
-
-	if from.Params.Length() > 0 {
-		buffer.WriteString(";")
-		buffer.WriteString(from.Params.ToString(';'))
-	}
-
-	return buffer.String()
+func (*FromHeader) Name() string     { return "From" }
+func (h *FromHeader) String() string { return (*addressField)(h).render(h.Name()) }
+func (h *FromHeader) Clone() Header  { return (*FromHeader)((*addressField)(h).copy()) }
+func (h *FromHeader) Equals(other any) bool {
+	rhs, ok := other.(*FromHeader)
+	return ok && (*addressField)(h).same((*addressField)(rhs))
 }
 
-// Name Name
-func (from *FromHeader) Name() string { return "From" }
+type ContactHeader addressField
 
-// Clone Copy the header.
-func (from *FromHeader) Clone() Header {
-	var newFrom *FromHeader
-	if from == nil {
-		return newFrom
-	}
-
-	newFrom = &FromHeader{
-		DisplayName: from.DisplayName,
-	}
-	if from.Address != nil {
-		newFrom.Address = from.Address.Clone()
-	}
-	if from.Params != nil {
-		newFrom.Params = from.Params.Clone()
-	}
-
-	return newFrom
+func (*ContactHeader) Name() string     { return "Contact" }
+func (h *ContactHeader) String() string { return (*addressField)(h).render(h.Name()) }
+func (h *ContactHeader) Clone() Header  { return (*ContactHeader)((*addressField)(h).copy()) }
+func (h *ContactHeader) Equals(other any) bool {
+	rhs, ok := other.(*ContactHeader)
+	return ok && (*addressField)(h).same((*addressField)(rhs))
 }
-
-// Equals Equals
-func (from *FromHeader) Equals(other any) bool {
-	if h, ok := other.(*FromHeader); ok {
-		if from == h {
-			return true
-		}
-		if from == nil && h != nil || from != nil && h == nil {
-			return false
-		}
-
-		res := true
-
-		if from.DisplayName != h.DisplayName {
-			if from.DisplayName == nil {
-				res = res && h.DisplayName == nil
-			} else {
-				res = res && from.DisplayName.Equals(h.DisplayName)
-			}
-		}
-
-		if from.Address != h.Address {
-			if from.Address == nil {
-				res = res && h.Address == nil
-			} else {
-				res = res && from.Address.Equals(h.Address)
-			}
-		}
-
-		if from.Params != h.Params {
-			if from.Params == nil {
-				res = res && h.Params == nil
-			} else {
-				res = res && from.Params.Equals(h.Params)
-			}
-		}
-
-		return res
-	}
-
-	return false
-}
-
-// ==================   ContentTypeHeader   ================
-
-// ContentType ContentType
-type ContentType string
-
-func (ct ContentType) String() string { return "Content-Type: " + string(ct) }
-
-// Name Name
-func (ct *ContentType) Name() string { return "Content-Type" }
-
-// Clone Clone
-func (ct *ContentType) Clone() Header { return ct }
-
-// Equals Equals
-func (ct *ContentType) Equals(other any) bool {
-	if h, ok := other.(ContentType); ok {
-		if ct == nil {
-			return false
-		}
-
-		return *ct == h
-	}
-	if h, ok := other.(*ContentType); ok {
-		if ct == h {
-			return true
-		}
-		if ct == nil && h != nil || ct != nil && h == nil {
-			return false
-		}
-
-		return *ct == *h
-	}
-
-	return false
-}
-
-// ==================   ContactHeaderHeader   ================
-
-// ContactHeader ContactHeader
-type ContactHeader struct {
-	// The display name from the header, may be omitted.
-	DisplayName MaybeString
-	Address     *URI
-	// Any parameters present in the header.
-	Params Params
-}
-
-func (contact *ContactHeader) String() string {
-	var buffer bytes.Buffer
-	buffer.WriteString("Contact: ")
-
-	if displayName, ok := contact.DisplayName.(String); ok && displayName.String() != "" {
-		buffer.WriteString(fmt.Sprintf("\"%s\" ", displayName))
-	}
-
-	buffer.WriteString(fmt.Sprintf("<%s>", contact.Address.String()))
-
-	if (contact.Params != nil) && (contact.Params.Length() > 0) {
-		buffer.WriteString(";")
-		buffer.WriteString(contact.Params.ToString(';'))
-	}
-
-	return buffer.String()
-}
-
-// Name Name
-func (contact *ContactHeader) Name() string { return "Contact" }
-
-// Clone Copy the header.
-func (contact *ContactHeader) Clone() Header {
-	var newCnt *ContactHeader
-	if contact == nil {
-		return newCnt
-	}
-
-	newCnt = &ContactHeader{
-		DisplayName: contact.DisplayName,
-	}
-	if contact.Address != nil {
-		newCnt.Address = contact.Address.Clone()
-	}
-	if contact.Params != nil {
-		newCnt.Params = contact.Params.Clone()
-	}
-
-	return newCnt
-}
-
-// Equals Equals
-func (contact *ContactHeader) Equals(other any) bool {
-	if h, ok := other.(*ContactHeader); ok {
-		if contact == h {
-			return true
-		}
-		if contact == nil && h != nil || contact != nil && h == nil {
-			return false
-		}
-
-		res := true
-
-		if contact.DisplayName != h.DisplayName {
-			if contact.DisplayName == nil {
-				res = res && h.DisplayName == nil
-			} else {
-				res = res && contact.DisplayName.Equals(h.DisplayName)
-			}
-		}
-
-		if contact.Address != h.Address {
-			if contact.Address == nil {
-				res = res && h.Address == nil
-			} else {
-				res = res && contact.Address.Equals(h.Address)
-			}
-		}
-
-		if contact.Params != h.Params {
-			if contact.Params == nil {
-				res = res && h.Params == nil
-			} else {
-				res = res && contact.Params.Equals(h.Params)
-			}
-		}
-
-		return res
-	}
-
-	return false
-}
-
-// ==================   MaxForwardsHeader   ================
-
-// MaxForwards MaxForwards
-type MaxForwards uint32
-
-func (maxForwards MaxForwards) String() string {
-	return fmt.Sprintf("Max-Forwards: %d", int(maxForwards))
-}
-
-// Name Name
-func (maxForwards *MaxForwards) Name() string { return "Max-Forwards" }
-
-// Clone Clone
-func (maxForwards *MaxForwards) Clone() Header { return maxForwards }
-
-// Equals Equals
-func (maxForwards *MaxForwards) Equals(other any) bool {
-	if h, ok := other.(MaxForwards); ok {
-		if maxForwards == nil {
-			return false
-		}
-
-		return *maxForwards == h
-	}
-	if h, ok := other.(*MaxForwards); ok {
-		if maxForwards == h {
-			return true
-		}
-		if maxForwards == nil && h != nil || maxForwards != nil && h == nil {
-			return false
-		}
-
-		return *maxForwards == *h
-	}
-
-	return false
-}
-
-// ==================   ExpiresHeader   ================
-
-// Expires Expires
-type Expires uint32
-
-func (expires Expires) String() string {
-	return fmt.Sprintf("Expires: %d", uint32(expires))
-}
-
-// Name Name
-func (expires *Expires) Name() string { return "Expires" }
-
-// Clone clone
-func (expires *Expires) Clone() Header { return expires }
-
-// Equals Equals
-func (expires *Expires) Equals(other any) bool {
-	if h, ok := other.(Expires); ok {
-		if expires == nil {
-			return false
-		}
-
-		return *expires == h
-	}
-	if h, ok := other.(*Expires); ok {
-		if expires == h {
-			return true
-		}
-		if expires == nil && h != nil || expires != nil && h == nil {
-			return false
-		}
-
-		return *expires == *h
-	}
-
-	return false
-}
-
-// ==================   UserAgentHeaderHeader   ================
-
-// UserAgentHeader UserAgentHeader
-type UserAgentHeader string
-
-func (ua UserAgentHeader) String() string {
-	return "User-Agent: " + string(ua)
-}
-
-// Name Name
-func (ua *UserAgentHeader) Name() string { return "User-Agent" }
-
-// Clone clone
-func (ua *UserAgentHeader) Clone() Header { return ua }
-
-// Equals equals
-func (ua *UserAgentHeader) Equals(other any) bool {
-	if h, ok := other.(UserAgentHeader); ok {
-		if ua == nil {
-			return false
-		}
-
-		return *ua == h
-	}
-	if h, ok := other.(*UserAgentHeader); ok {
-		if ua == h {
-			return true
-		}
-		if ua == nil && h != nil || ua != nil && h == nil {
-			return false
-		}
-
-		return *ua == *h
-	}
-
-	return false
-}
-
-// ==================   AllowHeader   ================
 
 var defaultAllowMethods = &AllowHeader{
 	MethodInvite,
@@ -1456,217 +737,56 @@ var defaultAllowMethods = &AllowHeader{
 	MethodNotify,
 }
 
-// AllowHeader AllowHeader
 type AllowHeader []string
 
-func (allow AllowHeader) String() string {
-	parts := make([]string, 0)
-	for _, method := range allow {
-		parts = append(parts, string(method))
-	}
-
-	return fmt.Sprintf("Allow: %s", strings.Join(parts, ", "))
+func (AllowHeader) Name() string     { return "Allow" }
+func (a AllowHeader) String() string { return "Allow: " + strings.Join(a, ", ") }
+func (a AllowHeader) Clone() Header  { return slices.Clone(a) }
+func (a AllowHeader) Equals(v any) bool {
+	other, ok := v.(AllowHeader)
+	return ok && slices.Equal(a, other)
 }
 
-// Name Name
-func (allow AllowHeader) Name() string { return "Allow" }
+// 路由按经过代理的顺序编码，不对地址排序或去重。
+type RouteHeader struct{ Addresses []*URI }
+type RecordRouteHeader RouteHeader
 
-// Clone Clone
-func (allow AllowHeader) Clone() Header {
-	if allow == nil {
-		var newAllow AllowHeader
-		return newAllow
+func renderRoutes(name string, addresses []*URI) string {
+	var b strings.Builder
+	b.WriteString(name + ": ")
+	for i, u := range addresses {
+		if i != 0 {
+			b.WriteString(", ")
+		}
+		b.WriteByte('<')
+		b.WriteString(u.String())
+		b.WriteByte('>')
 	}
-
-	newAllow := make(AllowHeader, len(allow))
-	copy(newAllow, allow)
-
-	return newAllow
+	return b.String()
+}
+func (*RouteHeader) Name() string     { return "Route" }
+func (r *RouteHeader) String() string { return renderRoutes(r.Name(), r.Addresses) }
+func (r *RouteHeader) Clone() Header  { return r.copy() }
+func (r *RouteHeader) copy() *RouteHeader {
+	if r == nil {
+		return nil
+	}
+	return &RouteHeader{Addresses: cloneURISlice(r.Addresses)}
+}
+func (r *RouteHeader) Equals(other any) bool {
+	right, ok := other.(*RouteHeader)
+	if !ok || r == nil || right == nil {
+		return ok && r == right
+	}
+	return slices.EqualFunc(r.Addresses, right.Addresses, func(a, b *URI) bool { return a.Equals(b) })
 }
 
-// Equals equals
-func (allow AllowHeader) Equals(other any) bool {
-	if h, ok := other.(AllowHeader); ok {
-		if len(allow) != len(h) {
-			return false
-		}
-
-		for i, v := range allow {
-			if v != h[i] {
-				return false
-			}
-		}
-
-		return true
-	}
-
-	return false
-}
-
-// ==================   Accept   ================
-
-// Accept Accept
-type Accept string
-
-func (ct Accept) String() string { return "Accept: " + string(ct) }
-
-// Name Name
-func (ct *Accept) Name() string { return "Accept" }
-
-// Clone Clone
-func (ct *Accept) Clone() Header { return ct }
-
-// Equals Equals
-func (ct *Accept) Equals(other any) bool {
-	if h, ok := other.(Accept); ok {
-		if ct == nil {
-			return false
-		}
-
-		return *ct == h
-	}
-	if h, ok := other.(*Accept); ok {
-		if ct == h {
-			return true
-		}
-		if ct == nil && h != nil || ct != nil && h == nil {
-			return false
-		}
-
-		return *ct == *h
-	}
-
-	return false
-}
-
-// ==================   RouteHeader   ================
-
-// RouteHeader RouteHeader
-type RouteHeader struct {
-	Addresses []*URI
-}
-
-// Name  Name
-func (route *RouteHeader) Name() string { return "Route" }
-
-func (route *RouteHeader) String() string {
-	var addrs []string
-
-	for _, uri := range route.Addresses {
-		addrs = append(addrs, "<"+uri.String()+">")
-	}
-
-	return fmt.Sprintf("Route: %s", strings.Join(addrs, ", "))
-}
-
-// Clone Clone
-func (route *RouteHeader) Clone() Header {
-	var newRoute *RouteHeader
-	if route == nil {
-		return newRoute
-	}
-
-	newRoute = &RouteHeader{
-		Addresses: cloneURISlice(route.Addresses),
-	}
-
-	return newRoute
-}
-
-// Equals Equals
-func (route *RouteHeader) Equals(other any) bool {
-	if h, ok := other.(*RouteHeader); ok {
-		if route == h {
-			return true
-		}
-		if route == nil && h != nil || route != nil && h == nil {
-			return false
-		}
-		if len(route.Addresses) != len(h.Addresses) {
-			return false
-		}
-
-		for i, uri := range route.Addresses {
-			if uri == nil {
-				if h.Addresses[i] != nil {
-					return false
-				}
-				continue
-			}
-			if !uri.Equals(h.Addresses[i]) {
-				return false
-			}
-		}
-
-		return true
-	}
-
-	return false
-}
-
-// ==================   RecordRouteHeader   ================
-
-// RecordRouteHeader RecordRouteHeader
-type RecordRouteHeader struct {
-	Addresses []*URI
-}
-
-// Name Name
-func (route *RecordRouteHeader) Name() string { return "Record-Route" }
-
-func (route *RecordRouteHeader) String() string {
-	var addrs []string
-
-	for _, uri := range route.Addresses {
-		addrs = append(addrs, "<"+uri.String()+">")
-	}
-
-	return fmt.Sprintf("Record-Route: %s", strings.Join(addrs, ", "))
-}
-
-// Clone Clone
-func (route *RecordRouteHeader) Clone() Header {
-	var newRoute *RecordRouteHeader
-	if route == nil {
-		return newRoute
-	}
-
-	newRoute = &RecordRouteHeader{
-		Addresses: cloneURISlice(route.Addresses),
-	}
-
-	return newRoute
-}
-
-// Equals Equals
-func (route *RecordRouteHeader) Equals(other any) bool {
-	if h, ok := other.(*RecordRouteHeader); ok {
-		if route == h {
-			return true
-		}
-		if route == nil && h != nil || route != nil && h == nil {
-			return false
-		}
-		if len(route.Addresses) != len(h.Addresses) {
-			return false
-		}
-
-		for i, uri := range route.Addresses {
-			if uri == nil {
-				if h.Addresses[i] != nil {
-					return false
-				}
-				continue
-			}
-			if !uri.Equals(h.Addresses[i]) {
-				return false
-			}
-		}
-
-		return true
-	}
-
-	return false
+func (*RecordRouteHeader) Name() string     { return "Record-Route" }
+func (r *RecordRouteHeader) String() string { return renderRoutes(r.Name(), r.Addresses) }
+func (r *RecordRouteHeader) Clone() Header  { return (*RecordRouteHeader)((*RouteHeader)(r).copy()) }
+func (r *RecordRouteHeader) Equals(other any) bool {
+	right, ok := other.(*RecordRouteHeader)
+	return ok && (*RouteHeader)(r).Equals((*RouteHeader)(right))
 }
 
 func cloneURISlice(uris []*URI) []*URI {
@@ -1684,124 +804,38 @@ func cloneURISlice(uris []*URI) []*URI {
 	return cloned
 }
 
-// ==================   SupportedHeader   ================
+type SupportedHeader struct{ Options []string }
 
-// SupportedHeader SupportedHeader
-type SupportedHeader struct {
-	Options []string
-}
-
-func (support *SupportedHeader) String() string {
-	return fmt.Sprintf("Supported: %s",
-		strings.Join(support.Options, ", "))
-}
-
-// Name name
-func (support *SupportedHeader) Name() string { return "Supported" }
-
-// Clone clone
-func (support *SupportedHeader) Clone() Header {
-	if support == nil {
-		var newSupport *SupportedHeader
-		return newSupport
+func (*SupportedHeader) Name() string     { return "Supported" }
+func (h *SupportedHeader) String() string { return "Supported: " + strings.Join(h.Options, ", ") }
+func (h *SupportedHeader) Clone() Header {
+	if h == nil {
+		return (*SupportedHeader)(nil)
 	}
-
-	dup := make([]string, len(support.Options))
-	copy(dup, support.Options)
-	return &SupportedHeader{dup}
+	return &SupportedHeader{Options: append([]string{}, h.Options...)}
 }
-
-// Equals Equals
-func (support *SupportedHeader) Equals(other any) bool {
-	if h, ok := other.(*SupportedHeader); ok {
-		if support == h {
-			return true
-		}
-		if support == nil && h != nil || support != nil && h == nil {
-			return false
-		}
-
-		if len(support.Options) != len(h.Options) {
-			return false
-		}
-
-		for i, opt := range support.Options {
-			if opt != h.Options[i] {
-				return false
-			}
-		}
-
-		return true
+func (h *SupportedHeader) Equals(other any) bool {
+	right, ok := other.(*SupportedHeader)
+	if !ok || h == nil || right == nil {
+		return ok && h == right
 	}
-
-	return false
+	return slices.Equal(h.Options, right.Options)
 }
 
-// GenericHeader Encapsulates a header that gossip does not natively support.
-// This allows header data that is not understood to be parsed by gossip and relayed to the parent application.
+// GenericHeader 对扩展字段只做透明传递。
 type GenericHeader struct {
-	// The name of the header.
 	HeaderName string
-	// The contents of the header, including any parameters.
-	// This is transparent data that is not natively understood by gossip.
-	Contents string
+	Contents   string
 }
 
-// Convert the header to a flat string representation.
-func (header *GenericHeader) String() string {
-	return header.HeaderName + ": " + header.Contents
-}
-
-// Name Pull out the header name.
-func (header *GenericHeader) Name() string {
-	return header.HeaderName
-}
-
-// Clone Copy the header.
-func (header *GenericHeader) Clone() Header {
-	if header == nil {
-		var newHeader *GenericHeader
-		return newHeader
-	}
-
-	return &GenericHeader{
-		HeaderName: header.HeaderName,
-		Contents:   header.Contents,
-	}
-}
-
-// Equals Equals
-func (header *GenericHeader) Equals(other any) bool {
-	if h, ok := other.(*GenericHeader); ok {
-		if header == h {
-			return true
-		}
-		if header == nil && h != nil || header != nil && h == nil {
-			return false
-		}
-
-		return header.HeaderName == h.HeaderName &&
-			header.Contents == h.Contents
-	}
-
-	return false
-}
+func (h *GenericHeader) Name() string      { return h.HeaderName }
+func (h *GenericHeader) String() string    { return h.Name() + ": " + h.Contents }
+func (h *GenericHeader) Clone() Header     { return cloneValue(h) }
+func (h *GenericHeader) Equals(v any) bool { return equalPointer(h, v) }
 
 type XGBVer string
 
-func (ct XGBVer) String() string { return "X-GB-Ver: " + string(ct) }
-
-// Name Name
-func (ct XGBVer) Name() string { return "X-GB-Ver" }
-
-// Clone Clone
-func (ct XGBVer) Clone() Header { return &ct }
-
-// Equals Equals
-func (ct *XGBVer) Equals(other any) bool {
-	h, ok := other.(XGBVer)
-	if !ok {
-		return false
-	}
-	return h.String() == ct.String()
-}
+func (XGBVer) Name() string             { return "X-GB-Ver" }
+func (v XGBVer) String() string         { return v.Name() + ": " + string(v) }
+func (v XGBVer) Clone() Header          { return &v }
+func (v *XGBVer) Equals(other any) bool { version, ok := other.(XGBVer); return ok && *v == version }

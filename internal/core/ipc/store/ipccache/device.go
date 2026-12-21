@@ -35,48 +35,39 @@ func (d *Device) Create(ctx context.Context, dev *ipc.Device) error {
 	return nil
 }
 
-// Delete implements ipc.DeviceStorer.
+// 删除依赖项时使用删除语句回填的 ID。历史库可能尚未包含任务表。
 func (d *Device) Delete(ctx context.Context, dev *ipc.Device, opts ...orm.QueryOption) error {
-	if err := d.Storer.Device().Session(
-		ctx,
-		func(tx *gorm.DB) error {
-			if guard, ok := d.ingressGuard.(interface {
-				DeleteIngress(context.Context, *gorm.DB, *ipc.Device) error
-			}); ok {
-				if err := guard.DeleteIngress(ctx, tx, dev); err != nil {
-					return err
-				}
+	removeDevice := func(tx *gorm.DB) error {
+		if guard, ok := d.ingressGuard.(interface {
+			DeleteIngress(context.Context, *gorm.DB, *ipc.Device) error
+		}); ok {
+			if err := guard.DeleteIngress(ctx, tx, dev); err != nil {
+				return err
 			}
-			db := tx.Clauses(clause.Returning{})
-			for _, fn := range opts {
-				db = fn(db)
-			}
-			return db.Delete(dev).Error
-		},
-		func(tx *gorm.DB) error {
-			return tx.Model(&ipc.Channel{}).Where("did=?", dev.ID).Delete(nil).Error
-		},
-		func(tx *gorm.DB) error {
-			return tx.Where("device_id = ?", dev.DeviceID).Delete(new(ipc.DeviceHistoryRecord)).Error
-		},
-		func(tx *gorm.DB) error {
-			if !tx.Migrator().HasTable(new(ipc.GBTaskStateRecord)) {
-				return nil
-			}
-			return tx.Where("device_id = ?", dev.DeviceID).Delete(new(ipc.GBTaskStateRecord)).Error
-		},
-		func(tx *gorm.DB) error {
-			if !tx.Migrator().HasTable(new(ipc.GBCascadeTaskRouteRecord)) {
-				return nil
-			}
-			return tx.Where("downstream_device_id = ?", dev.DeviceID).Delete(new(ipc.GBCascadeTaskRouteRecord)).Error
-		},
-	); err != nil {
-		return err
+		}
+		target := tx.Clauses(clause.Returning{})
+		for _, scope := range opts {
+			target = scope(target)
+		}
+		return target.Delete(dev).Error
 	}
-
-	d.devices.Delete(dev.GetGB28181DeviceID())
-	return nil
+	removeChannels := func(tx *gorm.DB) error { return tx.Model(new(ipc.Channel)).Where("did=?", dev.ID).Delete(nil).Error }
+	dependent := func(model any, condition string, optional bool) func(*gorm.DB) error {
+		return func(tx *gorm.DB) error {
+			if optional && !tx.Migrator().HasTable(model) {
+				return nil
+			}
+			return tx.Where(condition, dev.DeviceID).Delete(model).Error
+		}
+	}
+	err := d.Storer.Device().Session(ctx, removeDevice, removeChannels,
+		dependent(new(ipc.DeviceHistoryRecord), "device_id = ?", false),
+		dependent(new(ipc.GBTaskStateRecord), "device_id = ?", true),
+		dependent(new(ipc.GBCascadeTaskRouteRecord), "downstream_device_id = ?", true))
+	if err == nil {
+		d.devices.Delete(dev.GetGB28181DeviceID())
+	}
+	return err
 }
 
 // Update implements ipc.DeviceStorer.
@@ -131,12 +122,6 @@ func (d *Device) Update(ctx context.Context, dev *ipc.Device, changeFn func(*ipc
 
 		if passwordChanged && hasRuntime {
 			runtime.UpdateRuntime(func(current *gbs.Device) {
-				current.IsOnline = dev.IsOnline
-				current.LastKeepaliveAt = dev.KeepaliveAt.Time
-				current.LastRegisterAt = dev.RegisteredAt.Time
-				current.Expires = dev.Expires
-				current.Password = dev.Password
-				current.Address = dev.Address
 				gbs.SyncRegistrationBindingRuntime(current, dev)
 			})
 			slog.InfoContext(ctx, "修改密码，设备离线")

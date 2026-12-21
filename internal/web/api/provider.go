@@ -86,17 +86,15 @@ type Usecase struct {
 // NewHTTPHandler 生成Gin框架路由内容
 func NewHTTPHandler(uc *Usecase) http.Handler {
 	sightcore := prepareSightCore(uc)
-	cfg := uc.Conf.Server
-	if cfg.HTTP.JwtSecret == "" {
-		uc.Conf.Server.HTTP.JwtSecret = orm.GenerateRandomString(32)
+	settings := &uc.Conf.Server
+	if len(settings.HTTP.JwtSecret) == 0 {
+		settings.HTTP.JwtSecret = orm.GenerateRandomString(32)
 	}
-	if !cfg.Debug {
+	if !settings.Debug {
 		gin.SetMode(gin.ReleaseMode)
 	}
 	g := gin.New()
-	g.NoRoute(func(c *gin.Context) {
-		c.JSON(404, "来到了无人的荒漠")
-	})
+
 	registerPProf(g, uc)
 
 	uc.GB28181API.captures = capture.New(uc.DB, filepath.Join(uc.Conf.ConfigDir, "cover", "captures"))
@@ -215,12 +213,7 @@ func NewIPCStore(db *gorm.DB, cfg *conf.Bootstrap) ipc.Storer {
 	return ipccache.NewCache(ipcdb.NewDBWithHistory(db, historyCfg))
 }
 
-func NewGBAdapter(store ipc.Storer, uni uniqueid.Core) ipc.Adapter {
-	return ipc.NewAdapter(
-		store,
-		uni,
-	)
-}
+func NewGBAdapter(store ipc.Storer, uni uniqueid.Core) ipc.Adapter { return ipc.NewAdapter(store, uni) }
 
 // IPCBundle 包含 ipc.Core 和 Protocols，用于解决循环依赖
 type IPCBundle struct {
@@ -231,41 +224,23 @@ type IPCBundle struct {
 // NewIPCCoreWithProtocols 创建 IPC Core 和 Protocols
 // 先用临时 Core 构建 protocols（adapter 仅存引用，运行时才调用方法），再创建含 protocols 的最终 Core
 func NewIPCCoreWithProtocols(ctx context.Context, store ipc.Storer, uni uniqueid.Core, adapter ipc.Adapter, smsCore sms.Core, gbsServer *gbs.Server, conf *conf.Bootstrap) IPCBundle {
-	// 第一步：创建临时 Core（adapter 构造时仅存储引用，不依赖 protocols）
-	tmpCore := ipc.NewCore(store, uni, nil)
-
-	// 第二步：构建 protocols（adapter 内部持有 tmpCore 的值副本，运行时访问 DB 方法不依赖 protocols）
-	protocols := make(map[string]ipc.Protocoler)
-	protocols[ipc.TypeOnvif] = onvifadapter.NewAdapterContext(ctx, adapter, smsCore)
-	protocols[ipc.TypeRTSP] = rtspadapter.NewAdapter(tmpCore, smsCore)
-	protocols[ipc.TypeRTMP] = rtmpadapter.NewAdapter(tmpCore, conf)
-	protocols[ipc.TypeGB28181] = gbadapter.NewAdapter(adapter, gbsServer, smsCore)
-
-	// 第三步：创建含 protocols 的最终 Core
-	core := ipc.NewCore(store, uni, protocols)
-
-	return IPCBundle{
-		Core:      core,
-		Protocols: protocols,
+	// 推拉流只需要存储能力，避免在构造协议实例时反向依赖最终 Core。
+	streams := ipc.NewCore(store, uni, nil)
+	drivers := map[string]ipc.Protocoler{
+		ipc.TypeOnvif:   onvifadapter.NewAdapterContext(ctx, adapter, smsCore),
+		ipc.TypeRTSP:    rtspadapter.NewAdapter(streams, smsCore),
+		ipc.TypeRTMP:    rtmpadapter.NewAdapter(streams, conf),
+		ipc.TypeGB28181: gbadapter.NewAdapter(adapter, gbsServer, smsCore),
 	}
+	return IPCBundle{Protocols: drivers, Core: ipc.NewCore(store, uni, drivers)}
 }
 
-// NewSMSProviderAdapter 创建 SMS 适配器，将 sms.Core 适配为 recording.SMSProvider
-// 通过接口解耦 recording 领域与 sms 领域，避免循环依赖
-func NewSMSProviderAdapter(smsCore sms.Core) recording.SMSProvider {
-	return adapter.NewSMSAdapter(smsCore)
+func NewSMSProviderAdapter(core sms.Core) recording.SMSProvider { return adapter.NewSMSAdapter(core) }
+func NewIPCProviderAdapter(bundle IPCBundle) recording.IPCProvider {
+	return adapter.NewIPCAdapter(bundle.Core)
 }
-
-// NewIPCProviderAdapter 创建 IPC 适配器，将 ipc.Core 适配为 recording.IPCProvider
-// 用于录制同步时查询应录制的在线通道
-func NewIPCProviderAdapter(ipcBundle IPCBundle) recording.IPCProvider {
-	return adapter.NewIPCAdapter(ipcBundle.Core)
-}
-
-// NewPlayProviderAdapter 创建 Play 适配器，桥接拉流能力给录制同步使用
-// 通过 ZLM getSnap 取最新快照触发拉流，所有协议通用
-func NewPlayProviderAdapter(smsCore sms.Core) recording.PlayProvider {
-	return adapter.NewPlayAdapter(smsCore)
+func NewPlayProviderAdapter(core sms.Core) recording.PlayProvider {
+	return adapter.NewPlayAdapter(core)
 }
 
 // NewNotifier 创建 webhook 推送器及清理器，Targets 为空时返回真正的 nil 接口。

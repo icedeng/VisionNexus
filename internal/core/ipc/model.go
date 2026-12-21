@@ -10,10 +10,10 @@ import (
 )
 
 const (
-	TypeGB28181 = "GB28181"
-	TypeOnvif   = "ONVIF"
-	TypeRTSP    = "RTSP"
-	TypeRTMP    = "RTMP"
+	TypeGB28181 = bz.TypeGB28181
+	TypeOnvif   = bz.TypeOnvif
+	TypeRTSP    = bz.TypeRTSP
+	TypeRTMP    = bz.TypeRTMP
 )
 
 var defaultRecordMode = "none"
@@ -35,18 +35,15 @@ func SetDefaultRecordMode(mode string) {
 }
 
 func GetType(stream string) string {
-	switch true {
-	case bz.IsGB28181(stream):
-		return TypeGB28181
-	case bz.IsOnvif(stream):
-		return TypeOnvif
-	case bz.IsRTSP(stream):
-		return TypeRTSP
-	case bz.IsRTMP(stream):
-		return TypeRTMP
-	default:
-		return ""
+	return bz.ProtocolForID(stream)
+}
+
+// 旧记录可能缺少类型。已声明的协议即使与 ID 冲突，也应原样交给路由层。
+func resolveProtocol(declared, id string) string {
+	if declared != "" {
+		return declared
 	}
+	return GetType(id)
 }
 
 // DeviceExt domain model

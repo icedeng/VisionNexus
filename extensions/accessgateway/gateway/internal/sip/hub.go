@@ -2,6 +2,7 @@ package sip
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -25,6 +26,7 @@ type Flow struct {
 	LastSeen        time.Time
 	limiter         *rate.Limiter
 	writeMu         sync.Mutex
+	logout          *logoutReply
 }
 type Hub struct {
 	mu               sync.Mutex
@@ -164,12 +166,22 @@ func (h *Hub) readTCP(f *Flow) {
 	}
 }
 func (h *Hub) deliver(f *Flow, data []byte) {
+	var pending *logoutReply
+	register := bytes.HasPrefix(data, []byte("REGISTER "))
+	if register {
+		if tx, ok := parseLogout(data, false); ok {
+			pending = &logoutReply{transaction: tx, until: time.Now().Add(logoutWindow)}
+		}
+	}
 	h.mu.Lock()
 	if h.flows[f.Route.FlowID] != f || !f.limiter.Allow() {
 		h.mu.Unlock()
 		return
 	}
 	f.LastSeen = time.Now()
+	if f.SubjectType == "device" && f.SubjectID != "" && f.LastSeen.Before(f.Expires) && register {
+		f.logout = pending
+	}
 	route := f.Route
 	h.mu.Unlock()
 	if e := h.packet(route, data); e != nil {
@@ -181,7 +193,7 @@ func (h *Hub) deliver(f *Flow, data []byte) {
 func (h *Hub) Send(route protocol.Route, data []byte) error {
 	h.mu.Lock()
 	f := h.flows[route.FlowID]
-	if f == nil || f.Route.Transport != route.Transport || f.Route.Peer != route.Peer || time.Now().After(f.Expires) {
+	if f == nil || f.Route.Transport != route.Transport || f.Route.Peer != route.Peer {
 		h.mu.Unlock()
 		return protocol.Failure(protocol.NotFound, "SIP flow unavailable")
 	}
@@ -191,6 +203,13 @@ func (h *Hub) Send(route protocol.Route, data []byte) error {
 	}
 	f.writeMu.Lock()
 	defer f.writeMu.Unlock()
+	// 排队期间可能已解绑或断开，写出前重新核对。
+	h.mu.Lock()
+	allowed := h.flows[route.FlowID] == f && f.allowSend(route, data, time.Now())
+	h.mu.Unlock()
+	if !allowed {
+		return protocol.Failure(protocol.NotFound, "SIP flow unavailable")
+	}
 	if f.Conn == nil {
 		if e := ValidateDatagram(data); e != nil {
 			return e
@@ -231,10 +250,21 @@ func (h *Hub) Bind(b protocol.Binding, action string) error {
 		if next != current || f.SubjectID != b.SubjectID {
 			return protocol.Failure(protocol.BindingConflict, "unbind revision mismatch")
 		}
+		now := time.Now()
+		if f.logout != nil && !f.logout.revoked && now.Before(f.Expires) && now.Before(f.logout.until) {
+			f.logout.revoked = true
+		} else {
+			f.logout = nil
+		}
 		f.SubjectID = ""
 		f.SubjectType = ""
-		f.Expires = time.Now()
+		f.Expires = now
 		return nil
+	}
+	if f.logout != nil && f.logout.revoked {
+		f.logout.consumed = true
+	} else {
+		f.logout = nil
 	}
 	f.SubjectID = b.SubjectID
 	f.SubjectType = b.SubjectType
@@ -286,8 +316,15 @@ func (h *Hub) OpenTCP(ctx context.Context, target protocol.Endpoint, subjectType
 	return f.Route, nil
 }
 func (h *Hub) CloseFlow(id, reason string) {
+	h.closeFlow(id, reason, time.Time{})
+}
+func (h *Hub) closeFlow(id, reason string, expiredAt time.Time) {
 	h.mu.Lock()
 	f := h.flows[id]
+	if f != nil && !expiredAt.IsZero() && (!expiredAt.After(f.Expires) || f.SubjectID == "" && f.logout != nil && expiredAt.Before(f.logout.until)) {
+		h.mu.Unlock()
+		return
+	}
 	if f != nil {
 		delete(h.flows, id)
 		if f.Route.Transport == "udp" && h.peers[f.Route.Peer.String()] == id {
@@ -333,7 +370,7 @@ func (h *Hub) sweep() {
 			}
 			h.mu.Unlock()
 			for _, id := range expired {
-				h.CloseFlow(id, "flow lease expired")
+				h.closeFlow(id, "flow lease expired", now)
 			}
 		}
 	}

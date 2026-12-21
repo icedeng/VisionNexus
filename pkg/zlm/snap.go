@@ -1,8 +1,10 @@
 package zlm
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 
 	"github.com/ixugo/goddd/pkg/hook"
 )
@@ -17,28 +19,28 @@ type GetSnapRequest struct {
 	ExpireSec  int    `json:"expire_sec"`  // 截图过期时间
 }
 
-// GetSnap 获取截图或生成实时截图并返回
-// https://docs.zlmediakit.com/zh/guide/media_server/restful_api.html#_23%E3%80%81-index-api-getsnap
+// GetSnap 兼容以短 JSON 表示错误的节点，保留占位图识别规则。
 func (e Engine) GetSnap(in GetSnapRequest) ([]byte, error) {
-	body, err := struct2map(in)
+	fields := map[string]any{"url": in.URL, "expire_sec": in.ExpireSec, "timeout_sec": in.TimeoutSec}
+	stream, err := e.request(context.Background(), getSnapshot, fields, true)
 	if err != nil {
 		return nil, err
 	}
-	b, err := e.post2(getSnapshot, body)
+	defer stream.Close()
+	image, err := io.ReadAll(stream)
 	if err != nil {
 		return nil, err
 	}
-
-	if len(b) < 100 {
-		var resp OpenRTPServerResponse
-		if err := json.Unmarshal(b, &resp); err == nil {
-			if err := e.ErrHandle(resp.Code, resp.Msg); err != nil {
-				return nil, err
+	switch {
+	case len(image) < 100:
+		var result OpenRTPServerResponse
+		if json.Unmarshal(image, &result) == nil {
+			if problem := e.ErrHandle(result.Code, result.Msg); problem != nil {
+				return nil, problem
 			}
 		}
-	}
-	if len(b) == 47255 && hook.MD5FromBytes(b) == "32ddfa5715059731ae893ec92fca0311" {
+	case len(image) == 47255 && hook.MD5FromBytes(image) == "32ddfa5715059731ae893ec92fca0311":
 		return nil, fmt.Errorf("zlm: 没有更新图片")
 	}
-	return b, nil
+	return image, nil
 }

@@ -5,10 +5,10 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"strconv"
 	"strings"
 	"time"
 
+	"github.com/icedeng/VisionNexus/internal/core/records"
 	"github.com/ixugo/goddd/pkg/orm"
 	"github.com/ixugo/goddd/pkg/reason"
 	"github.com/ixugo/goddd/pkg/web"
@@ -28,53 +28,36 @@ type DeviceStorer interface {
 }
 
 func (c Core) FindChannelsForDevice(ctx context.Context, in *FindDeviceInput) ([]*Device, int64, error) {
-	items := make([]*Device, 0, in.Limit())
-
-	query := orm.NewQuery(3)
-	query.OrderBy("created_at DESC")
-
-	total, err := c.store.Device().List(ctx, &items, in, query.Encode()...)
+	parents := make([]*Device, 0, in.Limit())
+	count, err := c.store.Device().List(ctx, &parents, in, orm.OrderBy("created_at DESC"))
 	if err != nil {
-		return nil, 0, reason.ErrDB.Withf(`Find err[%s]`, err.Error())
+		return nil, 0, reason.ErrDB.Withf("Find err[%s]", err.Error())
 	}
-
-	for _, item := range items {
-		// 限制查询通道数量
-		const size = 5
-		item.Children = make([]*Channel, 0, size)
-		query := orm.NewQuery(2).OrderBy("created_at DESC").Where("did=?", item.ID)
-		_, err := c.store.Channel().List(ctx, &item.Children, web.PagerFilter{Size: size}, query.Encode()...)
-		if err != nil {
+	const previewSize = 5
+	for _, parent := range parents {
+		parent.Children = make([]*Channel, 0, previewSize)
+		_, err := c.store.Channel().List(ctx, &parent.Children, web.PagerFilter{Size: previewSize}, orm.OrderBy("created_at DESC"), orm.Where("did=?", parent.ID))
+		if err != nil || parent.IsOnline {
 			continue
 		}
-
-		for _, ch := range item.Children {
-			if !item.IsOnline {
-				ch.IsOnline = false
-				ch.IsPlaying = false
-			}
+		for _, child := range parent.Children {
+			child.IsOnline, child.IsPlaying = false, false
 		}
 	}
-
-	return items, total, nil
+	return parents, count, nil
 }
 
-// FindDevice Paginated search
 func (c Core) FindDevice(ctx context.Context, in *FindDeviceInput) ([]*Device, int64, error) {
-	items := make([]*Device, 0)
-
-	query := orm.NewQuery(3)
-	query.OrderBy("created_at DESC")
-	if in.Key != "" {
-		query.Where("name LIKE ? OR device_id like ? OR id=?", "%"+in.Key+"%", "%"+in.Key+"%", in.Key)
+	query := orm.NewQuery(4).OrderBy("created_at DESC")
+	if term := in.Key; term != "" {
+		pattern := "%" + term + "%"
+		query.Where("name LIKE ? OR device_id like ? OR id=?", pattern, pattern, term)
 	}
 	if in.Type != "" {
 		query.Where("type = ?", strings.ToUpper(strings.TrimSpace(in.Type)))
 	}
-	if in.IsOnline == "true" || in.IsOnline == "false" {
-		isOnline, _ := strconv.ParseBool(in.IsOnline)
-		query.Where("is_online = ?", isOnline)
-	}
+	filterFlag(query, "is_online = ?", in.IsOnline)
+	items := []*Device{}
 
 	total, err := c.store.Device().List(ctx, &items, in, deviceListOptions(ctx, query.Encode())...)
 	if err != nil {
@@ -94,60 +77,55 @@ func (c Core) GetDevice(ctx context.Context, id string) (*Device, error) {
 }
 
 func (c Core) GetDeviceByDeviceID(ctx context.Context, deviceID string) (*Device, error) {
-	var out Device
-	if err := c.store.Device().Get(ctx, &out, orm.Where("device_id=?", deviceID)); err != nil {
-		if orm.IsErrRecordNotFound(err) {
-			return nil, reason.ErrNotFound.Withf(`Get err[%s]`, err.Error())
-		}
-		return nil, reason.ErrDB.Withf(`Get err[%s]`, err.Error())
-	}
-	return &out, nil
+	return records.One(ctx, c.store.Device(), orm.Where("device_id=?", deviceID))
 }
 
-// AddDevice Insert into database
-func (c Core) AddDevice(ctx context.Context, in *AddDeviceInput) (*Device, error) {
+// prepareDevice 先校验原始收流模式，再允许协议补全设备信息，最后分配内部编号。
+func (c Core) prepareDevice(ctx context.Context, in *AddDeviceInput) (*Device, error) {
 	if strings.EqualFold(strings.TrimSpace(in.Type), TypeGB28181) && !validGBRTPStreamMode(in.StreamMode) {
-		return nil, reason.ErrBadRequest.SetMsg(fmt.Sprintf("invalid RTP stream mode: %d", in.StreamMode))
+		return nil, fmt.Errorf("invalid RTP stream mode: %d", in.StreamMode)
 	}
-	var out Device
-	if err := copier.Copy(&out, in); err != nil {
-		slog.ErrorContext(ctx, "Copy", "err", err)
+	dev := &Device{
+		Type: in.Type, DeviceID: in.DeviceID, Name: in.Name,
+		Username: in.Username, Password: in.Password,
+		IP: in.IP, Port: in.Port, StreamMode: int8(in.StreamMode),
 	}
-
-	// 协议验证（通过接口调用）
-	if protocol, ok := c.protocols[out.GetType()]; ok {
-		if err := protocol.ValidateDevice(ctx, &out); err != nil {
-			return nil, reason.ErrBadRequest.SetMsg(err.Error())
+	if handler, ok := c.protocols[dev.GetType()]; ok {
+		if err := handler.ValidateDevice(ctx, dev); err != nil {
+			return nil, err
 		}
 	}
-
-	out.ID = GenerateDID(&out, c.uniqueID)
-	if out.IsOnvif() {
-		out.DeviceID = out.ID
+	dev.ID = GenerateDID(dev, c.uniqueID)
+	if dev.IsOnvif() {
+		dev.DeviceID = dev.ID
 	} else {
-		out.Username = out.DeviceID
+		dev.Username = dev.DeviceID
 	}
-
-	if err := out.Check(); err != nil {
-		return nil, reason.ErrBadRequest.SetMsg(err.Error())
+	if err := dev.Check(); err != nil {
+		return nil, err
 	}
+	return dev, nil
+}
 
-	// 持久化到数据库
-	if err := c.store.Device().Create(ctx, &out); err != nil {
-		if orm.IsDuplicatedKey(err) {
-			return nil, reason.ErrDB.SetMsg("国标 ID 重复，请勿重复添加")
+// AddDevice 在保存成功后按实际设备类型初始化。初始化失败仍保留已保存的档案。
+func (c Core) AddDevice(ctx context.Context, in *AddDeviceInput) (*Device, error) {
+	dev, err := c.prepareDevice(ctx, in)
+	if err != nil {
+		return nil, reason.ErrBadRequest.WithMsg(err.Error())
+	}
+	err = c.store.Device().Create(ctx, dev)
+	switch {
+	case orm.IsDuplicatedKey(err):
+		return nil, reason.ErrDB.WithMsg("国标 ID 重复，请勿重复添加")
+	case err != nil:
+		return nil, reason.ErrDB.Withf("Add err[%s]", err.Error())
+	}
+	if handler, ok := c.protocols[dev.GetType()]; ok {
+		if err := handler.InitDevice(ctx, dev); err != nil {
+			return nil, reason.ErrBadRequest.WithMsg(err.Error())
 		}
-		return nil, reason.ErrDB.Withf(`Add err[%s]`, err.Error())
 	}
-
-	// 初始化协议连接（失败不影响设备添加）
-	if protocol, ok := c.protocols[out.GetType()]; ok {
-		if err := protocol.InitDevice(ctx, &out); err != nil {
-			return nil, reason.ErrBadRequest.SetMsg(err.Error())
-		}
-	}
-
-	return &out, nil
+	return dev, nil
 }
 
 // EditDevice Update object information

@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"log/slog"
-	"math"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
@@ -32,114 +31,80 @@ type Dispatcher interface {
 	Dispatch(ctx context.Context, ev *event.Event)
 }
 
-// Notifier 将告警事件异步推送到多个 webhook 目标
-// 每个目标独立维护一个 buffered channel 和一个 worker goroutine，互不阻塞
+// Notifier 只在入队时持锁，各目标独立投递。关闭后清空目标列表。
 type Notifier struct {
-	workers []*worker
 	mu      sync.RWMutex
-	closed  bool
-	close   sync.Once
-	wg      sync.WaitGroup
+	targets []*worker
+	pending sync.WaitGroup
+	client  *http.Client
 }
 
 type worker struct {
-	url      string // 已剥离 secret query 参数的干净 URL
-	secret   string // 从原始 URL ?secret= 中提取，发请求时放入 Secret header
-	ch       chan *event.Event
-	client   *http.Client
-	maxRetry int
+	url, secret string
+	client      *http.Client
+	maxRetry    int
+	queue       chan *event.Event
 }
 
-// NewNotifier 创建 Notifier，为每个 target 启动独立的 worker goroutine
-// target URL 中的 ?secret=xxx 会被提取放入 Secret header 发送，URL 本身不携带 secret
 func NewNotifier(targets []string, maxRetry, bufferSize int) *Notifier {
-	if maxRetry <= 0 {
-		maxRetry = defaultMaxRetry
-	}
-	if bufferSize <= 0 {
+	if bufferSize < 1 {
 		bufferSize = defaultBufferSize
 	}
-
-	client := http.Client{
-		Timeout: 10 * time.Second,
-		Transport: &http.Transport{
-			MaxIdleConnsPerHost: 50,
-		},
+	if maxRetry < 1 {
+		maxRetry = defaultMaxRetry
 	}
-
-	n := &Notifier{}
-	for _, rawURL := range targets {
-		cleanURL, secret := extractSecret(rawURL)
-		w := &worker{
-			url:      cleanURL,
-			secret:   secret,
-			ch:       make(chan *event.Event, bufferSize),
-			client:   &client,
-			maxRetry: maxRetry,
-		}
-		n.workers = append(n.workers, w)
-		n.wg.Add(1)
-		go func() {
-			defer n.wg.Done()
-			w.run()
-		}()
+	n := &Notifier{client: &http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: 50}, Timeout: 10 * time.Second}}
+	for _, endpoint := range targets {
+		address, key := extractSecret(endpoint)
+		target := &worker{url: address, secret: key, client: n.client, maxRetry: maxRetry, queue: make(chan *event.Event, bufferSize)}
+		n.targets = append(n.targets, target)
+		n.pending.Go(func() {
+			for item := range target.queue {
+				target.sendWithRetry(item)
+			}
+		})
 	}
 	return n
 }
 
-// extractSecret 从 URL query 中取出 secret 参数，返回去掉 secret 的干净 URL 和 secret 值
-// secret 不落日志、不出现在请求 URL 中，仅通过 Secret header 传递
-func extractSecret(rawURL string) (cleanURL, secret string) {
-	u, err := url.Parse(rawURL)
+func extractSecret(raw string) (string, string) {
+	addr, err := url.Parse(raw)
 	if err != nil {
-		return rawURL, ""
+		return raw, ""
 	}
-	q := u.Query()
-	secret = q.Get("secret")
-	q.Del("secret")
-	u.RawQuery = q.Encode()
-	return u.String(), secret
+	params := addr.Query()
+	key := params.Get("secret")
+	delete(params, "secret")
+	addr.RawQuery = params.Encode()
+	return addr.String(), key
 }
-
-// Dispatch 非阻塞地将事件投递到每个 target 的缓冲队列
-// 若队列已满则丢弃并记录警告，不阻塞调用方
 func (n *Notifier) Dispatch(ctx context.Context, ev *event.Event) {
-	if n == nil || ev == nil {
+	if ev == nil || n == nil {
 		return
 	}
 	n.mu.RLock()
 	defer n.mu.RUnlock()
-	if n.closed {
-		return
-	}
-	for _, w := range n.workers {
+	for i, target := range n.targets {
 		select {
-		case w.ch <- ev:
+		case target.queue <- ev:
 		default:
-			slog.WarnContext(ctx, "webhook buffer full, event dropped", "url", w.url)
+			slog.WarnContext(ctx, "webhook buffer full, event dropped", "target", i)
 		}
 	}
 }
-
-// Close 关闭所有 worker channel，等待剩余事件处理后退出
 func (n *Notifier) Close() {
 	if n == nil {
 		return
 	}
-	n.close.Do(func() {
-		n.mu.Lock()
-		n.closed = true
-		for _, w := range n.workers {
-			close(w.ch)
-		}
-		n.mu.Unlock()
-		n.wg.Wait()
-	})
-}
-
-func (w *worker) run() {
-	for ev := range w.ch {
-		w.sendWithRetry(ev)
+	n.mu.Lock()
+	for _, target := range n.targets {
+		close(target.queue)
+	}
+	n.targets = nil
+	n.mu.Unlock()
+	n.pending.Wait()
+	if n.client != nil {
+		n.client.CloseIdleConnections()
 	}
 }
 
@@ -157,95 +122,68 @@ type webhookPayload struct {
 	ImageBase64 string   `json:"image_base64,omitempty"` // base64 编码图片，为空则无图片
 }
 
-// buildPayload 从 Event 构建推送 payload，若有图片则读取并 base64 编码
 func buildPayload(ev *event.Event) *webhookPayload {
-	p := &webhookPayload{
-		DID:       ev.DID,
-		CID:       ev.CID,
-		StartedAt: ev.StartedAt,
-		EndedAt:   ev.EndedAt,
-		Label:     ev.Label,
-		Score:     ev.Score,
-		Zones:     ev.Zones,
-		Model:     ev.Model,
+	body := &webhookPayload{DID: ev.DID, CID: ev.CID, Label: ev.Label, Model: ev.Model, Zones: ev.Zones, Score: ev.Score, StartedAt: ev.StartedAt, EndedAt: ev.EndedAt}
+	if ev.ImagePath == "" {
+		return body
 	}
-	if ev.ImagePath != "" {
-		fullPath := filepath.Join(system.Getwd(), "configs", "events", ev.ImagePath)
-		data, err := os.ReadFile(fullPath)
-		if err != nil {
-			slog.Warn("webhook: read image failed, sending without image", "path", fullPath, "err", err)
-		} else {
-			p.ImageBase64 = base64.StdEncoding.EncodeToString(data)
-		}
+	file, err := os.ReadFile(filepath.Join(system.Getwd(), "configs", "events", ev.ImagePath))
+	if err == nil {
+		body.ImageBase64 = base64.StdEncoding.EncodeToString(file)
+	} else {
+		slog.Warn("webhook: read image failed, sending without image", "err", err)
 	}
-	return p
+	return body
 }
 
-// sendWithRetry 使用指数退避重试推送事件
-// 延迟公式: min(baseDelay * 2^attempt, maxDelay) * (0.75 + rand*0.5)  加 ±25% jitter
 func (w *worker) sendWithRetry(ev *event.Event) {
-	body, err := json.Marshal(buildPayload(ev))
+	data, err := json.Marshal(buildPayload(ev))
 	if err != nil {
-		slog.Error("webhook: marshal event failed", "url", w.url, "err", err)
+		slog.Error("webhook: marshal event failed", "err", err)
 		return
 	}
-
-	for attempt := 0; attempt <= w.maxRetry; attempt++ {
-		if attempt > 0 {
-			delay := calcDelay(attempt - 1)
-			time.Sleep(delay)
+	for attempt := 0; ; attempt++ {
+		status, err := w.doPost(data)
+		if err == nil {
+			switch status / 100 {
+			case 2:
+				return
+			case 4:
+				if status != http.StatusRequestTimeout && status != http.StatusTooManyRequests {
+					slog.Error("webhook push permanent failure", "status_code", status)
+					return
+				}
+			}
 		}
-
-		statusCode, err := w.doPost(body)
-		if err == nil && statusCode >= 200 && statusCode < 300 {
+		if attempt >= w.maxRetry {
+			slog.Error("webhook push exhausted retries", "status_code", status, "max_retry", w.maxRetry)
 			return
 		}
-
-		// 4xx（除 429、408）不重试，属于永久性错误
-		if err == nil && statusCode >= 400 && statusCode < 500 &&
-			statusCode != http.StatusTooManyRequests && statusCode != http.StatusRequestTimeout {
-			slog.Error("webhook push permanent failure", "url", w.url, "status_code", statusCode)
-			return
-		}
-
-		slog.Warn("webhook push retry",
-			"url", w.url,
-			"attempt", attempt+1,
-			"max_retry", w.maxRetry,
-			"status_code", statusCode,
-			"err", err,
-		)
+		slog.Warn("webhook push retry", "attempt", attempt+1, "status_code", status, "max_retry", w.maxRetry)
+		time.Sleep(calcDelay(attempt))
 	}
-
-	slog.Error("webhook push exhausted retries", "url", w.url, "max_retry", w.maxRetry)
 }
-
-func (w *worker) doPost(body []byte) (int, error) {
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, w.url, bytes.NewReader(body))
+func (w *worker) doPost(data []byte) (int, error) {
+	req, err := http.NewRequest(http.MethodPost, w.url, bytes.NewReader(data))
 	if err != nil {
 		return 0, err
 	}
-	req.Header.Set("Content-Type", "application/json")
 	if w.secret != "" {
 		req.Header.Set("Secret", w.secret)
 	}
-
-	resp, err := w.client.Do(req)
+	req.Header.Set("Content-Type", "application/json")
+	res, err := w.client.Do(req)
 	if err != nil {
 		return 0, err
 	}
-	_ = resp.Body.Close()
-	return resp.StatusCode, nil
+	defer res.Body.Close()
+	return res.StatusCode, nil
 }
-
-// calcDelay 指数退避 + ±25% jitter，上限 maxDelay
 func calcDelay(attempt int) time.Duration {
-	exp := math.Pow(2, float64(attempt))
-	d := time.Duration(float64(baseDelay) * exp)
-	if d > maxDelay {
-		d = maxDelay
+	delay := baseDelay
+	for attempt > 0 && delay < maxDelay {
+		delay *= 2
+		attempt--
 	}
-	// jitter: [0.75, 1.25)
-	jitter := 0.75 + rand.Float64()*0.5
-	return time.Duration(float64(d) * jitter)
+	return time.Duration(float64(min(delay, maxDelay)) * (0.75 + rand.Float64()/2))
 }

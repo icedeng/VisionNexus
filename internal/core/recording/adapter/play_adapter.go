@@ -36,13 +36,7 @@ func (a *PlayAdapter) TriggerStream(ctx context.Context, info recording.ChannelI
 		rtspURL += "?vhost=" + url.QueryEscape(info.Vhost)
 	}
 
-	_, err = a.smsCore.GetSnapshot(ms, sms.GetSnapRequest{
-		GetSnapRequest: zlm.GetSnapRequest{
-			URL:        rtspURL,
-			TimeoutSec: 30,
-			ExpireSec:  1,
-		},
-		Stream: info.ID,
-	})
+	snapshot := zlm.GetSnapRequest{URL: rtspURL, ExpireSec: 1, TimeoutSec: 30}
+	_, err = a.smsCore.GetSnapshot(ms, sms.GetSnapRequest{Stream: info.ID, GetSnapRequest: snapshot})
 	return err
 }

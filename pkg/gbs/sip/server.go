@@ -149,13 +149,10 @@ func (s *Server) Register(handler ...HandlerFunc) {
 }
 
 func (s *Server) Message(handler ...HandlerFunc) *RouteGroup {
-	s.addRoute(MethodMessage, handler...)
-	return newRouteGroup(MethodMessage, s, handler...)
+	return s.Handle(MethodMessage, handler...)
 }
-
 func (s *Server) Notify(handler ...HandlerFunc) *RouteGroup {
-	s.addRoute(MethodNotify, handler...)
-	return newRouteGroup(MethodNotify, s, handler...)
+	return s.Handle(MethodNotify, handler...)
 }
 
 // Subscribe 注册 SUBSCRIBE 请求处理器。
@@ -177,19 +174,18 @@ func (s *Server) getTX(key string) *Transaction {
 
 func (s *Server) mustTX(msg *Request) *Transaction {
 	key := getTXKey(msg)
-	tx := s.txs.getTX(key)
-
-	if tx == nil {
-		if msg.conn.Network() == "udp" && !IsExternal(msg.conn) {
-			tx = s.txs.newTX(key, s.udpConn)
-		} else {
-			tx = s.txs.newTX(key, msg.conn)
+	conn := msg.conn
+	if current := s.getTX(key); current != nil {
+		// 既有 TCP 对话在重连后继续使用同一事务。
+		if conn != nil && conn.Network() == "tcp" {
+			current.setConnection(conn)
 		}
-	} else if msg.conn != nil && msg.conn.Network() == "tcp" {
-		// 同一对话可能在 TCP 断线后通过新连接继续，事务必须跟随当前连接。
-		tx.setConnection(msg.conn)
+		return current
 	}
-	return tx
+	if conn.Network() == "udp" && !IsExternal(conn) {
+		conn = s.udpConn
+	}
+	return s.txs.newTX(key, conn)
 }
 
 func (s *Server) mustServerTX(msg *Request) *Transaction {

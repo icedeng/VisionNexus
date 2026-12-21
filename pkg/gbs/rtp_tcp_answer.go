@@ -10,9 +10,9 @@ import (
 	"time"
 
 	"github.com/icedeng/VisionNexus/internal/core/sms"
+	sdp "github.com/icedeng/VisionNexus/pkg/gbs/internal/sdp"
 	"github.com/icedeng/VisionNexus/pkg/gbs/sip"
 	"github.com/icedeng/VisionNexus/pkg/zlm"
-	sdp "github.com/panjjo/gosdp"
 )
 
 type activeRTPEndpoint struct {

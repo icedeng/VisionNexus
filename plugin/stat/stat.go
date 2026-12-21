@@ -23,98 +23,71 @@ type UsageStat struct {
 	Threshold string `json:"threshold"`  // 阈值
 }
 
-const (
-	TopQueneCap = 30
-)
+const TopQueneCap = 30
 
 var (
-	currentMu sync.RWMutex
 	memData   = NewCircleQueue(TopQueneCap)
 	cpuData   = NewCircleQueue(TopQueneCap)
-	// netUpData         = NewCircleQueue(TopQueneCap)
-	netData           = NewCircleQueue(TopQueneCap)
-	currentMem        float64
-	currentCPU        float64
-	currentMainDisk   uint64
-	totalMainDisk     uint64
-	currentKernelDisk float64
-	totalKernelDisk   uint64
+	netData   = NewCircleQueue(TopQueneCap)
+	currentMu sync.RWMutex
+	latest    usage
 )
 
-func GetCurrentMem() float64 {
+type usage struct {
+	memory, cpu, kernel      float64
+	used, total, kernelTotal uint64
+}
+
+func snapshot() usage {
 	currentMu.RLock()
 	defer currentMu.RUnlock()
-	return currentMem
+	return latest
 }
+func GetCurrentMem() float64        { return snapshot().memory }
+func GetCurrentCPU() float64        { return snapshot().cpu }
+func GetCurrentMainDisk() uint64    { return snapshot().used }
+func GetTotalMainDisk() uint64      { return snapshot().total }
+func GetCurrentKernelDisk() float64 { return snapshot().kernel }
+func GetTotalKernelDisk() uint64    { return snapshot().kernelTotal }
 
-func GetCurrentCPU() float64 {
-	currentMu.RLock()
-	defer currentMu.RUnlock()
-	return currentCPU
-}
-
-func GetCurrentMainDisk() uint64 {
-	currentMu.RLock()
-	defer currentMu.RUnlock()
-	return currentMainDisk
-}
-
-func GetTotalMainDisk() uint64 {
-	currentMu.RLock()
-	defer currentMu.RUnlock()
-	return totalMainDisk
-}
-
-func GetCurrentKernelDisk() float64 {
-	currentMu.RLock()
-	defer currentMu.RUnlock()
-	return currentKernelDisk
-}
-
-func GetTotalKernelDisk() uint64 {
-	currentMu.RLock()
-	defer currentMu.RUnlock()
-	return totalKernelDisk
-}
-
-func GetMemData() []PercentData {
-	return memData.Range()
-}
-
-func GetCPUData() []PercentData {
-	return cpuData.Range()
-}
-
-func GetNetData() []PercentData {
-	return netData.Range()
-}
+// MainDisk 在同一采样周期内读取已用空间和总量。
+func MainDisk() (uint64, uint64) { s := snapshot(); return s.used, s.total }
+func GetMemData() []PercentData  { return memData.Range() }
+func GetCPUData() []PercentData  { return cpuData.Range() }
+func GetNetData() []PercentData  { return netData.Range() }
 
 func LoadTop(path string) {
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
-	var network networkSampler
-	for {
-		<-ticker.C
-		collectTop(path, &network)
+	var sampler networkSampler
+	clock := time.NewTicker(time.Second)
+	defer clock.Stop()
+	for range clock.C {
+		collectTop(path, &sampler)
+	}
+}
+
+// 采集器可能同时返回读数和错误。保留有效的零值，缺测时沿用上一次快照。
+func recordPercent(at orm.Time, queue *CircleQueue, label string, value *float64, err error) {
+	if err != nil && err.Error() != "not implemented yet" {
+		slog.Error(label, "err", err)
+	}
+	if value != nil {
+		queue.Push(PercentData{Time: at, Used: *value})
 	}
 }
 
 func collectTop(path string, network *networkSampler) {
-	now := orm.Now()
-	cpuValues, err := cpu.Percent(0, false)
-	if err != nil && err.Error() != `not implemented yet` {
-		slog.Error("LoadTop cpu", "err", err)
+	at := orm.Now()
+	var processor, ram *float64
+	values, cpuErr := cpu.Percent(0, false)
+	if len(values) != 0 {
+		processor = &values[0]
 	}
-	if len(cpuValues) > 0 {
-		cpuData.Push(PercentData{Time: now, Used: cpuValues[0]})
-	}
-	memory, err := mem.VirtualMemory()
-	if err != nil && err.Error() != `not implemented yet` {
-		slog.Error("LoadTop VirtualMemory", "err", err)
-	}
+	recordPercent(at, cpuData, "LoadTop cpu", processor, cpuErr)
+	memory, memErr := mem.VirtualMemory()
 	if memory != nil {
-		memData.Push(PercentData{Time: now, Used: memory.UsedPercent})
+		ram = &memory.UsedPercent
 	}
+	recordPercent(at, memData, "LoadTop VirtualMemory", ram, memErr)
 	if counters, err := readNetworkCounters(net.IOCounters); err == nil {
 		sampledAt := time.Now()
 		if up, down, ready := network.sample(counters, sampledAt); ready {
@@ -124,14 +97,14 @@ func collectTop(path string, network *networkSampler) {
 	diskUsage, diskErr := disk.Usage(path)
 	currentMu.Lock()
 	defer currentMu.Unlock()
-	if memory != nil {
-		currentMem = memory.UsedPercent
+	if ram != nil {
+		latest.memory = *ram
 	}
-	if len(cpuValues) > 0 {
-		currentCPU = cpuValues[0]
+	if processor != nil {
+		latest.cpu = *processor
 	}
 	if diskErr == nil {
-		currentMainDisk, totalMainDisk = diskUsage.Used, diskUsage.Total
+		latest.used, latest.total = diskUsage.Used, diskUsage.Total
 	}
 }
 

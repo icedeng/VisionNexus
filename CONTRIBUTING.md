@@ -14,6 +14,8 @@ pnpm --dir admin-ui test
 pnpm --dir admin-ui build
 ```
 
+管理端 Swagger 由 Go 源码注解和响应模型生成。在仓库根目录执行 `go run ./tools/admin-docs` 同步 `docs/docs.go`、`docs/swagger.json` 和 `docs/swagger.yaml`。用 `go run ./tools/admin-docs -check` 只读核对生成结果。工具会解析函数内注册的升级路由，处理二进制上传格式，并跳过本地部署与归档目录。
+
 开放平台契约、指南或样例变化后执行 `go run ./tools/openplatform-docs`，核对生成文件。国标联调参见[发布检查清单](docs/testing/gb28181-release-validation.md)。数据库集成测试仅使用可丢弃的独立测试实例。
 
 ## 提交前核对

@@ -12,24 +12,17 @@ import (
 
 // Authorization 表示 SIP Digest 挑战或认证参数。
 type Authorization struct {
-	realm     string
-	nonce     string
-	algorithm string
-	username  string
-	password  string
-	uri       string
-	response  string
-	method    string
-	qop       string
-	nc        string
-	cnonce    string
-	other     map[string]string
-	Data      map[string]string
+	realm, nonce, algorithm string
+	username, password      string
+	uri, response, method   string
+	qop, nc, cnonce         string
+	other                   map[string]string
+	Data                    map[string]string
 }
 
-// AuthFromValue AuthFromValue
 func AuthFromValue(value string) *Authorization {
-	return authFromDigestParams(parseDigestParams(value))
+	fields := parseDigestParams(value)
+	return authFromDigestParams(fields)
 }
 
 // AuthFromValueChecked 严格解析 Digest 头，拒绝缺失认证方案、重复或畸形参数。
@@ -286,35 +279,21 @@ func (auth *Authorization) QOP() string {
 	return auth.qop
 }
 
-// SetUsername SetUsername
-func (auth *Authorization) SetUsername(username string) *Authorization {
-	auth.username = username
-	auth.setData("username", username)
-
-	return auth
+func (a *Authorization) SetUsername(name string) *Authorization {
+	a.username = name
+	a.setData("username", name)
+	return a
 }
 
-// SetURI SetURI
-func (auth *Authorization) SetURI(uri string) *Authorization {
-	auth.uri = uri
-	auth.setData("uri", uri)
-
-	return auth
+func (a *Authorization) SetURI(target string) *Authorization {
+	a.uri = target
+	a.setData("uri", target)
+	return a
 }
 
-// SetMethod SetMethod
-func (auth *Authorization) SetMethod(method string) *Authorization {
-	auth.method = method
-
-	return auth
-}
-
-// SetPassword SetPassword
-func (auth *Authorization) SetPassword(password string) *Authorization {
-	auth.password = password
-
-	return auth
-}
+// 参与计算的本地参数不写入可展示的 Data。
+func (a *Authorization) SetMethod(method string) *Authorization   { a.method = method; return a }
+func (a *Authorization) SetPassword(secret string) *Authorization { a.password = secret; return a }
 
 // SetClientNonce 设置客户端 Digest qop=auth 所需的 nonce-count 和 cnonce。
 // 无 qop 的旧设备/平台不需要调用，保持 RFC 2069 兼容计算方式。
@@ -347,48 +326,30 @@ func (auth *Authorization) CalcResponseChecked() (string, error) {
 	if auth == nil {
 		return "", fmt.Errorf("nil Digest authorization")
 	}
-	response, err := CalcResponseWithAlgorithm(
-		auth.Algorithm(),
-		auth.username,
-		auth.realm,
-		auth.password,
-		auth.method,
-		auth.uri,
-		auth.nonce,
-		auth.qop,
-		auth.cnonce,
-		auth.nc,
-	)
+	digest, err := CalcResponseWithAlgorithm(auth.Algorithm(), auth.username, auth.realm, auth.password,
+		auth.method, auth.uri, auth.nonce, auth.qop, auth.cnonce, auth.nc)
 	if err != nil {
 		return "", err
 	}
-	auth.response = response
-	auth.setData("response", response)
-	return auth.response, nil
+	auth.setData("response", digest)
+	auth.response = digest
+	return digest, nil
 }
 
-func (auth *Authorization) String() string {
-	if auth == nil {
+func (a *Authorization) String() string {
+	if a == nil {
 		return "<nil>"
 	}
-
-	str := fmt.Sprintf(
-		`Digest realm="%s",algorithm=%s,nonce="%s",username="%s",uri="%s",response="%s"`,
-		auth.realm,
-		auth.algorithm,
-		auth.nonce,
-		auth.username,
-		auth.uri,
-		auth.response,
-	)
-	if auth.qop == "auth" {
-		str += fmt.Sprintf(`,qop=%s,nc=%s,cnonce="%s"`, auth.qop, auth.nc, auth.cnonce)
+	quoted := func(key, value string) string { return key + `="` + value + `"` }
+	fields := []string{quoted("realm", a.realm), "algorithm=" + a.algorithm, quoted("nonce", a.nonce),
+		quoted("username", a.username), quoted("uri", a.uri), quoted("response", a.response)}
+	if a.qop == "auth" {
+		fields = append(fields, "qop=auth", "nc="+a.nc, quoted("cnonce", a.cnonce))
 	}
-	if opaque := auth.Get("opaque"); opaque != "" {
-		str += fmt.Sprintf(`,opaque="%s"`, opaque)
+	if value := a.Get("opaque"); value != "" {
+		fields = append(fields, quoted("opaque", value))
 	}
-
-	return str
+	return "Digest " + strings.Join(fields, ",")
 }
 
 // CalcResponse 保留历史 MD5 API。

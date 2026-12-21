@@ -1123,7 +1123,9 @@ func (g *GB28181API) handlerRegister(ctx *sip.Context) {
 			ctx.Log.Info("已安排注册后 Catalog 补查")
 		}
 	}
-	if g.deviceSupportsGBFeature(dev.GetGB28181DeviceID(), "config_query", effectiveVersion, func(c GBCapabilities) bool { return c.ConfigQuery }) {
+	// 下级平台只向上级开放共享通道的配置查询，不能以平台自身编码自动查询 BasicParam。
+	if classifyGBCatalogItem(dev.GetGB28181DeviceID()) != GBCatalogItemSystem &&
+		g.deviceSupportsGBFeature(dev.GetGB28181DeviceID(), "config_query", effectiveVersion, func(c GBCapabilities) bool { return c.ConfigQuery }) {
 		if err := g.QueryConfigDownloadBasicContext(g.serviceContext(), dev.GetGB28181DeviceID()); err != nil {
 			ctx.Log.Warn("注册后基础配置查询失败", "err", err)
 		}

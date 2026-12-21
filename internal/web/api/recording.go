@@ -9,16 +9,16 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 
 	"github.com/gin-gonic/gin"
+	"github.com/grafov/m3u8"
 	"github.com/icedeng/VisionNexus/internal/conf"
 	"github.com/icedeng/VisionNexus/internal/core/recording"
 	"github.com/icedeng/VisionNexus/internal/core/recording/store/recordingdb"
-	"github.com/grafov/m3u8"
 	"github.com/ixugo/goddd/pkg/web"
 	"gorm.io/gorm"
 )
@@ -74,9 +74,7 @@ func NewRecordingAPI(core recording.Core, conf *conf.Bootstrap) RecordingAPI {
 }
 
 // recordingIDInput 录像 ID 路径参数
-type recordingIDInput struct {
-	ID int64 `uri:"id" binding:"required"`
-}
+type recordingIDInput = resourceID[int64]
 
 // updateRecordingInput 更新录像的请求参数（路径 ID + 请求体）
 type updateRecordingInput struct {
@@ -85,20 +83,21 @@ type updateRecordingInput struct {
 }
 
 func RegisterRecording(g gin.IRouter, api RecordingAPI, handler ...gin.HandlerFunc) {
-	{
-		group := g.Group("/recordings", handler...)
-		group.GET("", web.WrapH(api.listRecordings))
-		group.GET("/timeline", web.WrapH(api.getTimeline))
-		group.GET("/monthly", web.WrapH(api.getMonthlyStats))
-		// HLS 播放列表（根据通道 ID 和时间范围生成 m3u8）
-		group.GET("/channels/:cid/index.m3u8", api.channelPlaylist)
-		group.GET("/:id", web.WrapH(api.getRecording))
-		group.PUT("/:id", web.WrapH(api.updateRecording))
-		group.DELETE("/:id", web.WrapH(api.deleteRecording))
-		group.GET("/:id/file", api.recordingFile)
-		group.HEAD("/:id/file", api.recordingFile)
-		group.GET("/:id/download", api.downloadRecording)
-		group.HEAD("/:id/download", api.downloadRecording)
+	index := g.Group("/recordings", handler...)
+	index.GET("", web.WrapH(api.listRecordings))
+	index.GET("/timeline", web.WrapH(api.getTimeline))
+	index.GET("/monthly", web.WrapH(api.getMonthlyStats))
+	index.GET("/channels/:cid/index.m3u8", api.channelPlaylist)
+	item := index.Group("/:id")
+	item.GET("", web.WrapH(api.getRecording))
+	item.PUT("", web.WrapH(api.updateRecording))
+	item.DELETE("", web.WrapH(api.deleteRecording))
+	for _, endpoint := range []struct {
+		path  string
+		serve gin.HandlerFunc
+	}{{"/file", api.recordingFile}, {"/download", api.downloadRecording}} {
+		item.GET(endpoint.path, endpoint.serve)
+		item.HEAD(endpoint.path, endpoint.serve)
 	}
 
 	// 录像文件服务使用统一路径解析，拒绝目录穿越及指向根目录外的符号链接。
@@ -127,9 +126,7 @@ func (a RecordingAPI) serveRecordingFile(c *gin.Context) {
 
 // listRecordings 分页查询录像列表
 func (a RecordingAPI) listRecordings(c *gin.Context, in *recording.FindRecordingInput) (any, error) {
-	ctx := web.WithContext(c.Request)
-	items, total, err := a.recordingCore.ListRecordings(ctx, in)
-	return gin.H{"items": items, "total": total}, err
+	return pageResult(a.recordingCore.ListRecordings(web.WithContext(c.Request), in))
 }
 
 // getTimeline 获取时间轴数据
@@ -196,99 +193,55 @@ func (a RecordingAPI) serveRecordingByID(c *gin.Context, download bool) {
 	c.File(file)
 }
 
-// channelPlaylist 生成 HLS m3u8 播放列表
-// 根据通道 ID 和时间范围，动态生成包含多个 MP4 片段的 m3u8 文件
-// 路径: /recordings/channels/:cid/index.m3u8?start_ms=xxx&end_ms=xxx&token=xxx
 func (a RecordingAPI) channelPlaylist(c *gin.Context) {
-	cid := c.Param("cid")
-	if cid == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"code": 1, "msg": "cid is required"})
+	fail := func(status int, message string) { c.JSON(status, gin.H{"code": 1, "msg": message}) }
+	channel := c.Param("cid")
+	if channel == "" {
+		fail(400, "cid is required")
 		return
 	}
-
-	startMs, _ := strconv.ParseInt(c.Query("start_ms"), 10, 64)
-	endMs, _ := strconv.ParseInt(c.Query("end_ms"), 10, 64)
-	token := c.Query("token")
-
-	if startMs <= 0 || endMs <= startMs {
-		c.JSON(http.StatusBadRequest, gin.H{"code": 1, "msg": "start_ms and end_ms are required"})
+	ms := func(key string) int64 { v, _ := strconv.ParseInt(c.Query(key), 10, 64); return v }
+	start, end := ms("start_ms"), ms("end_ms")
+	if start <= 0 || start >= end {
+		fail(400, "start_ms and end_ms are required")
 		return
 	}
-
-	// 获取时间范围内的录像列表（需要完整路径信息）
-	ctx := web.WithContext(c.Request)
-
-	recordings, err := a.recordingCore.RecordingsInRange(ctx, cid, startMs, endMs)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"code": 1, "msg": err.Error()})
-		return
+	rows, err := a.recordingCore.RecordingsInRange(web.WithContext(c.Request), channel, start, end)
+	switch {
+	case err != nil:
+		fail(500, err.Error())
+	case len(rows) == 0:
+		fail(404, "no recordings found in time range")
+	default:
+		c.Header("Cache-Control", "no-cache")
+		c.Header("Content-Type", "application/vnd.apple.mpegurl")
+		c.String(http.StatusOK, a.generateM3U8WithToken(rows, "", c.Query("token")))
 	}
-
-	if len(recordings) == 0 {
-		c.JSON(http.StatusNotFound, gin.H{"code": 1, "msg": "no recordings found in time range"})
-		return
-	}
-
-	// 构建请求的 base URL
-	scheme := "http"
-	if c.Request.TLS != nil {
-		scheme = "https"
-	}
-	baseURL := fmt.Sprintf("%s://%s", scheme, c.Request.Host)
-
-	// 生成 m3u8 内容（带 token）
-	m3u8Content := a.generateM3U8WithToken(recordings, baseURL, token)
-
-	c.Header("Content-Type", "application/vnd.apple.mpegurl")
-	c.Header("Cache-Control", "no-cache")
-	c.String(http.StatusOK, m3u8Content)
 }
 
-// generateM3U8WithToken 根据录像列表生成 m3u8 播放列表（每个 MP4 URL 带 token）
-func (a RecordingAPI) generateM3U8WithToken(recordings []*recording.Recording, baseURL, token string) string {
-	count := len(recordings)
-	if count == 0 {
+// 片段以平台录像 ID 寻址，避免改绑后把历史请求发给当前节点。
+func (a RecordingAPI) generateM3U8WithToken(rows []*recording.Recording, _ string, token string) string {
+	if len(rows) == 0 {
 		return ""
 	}
-
-	// 创建媒体播放列表 (winSize=0 表示 VOD，不使用滑动窗口)
-	pl, err := m3u8.NewMediaPlaylist(0, uint(count))
+	list, err := m3u8.NewMediaPlaylist(0, uint(len(rows)))
 	if err != nil {
 		return ""
 	}
-
-	// 设置为 VOD 类型
-	pl.MediaType = m3u8.VOD
-
-	// 录像按时间升序排列
-	sortedRecs := make([]*recording.Recording, len(recordings))
-	copy(sortedRecs, recordings)
-
-	sort.SliceStable(sortedRecs, func(i, j int) bool { return sortedRecs[i].StartedAt.Before(sortedRecs[j].StartedAt.Time) })
-
-	// 添加每个录像片段
-	// URL 格式: /recordings/{id}/file?token=xxx；每段独立解析所属存储节点。
-	// 使用相对路径（以 / 开头），让浏览器相对于当前域名访问
-	// 这样无论通过代理还是直接访问都能正常工作
-	// ZLM 录制的 fMP4 每个文件 DTS 都从 0 开始，必须在每个片段间添加 DISCONTINUITY
-	// 告诉 HLS.js 重置解码器，避免 DTS 不连续导致的解析错误
-	for i, rec := range sortedRecs {
-		// 每个片段之间都添加 EXT-X-DISCONTINUITY 标签
-		// ZLM 每个录像文件都是独立的 fMP4，DTS 从 0 开始，必须重置解码器
-		if i > 0 {
-			pl.SetDiscontinuity()
-		}
-
-		uri := fmt.Sprintf("/recordings/%d/file", rec.ID)
-		if token != "" {
-			uri += "?token=" + url.QueryEscape(token)
-		}
-		_ = pl.Append(uri, rec.Duration, "")
+	list.MediaType = m3u8.VOD
+	ordered := slices.Clone(rows)
+	slices.SortStableFunc(ordered, func(a, b *recording.Recording) int { return a.StartedAt.Time.Compare(b.StartedAt.Time) })
+	suffix := ""
+	if token != "" {
+		suffix = "?token=" + url.QueryEscape(token)
 	}
-
-	// 关闭播放列表，添加 #EXT-X-ENDLIST 标签
-	pl.Close()
-
-	// 编码为字符串
-	return pl.String()
+	for index, record := range ordered {
+		// 每个 fMP4 分片的解码时间独立。
+		if index != 0 {
+			list.SetDiscontinuity()
+		}
+		_ = list.Append(fmt.Sprintf("/recordings/%d/file%s", record.ID, suffix), record.Duration, "")
+	}
+	list.Close()
+	return list.String()
 }

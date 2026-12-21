@@ -69,50 +69,39 @@ var (
 // 自定义配置目录
 var configDir = flag.String("conf", "./configs", "config directory, eg: -conf /configs/")
 
-func getBuildRelease() bool {
-	v, _ := strconv.ParseBool(release)
-	return v
-}
-
 func main() {
 	flag.Parse()
 	if buildVersion == "" {
 		buildVersion = strings.TrimSpace(defaultVersion)
 	}
-
-	// 初始化配置
-	var bc conf.Bootstrap
-	filedir, _ := system.Abs(*configDir)
-	_ = os.MkdirAll(filedir, 0o755)
-	filePath := filepath.Join(filedir, "config.toml")
-
-	configIsNotExistWrite(filePath)
-	if err := conf.SetupConfig(&bc, filePath); err != nil {
-		panic(err)
-	}
-	bc.Debug = !getBuildRelease()
-	bc.BuildVersion = buildVersion
-	bc.ConfigDir = filedir
-	bc.ConfigPath = filePath
-
-	{
-		expvar.NewString("version").Set(buildVersion)
-		expvar.NewString("git_branch").Set(gitBranch)
-		expvar.NewString("git_hash").Set(gitHash)
-		expvar.NewString("build_time").Set(buildTime)
-		expvar.Publish("timestamp", expvar.Func(func() any {
-			return time.Now().Format(time.DateTime)
-		}))
-	}
-
-	app.Run(&bc)
+	settings := loadSettings(*configDir)
+	publishBuildInfo()
+	app.Run(settings)
 }
 
-// configIsNotExistWrite 配置文件不存在时，回写配置
-func configIsNotExistWrite(path string) {
+func loadSettings(root string) *conf.Bootstrap {
+	dir, _ := system.Abs(root)
+	_ = os.MkdirAll(dir, 0755)
+	path := filepath.Join(dir, "config.toml")
 	if _, err := os.Stat(path); os.IsNotExist(err) {
-		if err := conf.WriteConfig(conf.DefaultConfig(), path); err != nil {
+		if err = conf.WriteConfig(conf.DefaultConfig(), path); err != nil {
 			system.ErrPrintf("WriteConfig err[%s]", err)
 		}
 	}
+	settings := new(conf.Bootstrap)
+	if err := conf.SetupConfig(settings, path); err != nil {
+		panic(err)
+	}
+	production, _ := strconv.ParseBool(release)
+	settings.Debug = !production
+	settings.ConfigDir, settings.ConfigPath = dir, path
+	settings.BuildVersion = buildVersion
+	return settings
+}
+
+func publishBuildInfo() {
+	for key, value := range map[string]string{"version": buildVersion, "git_branch": gitBranch, "git_hash": gitHash, "build_time": buildTime} {
+		expvar.NewString(key).Set(value)
+	}
+	expvar.Publish("timestamp", expvar.Func(func() any { return time.Now().Format(time.DateTime) }))
 }

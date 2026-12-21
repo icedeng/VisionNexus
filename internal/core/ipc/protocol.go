@@ -3,8 +3,10 @@ package ipc
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/icedeng/VisionNexus/internal/core/bz"
+	"github.com/icedeng/VisionNexus/internal/core/sms"
 	"github.com/ixugo/goddd/domain/uniqueid"
 	"github.com/ixugo/goddd/pkg/orm"
 	"github.com/ixugo/goddd/pkg/web"
@@ -27,46 +29,115 @@ func (g Adapter) DeviceHistory() *DeviceHistoryStore {
 }
 
 func GenerateDID(d *Device, uni uniqueid.Core) string {
+	prefix := bz.IDPrefixGB
 	if d.IsOnvif() {
-		return uni.UniqueID(bz.IDPrefixOnvif)
+		prefix = bz.IDPrefixOnvif
 	}
-	return uni.UniqueID(bz.IDPrefixGB)
+	return uni.UniqueID(prefix)
 }
 
-// GenerateChannelID 根据通道类型生成唯一 ID
-func GenerateChannelID(c *Channel, uni uniqueid.Core) string {
-	switch c.GetType() {
-	case TypeOnvif:
-		return uni.UniqueID(bz.IDPrefixOnvifChannel)
-	case TypeRTMP:
-		return uni.UniqueID(bz.IDPrefixRTMP)
+// 推拉流的父设备和通道使用相同前缀。其他协议由各自的设备、通道规则决定。
+func streamPrefix(protocol string) string {
+	switch protocol {
 	case TypeRTSP:
-		return uni.UniqueID(bz.IDPrefixRTSP)
-	default:
-		if c.IsOnvif() {
-			return uni.UniqueID(bz.IDPrefixOnvifChannel)
-		}
-		return uni.UniqueID(bz.IDPrefixGBChannel)
+		return bz.IDPrefixRTSP
+	case TypeRTMP:
+		return bz.IDPrefixRTMP
 	}
+	return ""
 }
 
-func NewAdapter(store Storer, uni uniqueid.Core) Adapter {
-	return Adapter{
-		store: store,
-		uni:   uni,
+func getDevicePrefix(protocol string) string {
+	if prefix := streamPrefix(protocol); prefix != "" {
+		return prefix
 	}
+	return bz.IDPrefixGB
 }
+
+func GenerateChannelID(ch *Channel, uni uniqueid.Core) string {
+	prefix := streamPrefix(ch.GetType())
+	if prefix == "" {
+		prefix = bz.IDPrefixGBChannel
+		if ch.IsOnvif() {
+			prefix = bz.IDPrefixOnvifChannel
+		}
+	}
+	return uni.UniqueID(prefix)
+}
+
+func NewAdapter(store Storer, uni uniqueid.Core) Adapter { return Adapter{store: store, uni: uni} }
 
 func (g Adapter) Store() Storer {
 	return g.store
 }
 
 func (g Adapter) ListDevices(ctx context.Context) ([]*Device, error) {
-	var devices []*Device
-	if _, err := g.store.Device().List(ctx, &devices, web.NewPagerFilterMaxSize()); err != nil {
+	devices, _, err := protocolPage(ctx, g.store.Device())
+	return devices, err
+}
+
+type protocolLister[T any] interface {
+	List(context.Context, *[]T, orm.Pager, ...orm.QueryOption) (int64, error)
+}
+
+// 兼容列表只取一页，保留存储的空值和原始错误。
+func protocolPage[T any](ctx context.Context, store protocolLister[T], opts ...orm.QueryOption) ([]T, int64, error) {
+	var rows []T
+	total, err := store.List(ctx, &rows, web.NewPagerFilterMaxSize(), opts...)
+	if err != nil {
+		return nil, 0, err
+	}
+	return rows, total, nil
+}
+
+// 内部恢复按主键续读。最大页的实际条数小于声明的页大小，按页号翻页会跳过记录。
+func allProtocolRows[T interface {
+	*Device | *Channel
+	GetID() string
+}](ctx context.Context, store protocolLister[T], filter orm.QueryOption) ([]T, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return devices, nil
+	order := orm.OrderBy("id ASC")
+	rows, remaining, err := protocolPage(ctx, store, filter, order)
+	if err != nil {
+		return nil, err
+	}
+	// 每次计数只包含游标之后符合过滤条件的记录，故只与当前批次比较。
+	for batch := rows; int64(len(batch)) < remaining; {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if len(batch) == 0 || batch[len(batch)-1] == nil {
+			return nil, fmt.Errorf("missing IPC catalog cursor")
+		}
+		cursor := batch[len(batch)-1].GetID()
+		batch, remaining, err = protocolPage(ctx, store, filter, order, orm.Where("id > ?", cursor))
+		if err != nil {
+			return nil, err
+		}
+		if n := len(batch); n > 0 && (batch[n-1] == nil || batch[n-1].GetID() == cursor) {
+			return nil, fmt.Errorf("IPC catalog cursor did not advance")
+		}
+		rows = append(rows, batch...)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+// ListGBRestoreCandidates 保留历史空类型，具体协议由恢复流程判定。
+func ListGBRestoreCandidates(ctx context.Context, store DeviceStorer) ([]*Device, error) {
+	return allProtocolRows(ctx, store, orm.Where("type != ?", TypeOnvif))
+}
+
+// ListStoredChannels 为注册恢复和目录快照准备同一设备的全部持久化通道。
+func ListStoredChannels(ctx context.Context, store ChannelStorer, deviceID string) ([]*Channel, error) {
+	return allProtocolRows(ctx, store, orm.Where("device_id = ?", deviceID))
 }
 
 func (g Adapter) GetDeviceByDeviceID(gbDeviceID string) (*Device, error) {
@@ -78,24 +149,23 @@ func (g Adapter) GetDeviceByDeviceIDContext(ctx context.Context, gbDeviceID stri
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	var d Device
-	if err := g.store.Device().Get(ctx, &d, orm.Where("device_id=?", gbDeviceID)); err != nil {
-		if !orm.IsErrRecordNotFound(err) {
-			return nil, err
-		}
-		d.init(g.uni.UniqueID(bz.IDPrefixGB), gbDeviceID)
-		if err := g.store.Device().Create(ctx, &d); err != nil {
-			if !orm.IsDuplicatedKey(err) {
-				return nil, err
-			}
-			// 多实例或并发首次 REGISTER 可能同时建档；唯一键冲突后读取胜出记录并保持幂等。
-			d = Device{}
-			if err := g.store.Device().Get(ctx, &d, orm.Where("device_id=?", gbDeviceID)); err != nil {
-				return nil, err
-			}
+	store := g.store.Device()
+	byCode := orm.Where("device_id=?", gbDeviceID)
+	dev := new(Device)
+	err := store.Get(ctx, dev, byCode)
+	if orm.IsErrRecordNotFound(err) {
+		dev.init(g.uni.UniqueID(bz.IDPrefixGB), gbDeviceID)
+		err = store.Create(ctx, dev)
+		if orm.IsDuplicatedKey(err) {
+			// 并发首次注册只重读一次。用空模型，避免把本次申请的主键带入查询。
+			dev = new(Device)
+			err = store.Get(ctx, dev, byCode)
 		}
 	}
-	return &d, nil
+	if err != nil {
+		return nil, err
+	}
+	return dev, nil
 }
 
 func (g Adapter) Logout(deviceID string, changeFn func(*Device)) error {
@@ -111,30 +181,92 @@ func (g Adapter) UpdateContext(ctx context.Context, deviceID string, changeFn fu
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	var d Device
-	if err := g.store.Device().Update(ctx, &d, func(d *Device) error {
-		changeFn(d)
-		return nil
-	}, orm.Where("device_id=?", deviceID)); err != nil {
-		return err
-	}
-
-	return nil
+	return g.store.Device().Update(ctx, new(Device), func(row *Device) error { changeFn(row); return nil }, orm.Where("device_id=?", deviceID))
 }
 
 func (g Adapter) Update(deviceID string, changeFn func(*Device)) error {
 	return g.UpdateContext(context.Background(), deviceID, changeFn)
 }
 
-func (g Adapter) EditPlayingByID(ctx context.Context, id string, playing bool) error {
-	var ch Channel
-	if err := g.store.Channel().Update(ctx, &ch, func(c *Channel) error {
-		c.IsPlaying = playing
+// SameONVIFSource 判断取流期间通道是否仍指向同一设备、Profile 和媒体节点。
+func (ch *Channel) SameONVIFSource(other *Channel) bool {
+	return ch.GetType() == TypeOnvif && other.GetType() == TypeOnvif && ch.ID == other.ID &&
+		ch.DID == other.DID && ch.ChannelID == other.ChannelID && ch.Config.MediaServerID == other.Config.MediaServerID
+}
+
+// 在更新事务内重新校验，改绑前发起的请求不能覆盖新节点的播放状态。
+func setONVIFPlaying(ctx context.Context, store Storer, source *Channel, playing bool) error {
+	err := store.Channel().Update(ctx, new(Channel), func(row *Channel) error {
+		if !row.SameONVIFSource(source) {
+			return gorm.ErrRecordNotFound
+		}
+		row.IsPlaying = playing
 		return nil
-	}, orm.Where("id=?", id)); err != nil {
-		return err
+	}, orm.Where("id=?", source.ID))
+	if orm.IsErrRecordNotFound(err) {
+		return nil
 	}
-	return nil
+	return err
+}
+
+// MatchesStream 核对推拉流归属。主键回退查询不能替代应用和流名校验。
+func (ch *Channel) MatchesStream(node, app, stream string) bool {
+	return ch != nil && bz.IsStreamType(ch.GetType()) && ch.App == app && ch.Stream == stream &&
+		sms.ResolveMediaServerID(ch.Config.MediaServerID) == sms.ResolveMediaServerID(node)
+}
+
+// UpdateStreamState 在同一事务内核对回调前的来源并更新状态，忽略已删除或改绑的通道。
+func (c Core) UpdateStreamState(ctx context.Context, source *Channel, change func(*Channel)) error {
+	err := c.store.Channel().Update(ctx, new(Channel), func(row *Channel) error {
+		if row.ID != source.ID || row.GetType() != source.GetType() || !row.MatchesStream(source.Config.MediaServerID, source.App, source.Stream) {
+			return gorm.ErrRecordNotFound
+		}
+		change(row)
+		return nil
+	}, orm.Where("id=?", source.ID))
+	if orm.IsErrRecordNotFound(err) {
+		return nil
+	}
+	return err
+}
+
+// UpdateStreamPlaying 仅更新原通道，未命中应用和流名时不能再按同名流写入。
+func (c Core) UpdateStreamPlaying(ctx context.Context, source *Channel, stream string, playing bool) error {
+	if source == nil {
+		// 兼容仅记录流名的国标通道。未匹配应用的推拉流不能通过此路径更新。
+		candidate, err := c.GetChannelByStream(ctx, stream)
+		if err != nil || candidate.GetType() != TypeGB28181 {
+			return nil
+		}
+		source = candidate
+	}
+	switch source.GetType() {
+	case TypeOnvif:
+		return setONVIFPlaying(ctx, c.store, source, playing)
+	case TypeRTMP, TypeRTSP:
+		if source.Stream != stream {
+			return nil
+		}
+		return c.UpdateStreamState(ctx, source, func(row *Channel) { row.IsPlaying = playing })
+	}
+	return c.store.Channel().Update(ctx, new(Channel), func(row *Channel) error {
+		if row.GetType() != source.GetType() {
+			return gorm.ErrRecordNotFound
+		}
+		row.IsPlaying = playing
+		return nil
+	}, orm.Where("id=?", source.ID))
+}
+
+func (g Adapter) UpdateONVIFPlaying(ctx context.Context, source *Channel, playing bool) error {
+	return setONVIFPlaying(ctx, g.store, source, playing)
+}
+
+func (g Adapter) markPlaying(ctx context.Context, filter orm.QueryOption, playing bool) error {
+	return g.store.Channel().Update(ctx, new(Channel), func(row *Channel) error { row.IsPlaying = playing; return nil }, filter)
+}
+func (g Adapter) EditPlayingByID(ctx context.Context, id string, playing bool) error {
+	return g.markPlaying(ctx, orm.Where("id=?", id), playing)
 }
 
 func (g Adapter) UpdatePlayingByID(ctx context.Context, id string, playing bool) error {
@@ -142,14 +274,7 @@ func (g Adapter) UpdatePlayingByID(ctx context.Context, id string, playing bool)
 }
 
 func (g Adapter) EditPlaying(ctx context.Context, deviceID, channelID string, playing bool) error {
-	var ch Channel
-	if err := g.store.Channel().Update(ctx, &ch, func(c *Channel) error {
-		c.IsPlaying = playing
-		return nil
-	}, orm.Where("device_id = ? AND channel_id = ?", deviceID, channelID)); err != nil {
-		return err
-	}
-	return nil
+	return g.markPlaying(ctx, orm.Where("device_id = ? AND channel_id = ?", deviceID, channelID), playing)
 }
 
 func (g Adapter) UpdatePlaying(ctx context.Context, deviceID, channelID string, playing bool) error {
@@ -205,9 +330,8 @@ func (g Adapter) SaveChannelSnapshot(ctx context.Context, deviceID string, chann
 		generated bool
 	}
 	// 唯一 ID 存储使用独立连接；先在事务外为新增通道预留 ID，避免 SQLite 等数据库发生自锁。
-	var preexistingChannels []*Channel
-	if _, err := g.store.Channel().List(ctx, &preexistingChannels,
-		web.NewPagerFilterMaxSize(), orm.Where("device_id = ?", deviceID)); err != nil {
+	preexistingChannels, err := ListStoredChannels(ctx, g.store.Channel(), deviceID)
+	if err != nil {
 		return fmt.Errorf("prepare channel snapshot for device %q: %w", deviceID, err)
 	}
 	preexistingMap := make(map[string]struct{}, len(preexistingChannels))
@@ -251,7 +375,7 @@ func (g Adapter) SaveChannelSnapshot(ctx context.Context, deviceID string, chann
 	}
 	stagedIDs := make([]stagedChannelID, 0, len(channels))
 	usedPreparedIDs := make(map[string]struct{}, len(preparedNew))
-	err := g.store.Channel().Session(ctx, func(tx *gorm.DB) error {
+	err = g.store.Channel().Session(ctx, func(tx *gorm.DB) error {
 		var device Device
 		if err := tx.WithContext(ctx).
 			Where("device_id = ? OR id = ?", deviceID, deviceID).
@@ -265,14 +389,18 @@ func (g Adapter) SaveChannelSnapshot(ctx context.Context, deviceID string, chann
 			Find(&existingChannels).Error; err != nil {
 			return fmt.Errorf("list channels for device %q: %w", deviceID, err)
 		}
+		// 只记录本次未上报的持久化主键，避免把整个目录放入一条 NOT IN 查询。
 		existingMap := make(map[string]*Channel, len(existingChannels))
+		var missingIDs []string
 		for _, channel := range existingChannels {
+			if _, reported := seen[channel.ChannelID]; !reported {
+				missingIDs = append(missingIDs, channel.ID)
+				continue
+			}
 			existingMap[channel.ChannelID] = channel
 		}
 
-		currentChannelIDs := make([]string, 0, len(channels))
 		for _, reported := range channels {
-			currentChannelIDs = append(currentChannelIDs, reported.ChannelID)
 			if existing, ok := existingMap[reported.ChannelID]; ok {
 				// 只覆盖设备上报字段，保留用户配置和其他扩展属性。
 				// 通道明确离线时已不存在可继续恢复的媒体会话，必须同时清除播放状态；
@@ -313,12 +441,14 @@ func (g Adapter) SaveChannelSnapshot(ctx context.Context, deviceID string, chann
 			})
 		}
 
-		offline := tx.WithContext(ctx).Model(new(Channel)).Where("device_id = ?", deviceID)
-		if len(currentChannelIDs) > 0 {
-			offline = offline.Where("channel_id NOT IN ?", currentChannelIDs)
-		}
-		if err := offline.Updates(map[string]any{"is_online": false, "is_playing": false}).Error; err != nil {
-			return fmt.Errorf("mark missing channels offline for device %q: %w", deviceID, err)
+		// 每批同时限定设备和通道，任一批失败都回滚整个快照。
+		const offlineBatchSize = 500
+		for ids := range slices.Chunk(missingIDs, offlineBatchSize) {
+			if err := tx.WithContext(ctx).Model(new(Channel)).
+				Where("device_id = ? AND id IN ?", deviceID, ids).
+				Updates(map[string]any{"is_online": false, "is_playing": false}).Error; err != nil {
+				return fmt.Errorf("mark missing channels offline for device %q: %w", deviceID, err)
+			}
 		}
 		if err := tx.WithContext(ctx).
 			Model(new(Device)).
@@ -340,27 +470,19 @@ func (g Adapter) SaveChannelSnapshot(ctx context.Context, deviceID string, chann
 	return nil
 }
 
-// FindDevices 获取所有设备
-func (g Adapter) FindDevices(ctx context.Context) ([]*Device, error) {
-	var devices []*Device
-	if _, err := g.store.Device().List(ctx, &devices, web.NewPagerFilterMaxSize()); err != nil {
+func (g Adapter) FindDevices(ctx context.Context) ([]*Device, error) { return g.ListDevices(ctx) }
+
+// 协议层直接返回存储错误，交由调用方决定重试或停止。
+func protocolRow[T any](ctx context.Context, get func(context.Context, *T, ...orm.QueryOption) error, id string) (*T, error) {
+	row := new(T)
+	if err := get(ctx, row, orm.Where("id=?", id)); err != nil {
 		return nil, err
 	}
-	return devices, nil
+	return row, nil
 }
-
 func (g Adapter) GetChannel(ctx context.Context, id string) (*Channel, error) {
-	var ch Channel
-	if err := g.store.Channel().Get(ctx, &ch, orm.Where("id=?", id)); err != nil {
-		return nil, err
-	}
-	return &ch, nil
+	return protocolRow(ctx, g.store.Channel().Get, id)
 }
-
 func (g Adapter) GetDevice(ctx context.Context, id string) (*Device, error) {
-	var dev Device
-	if err := g.store.Device().Get(ctx, &dev, orm.Where("id=?", id)); err != nil {
-		return nil, err
-	}
-	return &dev, nil
+	return protocolRow(ctx, g.store.Device().Get, id)
 }

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
-	"net/url"
 	"strconv"
 	"strings"
 
@@ -26,18 +25,11 @@ type LalmaxDriver struct {
 
 // GetStreamLiveAddr implements Driver.
 func (l *LalmaxDriver) GetStreamLiveAddr(ctx context.Context, ms *MediaServer, httpPrefix string, host string, app string, stream string, token string) StreamLiveAddr {
-	var out StreamLiveAddr
-	out.Label = "StreamSVR"
-	mediaRoute := MediaServerProxyRoute(ms.ID)
-	wsPrefix := strings.Replace(strings.Replace(httpPrefix, "https", "wss", 1), "http", "ws", 1)
-	out.WSFLV = fmt.Sprintf("%s/proxy/sms/%s/%s.flv?token=%s", wsPrefix, mediaRoute, stream, token)
-	out.FLV = fmt.Sprintf("%s/proxy/sms/%s/%s.flv?token=%s", httpPrefix, mediaRoute, stream, token)
-	out.HLS = fmt.Sprintf("%s/proxy/sms/%s/%s/hls.fmp4.m3u8?token=%s", httpPrefix, mediaRoute, stream, token)
-	rtcPrefix := strings.Replace(strings.Replace(httpPrefix, "https", "webrtc", 1), "http", "webrtc", 1)
-	out.WebRTC = fmt.Sprintf("%s/proxy/sms/%s/index/api/webrtc?app=%s&stream=%s&type=play&token=%s", rtcPrefix, mediaRoute, app, stream, token)
-	out.RTMP = fmt.Sprintf("rtmp://%s:%d/%s", host, ms.Ports.RTMP, stream)
-	out.RTSP = fmt.Sprintf("rtsp://%s:%d/%s", host, ms.Ports.RTSP, stream)
-	return out
+	route := playbackRoute{
+		label: "StreamSVR", path: stream, flvSuffix: ".flv",
+		rtmpPort: ms.Ports.RTMP, rtspPort: ms.Ports.RTSP,
+	}
+	return route.addresses(ms.ID, httpPrefix, host, app, stream, token)
 }
 
 // GetMediaInfo implements Driver.
@@ -117,20 +109,15 @@ func buildLalmaxMediaTracks(group *lalmax.StatGroup) []zlm.MediaTrack {
 
 // AddStreamProxy implements Driver.
 func (l *LalmaxDriver) AddStreamProxy(ctx context.Context, ms *MediaServer, req *AddStreamProxyRequest) (*zlm.AddStreamProxyResponse, error) {
-	engine := l.withConfig(ms)
-	resp, err := engine.CtrlStartRelayPull(ctx, lalmax.ApiCtrlStartRelayPullReq{
-		StreamName:    req.Stream,
-		Url:           req.URL,
-		PullTimeoutMs: PullTimeoutMs,
-		PullRetryNum:  PullRetryNum,
-		RtspMode:      req.RTPType,
-	})
+	pull := lalmax.ApiCtrlStartRelayPullReq{StreamName: req.Stream, Url: req.URL, RtspMode: req.RTPType, PullTimeoutMs: PullTimeoutMs, PullRetryNum: PullRetryNum}
+	client := l.withConfig(ms)
+	reply, err := client.CtrlStartRelayPull(ctx, pull)
 	if err != nil {
 		return nil, err
 	}
-	var result zlm.AddStreamProxyResponse
-	result.Data.Key = resp.Data.SessionId
-	return &result, nil
+	out := new(zlm.AddStreamProxyResponse)
+	out.Data.Key = reply.Data.SessionId
+	return out, nil
 }
 
 // CloseRTPServer implements Driver.
@@ -203,28 +190,22 @@ func (l *LalmaxDriver) Connect(ctx context.Context, ms *MediaServer) error {
 		return err
 	}
 
-	http := ms.Ports.HTTP
-	ms.Ports.FLV = http
-	ms.Ports.WsFLV = http
-	rtmp, err := net.ResolveTCPAddr("tcp", resp.RtmpConfig.Addr)
-	if err != nil {
-		return err
+	ports := &ms.Ports
+	ports.WsFLV, ports.FLV = ports.HTTP, ports.HTTP
+	// 依次提交已解析端口，后一个地址无效时保留前面的结果。
+	for _, endpoint := range []struct {
+		address string
+		target  *int
+	}{
+		{resp.RtmpConfig.Addr, &ports.RTMP}, {resp.RtmpConfig.RtmpsAddr, &ports.RTMPs}, {resp.RtspConfig.Addr, &ports.RTSP},
+	} {
+		addr, err := net.ResolveTCPAddr("tcp", endpoint.address)
+		if err != nil {
+			return err
+		}
+		*endpoint.target = addr.Port
 	}
-	ms.Ports.RTMP = rtmp.Port
-	rtmps, err := net.ResolveTCPAddr("tcp", resp.RtmpConfig.RtmpsAddr)
-	if err != nil {
-		return err
-	}
-	ms.Ports.RTMPs = rtmps.Port
-
-	rtsp, err := net.ResolveTCPAddr("tcp", resp.RtspConfig.Addr)
-	if err != nil {
-		return err
-	}
-	ms.Ports.RTSP = rtsp.Port
-
-	ms.HookAliveInterval = 10
-	ms.Status = true
+	ms.Status, ms.HookAliveInterval = true, 10
 	return nil
 }
 
@@ -245,23 +226,13 @@ func (l *LalmaxDriver) OpenRTPServer(ctx context.Context, ms *MediaServer, req *
 	if req.TCPRTCP {
 		return nil, fmt.Errorf("lalmax: RTP/RTCP over RFC 4571 TCP is not supported")
 	}
-	engine := l.withConfig(ms)
-
-	resp, err := engine.ApiCtrlStartRtpPub(ctx, lalmax.ApiCtrlStartRtpPubReq{
-		StreamName:      req.StreamID,
-		Port:            req.Port,
-		TimeoutMs:       PullTimeoutMs,
-		IsTcpFlag:       int(req.TCPMode),
-		IsWaitKeyFrame:  0,
-		IsTcpActive:     false,
-		DebugDumpPacket: "",
-	})
+	input := lalmax.ApiCtrlStartRtpPubReq{Port: req.Port, StreamName: req.StreamID, IsTcpFlag: int(req.TCPMode), TimeoutMs: PullTimeoutMs}
+	client := l.withConfig(ms)
+	reply, err := client.ApiCtrlStartRtpPub(ctx, input)
 	if err != nil {
 		return nil, err
 	}
-	return &zlm.OpenRTPServerResponse{
-		Port: resp.Data.Port,
-	}, nil
+	return &zlm.OpenRTPServerResponse{Port: reply.Data.Port}, nil
 }
 
 func (l *LalmaxDriver) ConnectRTPServer(context.Context, *MediaServer, *zlm.ConnectRTPServerRequest) (*zlm.ConnectRTPServerResponse, error) {
@@ -286,36 +257,20 @@ func (l *LalmaxDriver) Protocol() string {
 // Setup implements Driver.
 func (l *LalmaxDriver) Setup(ctx context.Context, ms *MediaServer, webhookURL string) error {
 	engine := l.withConfig(ms)
-	hookURL := func(path string) string {
-		u, err := url.Parse(webhookURL)
-		if err != nil {
-			return webhookURL
-		}
-		u.Path = strings.TrimRight(u.Path, "/") + path
-		return u.String()
-	}
+	hookURL := mediaHooks(webhookURL)
 
-	ports := strings.Split(ms.RTPPortRange, "-")
-	var minPort, maxPort int
-	if len(ports) == 2 {
-		minPort, _ = strconv.Atoi(ports[0])
-		maxPort, _ = strconv.Atoi(ports[1])
+	var media lalmax.MediaConfig
+	if low, high, ok := strings.Cut(ms.RTPPortRange, "-"); ok && !strings.Contains(high, "-") {
+		media.ListenPort, _ = strconv.Atoi(low)
+		end, _ := strconv.Atoi(high)
+		media.MultiPortMaxIncrement = end - media.ListenPort
 	}
-	if err := engine.SetHttpNotifyConfig(ctx, lalmax.HttpNotifyConfig{
-		Enable:               true,
-		KeepaliveIntervalSec: ms.HookAliveInterval,
-		OnKeepalive:          hookURL("/on_server_keepalive"),
-		// OnPubStart:              webhookURL,
-		// OnPubStop:               webhookURL,
-		OnSubStartWithoutStream: hookURL("/on_stream_not_found"),
-		OnStreamChanged:         hookURL("/on_stream_changed"),
-		ClientSize:              50,
-	}, lalmax.MediaConfig{
-		ListenPort:            minPort,
-		MultiPortMaxIncrement: maxPort - minPort,
-	}); err != nil {
+	notify := lalmax.HttpNotifyConfig{Enable: true, ClientSize: 50, KeepaliveIntervalSec: ms.HookAliveInterval,
+		OnStreamChanged: hookURL("/on_stream_changed"), OnKeepalive: hookURL("/on_server_keepalive"), OnSubStartWithoutStream: hookURL("/on_stream_not_found")}
+	if err := engine.SetHttpNotifyConfig(ctx, notify, media); err != nil {
 		return err
 	}
+
 	slog.InfoContext(ctx, "Lalmax 服务节点配置设置成功")
 	return nil
 }
@@ -327,11 +282,8 @@ func NewLalmaxDriver() *LalmaxDriver {
 }
 
 func (l *LalmaxDriver) withConfig(ms *MediaServer) lalmax.Engine {
-	url := "http://" + net.JoinHostPort(ms.IP, strconv.Itoa(ms.Ports.HTTP))
-	return l.engine.SetConfig(lalmax.Config{
-		URL:    url,
-		Secret: ms.Secret,
-	})
+	return l.engine.SetConfig(lalmax.Config{URL: ms.controlURL(), Secret: ms.Secret})
+
 }
 
 func (l *LalmaxDriver) StartRecord(ctx context.Context, ms *MediaServer, req *zlm.StartRecordRequest) (*zlm.StartRecordResponse, error) {

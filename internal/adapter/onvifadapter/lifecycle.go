@@ -11,11 +11,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gowvp/onvif"
-	devicemodel "github.com/gowvp/onvif/device"
-	media "github.com/gowvp/onvif/media"
-	sdkdevice "github.com/gowvp/onvif/sdk/device"
-	sdkmedia "github.com/gowvp/onvif/sdk/media"
 	"github.com/icedeng/VisionNexus/internal/core/ipc"
 	"github.com/ixugo/goddd/pkg/orm"
 )
@@ -76,23 +71,11 @@ func (a *Adapter) loadDeviceLocked(ctx context.Context, id string) (*ipc.Device,
 	return &current, runtime, nil
 }
 
-func (a *Adapter) connect(params onvif.DeviceParams) (*onvif.Device, error) {
+func (a *Adapter) connect(ctx context.Context, cfg deviceConfig) (camera, error) {
 	if a.connectFn != nil {
-		return a.connectFn(params)
+		return a.connectFn(ctx, cfg)
 	}
-	return onvif.NewDevice(params)
-}
-func (a *Adapter) deviceInfo(ctx context.Context, device *onvif.Device) (devicemodel.GetDeviceInformationResponse, error) {
-	if a.infoFn != nil {
-		return a.infoFn(ctx, device)
-	}
-	return sdkdevice.Call_GetDeviceInformation(ctx, device, devicemodel.GetDeviceInformation{})
-}
-func (a *Adapter) getProfiles(ctx context.Context, device *onvif.Device) (media.GetProfilesResponse, error) {
-	if a.profilesFn != nil {
-		return a.profilesFn(ctx, device)
-	}
-	return sdkmedia.Call_GetProfiles(ctx, device, media.GetProfiles{})
+	return openCamera(ctx, cfg, a.client)
 }
 
 func (a *Adapter) initDeviceLocked(ctx context.Context, id string, forceProfiles bool) error {
@@ -111,14 +94,14 @@ func (a *Adapter) refreshDeviceLocked(ctx context.Context, current *ipc.Device, 
 		return err
 	}
 	if runtime.Device == nil {
-		connection, err := a.connect(onvif.DeviceParams{Xaddr: runtime.config.address, Username: runtime.config.username, Password: runtime.config.password, HttpClient: a.client})
+		connection, err := a.connect(ctx, runtime.config)
 		if err != nil {
-			// 不缓存 SDK 返回的半初始化连接，下轮重新发现服务端点。
+			// 不缓存半初始化连接，下轮重新发现服务端点。
 			return err
 		}
 		runtime.Device = connection
 	}
-	if _, err := a.deviceInfo(ctx, runtime.Device); err != nil {
+	if _, err := runtime.Device.information(ctx); err != nil {
 		if time.Since(runtime.KeepaliveAt.Time) >= heartbeatTimeout {
 			runtime.Device = nil
 			runtime.profilesPending = true
@@ -132,7 +115,7 @@ func (a *Adapter) refreshDeviceLocked(ctx context.Context, current *ipc.Device, 
 	return nil
 }
 
-// SDK 部分调用未透传 Context，这里将所有 HTTP 请求绑定宿主取消信号。
+// 将设备请求同时绑定宿主取消信号和调用方上下文。
 // 保留 Client.Timeout 和请求自身取消，响应体读完或关闭前不提前取消。
 type lifecycleTransport struct {
 	ctx  context.Context

@@ -75,11 +75,9 @@ func (s *Secret) GetOrCreatePublicKey() (*rsa.PublicKey, error) {
 }
 
 func (s *Secret) MarshalPKIXPublicKey(key *rsa.PublicKey) []byte {
-	publicKeyBytes, _ := x509.MarshalPKIXPublicKey(key)
-	return pem.EncodeToMemory(&pem.Block{
-		Type:  "PUBLIC KEY",
-		Bytes: publicKeyBytes,
-	})
+	der, _ := x509.MarshalPKIXPublicKey(key)
+	block := pem.Block{Bytes: der, Type: "PUBLIC KEY"}
+	return pem.EncodeToMemory(&block)
 }
 
 func (s *Secret) Decrypt(ciphertext string, keyIDs ...string) ([]byte, error) {
@@ -142,18 +140,23 @@ type loginOutput struct {
 	User  string `json:"user"`
 }
 
-// 登录接口
-func (api UserAPI) login(c *gin.Context, in *loginInput) (*loginOutput, error) {
-	body, err := api.secret.Decrypt(in.Data, in.KeyID)
-	if err != nil {
-		return nil, reason.ErrServer.WithMsg(err.Error())
+func (api UserAPI) readCredentials(data, keyID string, target any) error {
+	decoded, err := api.secret.Decrypt(data, keyID)
+	if err == nil {
+		err = json.Unmarshal(decoded, target)
 	}
+	if err != nil {
+		return reason.ErrServer.WithMsg(err.Error())
+	}
+	return nil
+}
+func (api UserAPI) login(c *gin.Context, in *loginInput) (*loginOutput, error) {
 	var credentials struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
 	}
-	if err := json.Unmarshal(body, &credentials); err != nil {
-		return nil, reason.ErrServer.WithMsg(err.Error())
+	if err := api.readCredentials(in.Data, in.KeyID, &credentials); err != nil {
+		return nil, err
 	}
 
 	// 凭据必须由安全配置初始化，不再回退到固定默认密码。
@@ -175,15 +178,12 @@ func (api UserAPI) login(c *gin.Context, in *loginInput) (*loginOutput, error) {
 	data := web.NewClaimsData().SetUsername(credentials.Username)
 	data[sessionVersionClaim] = api.conf.AdminSessionVersion
 
-	token, err := web.NewToken(data, api.conf.Server.HTTP.JwtSecret, web.WithExpiresAt(time.Now().Add(3*24*time.Hour)))
+	expires := web.WithExpiresAt(time.Now().Add(72 * time.Hour))
+	signed, err := web.NewToken(data, api.conf.Server.HTTP.JwtSecret, expires)
 	if err != nil {
 		return nil, reason.ErrServer.WithMsg("生成token失败: " + err.Error())
 	}
-
-	return &loginOutput{
-		Token: token,
-		User:  credentials.Username,
-	}, nil
+	return &loginOutput{User: credentials.Username, Token: signed}, nil
 }
 
 // 修改凭据请求结构体（加密传输）
@@ -194,17 +194,13 @@ type updateCredentialsInput struct {
 
 // 修改凭据接口，需旧密码校验通过才允许修改
 func (api UserAPI) updateCredentials(_ *gin.Context, in *updateCredentialsInput) (gin.H, error) {
-	body, err := api.secret.Decrypt(in.Data, in.KeyID)
-	if err != nil {
-		return nil, reason.ErrServer.WithMsg(err.Error())
-	}
 	var credentials struct {
 		OldPassword string `json:"old_password"`
 		Username    string `json:"username"`
 		Password    string `json:"password"`
 	}
-	if err := json.Unmarshal(body, &credentials); err != nil {
-		return nil, reason.ErrServer.WithMsg(err.Error())
+	if err := api.readCredentials(in.Data, in.KeyID, &credentials); err != nil {
+		return nil, err
 	}
 
 	if credentials.Username == "" || credentials.Password == "" {

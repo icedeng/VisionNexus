@@ -8,7 +8,9 @@ import (
 	"testing"
 
 	"github.com/icedeng/VisionNexus/internal/core/ipc"
+	"github.com/icedeng/VisionNexus/internal/core/ipc/store/ipccache"
 	"github.com/icedeng/VisionNexus/internal/core/ipc/store/ipcdb"
+	"github.com/icedeng/VisionNexus/pkg/gbs"
 	"github.com/ixugo/goddd/domain/uniqueid"
 	"github.com/ixugo/goddd/domain/uniqueid/store/uniqueiddb"
 	"github.com/ixugo/goddd/pkg/orm"
@@ -798,4 +800,134 @@ func (s *concurrentCreateDeviceStore) Get(ctx context.Context, device *ipc.Devic
 func (s *concurrentCreateDeviceStore) Create(context.Context, *ipc.Device) error {
 	s.createCalls.Add(1)
 	return orm.ErrDuplicatedKey
+}
+
+type catalogIDWrites struct {
+	uniqueid.UniqueIDStorer
+	created, released int
+}
+
+func (s *catalogIDWrites) UniqueID() uniqueid.UniqueIDStorer { return s }
+func (s *catalogIDWrites) Create(context.Context, *uniqueid.UniqueID) error {
+	s.created++
+	return nil
+}
+func (s *catalogIDWrites) Delete(context.Context, *uniqueid.UniqueID, ...orm.QueryOption) error {
+	s.released++
+	return nil
+}
+
+func TestGBRecoveryBeyondMaximumPage(t *testing.T) {
+	db := openIPCTestDatabase(t)
+	store := ipcdb.NewDB(db).AutoMigrate(true)
+	cache := ipccache.NewCache(store)
+	ids := new(catalogIDWrites)
+	adapter := ipc.NewAdapter(store, uniqueid.NewCore(ids, 6))
+	ctx := t.Context()
+	const deviceID = "34020000001110000001"
+	const last = "34020000001320010001"
+	// 前一万条均为非国标设备，国标设备和它的最后一条通道都落在第二批。
+	for _, stmt := range []string{
+		`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<10000)
+		 INSERT INTO devices(id,device_id,type) SELECT printf('A%05d',n),printf('R%05d',n),'RTSP' FROM seq`,
+		`INSERT INTO devices(id,device_id,type,address,transport,channels)
+		 VALUES('ZGB','34020000001110000001','GB28181','127.0.0.1:5061','udp',10001)`,
+		`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<10001)
+		 INSERT INTO channels(id,device_id,did,channel_id,type)
+		 SELECT printf('C%05d',n),'34020000001110000001','ZGB',printf('3402000000132%07d',n),'GB28181' FROM seq`,
+	} {
+		if err := db.Exec(stmt).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if rows, err := adapter.ListDevices(ctx); err != nil || len(rows) != web.NewPagerFilterMaxSize().Limit() {
+		t.Fatalf("兼容列表返回 %d 条，错误 %v", len(rows), err)
+	}
+	if err := cache.LoadDeviceToMemoryContext(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cache.GetChannel(deviceID, last); !ok {
+		t.Error("启动未恢复末尾设备及通道")
+	}
+	device := &gbs.Device{Address: "127.0.0.1:5061"}
+	if err := cache.LoadDeviceChannelsContext(ctx, deviceID, device); err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	device.Channels.Range(func(_ string, _ *gbs.Channel) bool { count++; return true })
+	if _, ok := device.GetChannel(last); !ok || count != 10001 {
+		t.Errorf("注册恢复了 %d 条通道，末尾通道存在 %v", count, ok)
+	}
+	if err := adapter.SaveChannelSnapshot(ctx, deviceID, []*ipc.Channel{{DeviceID: deviceID, ChannelID: last, Name: "updated"}}); err != nil {
+		t.Fatal(err)
+	}
+	if ids.created != 0 || ids.released != 0 {
+		t.Errorf("已有通道触发编号预留 %d 次，撤销 %d 次", ids.created, ids.released)
+	}
+	var stored ipc.Channel
+	if err := db.First(&stored, "id = ?", "C10001").Error; err != nil || stored.Name != "updated" || stored.ChannelID != last {
+		t.Fatalf("已有通道未按原主键更新，错误 %v", err)
+	}
+}
+
+func TestChannelSnapshotOfflineBatchRollback(t *testing.T) {
+	db := openIPCTestDatabase(t)
+	store := ipcdb.NewDB(db).AutoMigrate(true)
+	ctx := t.Context()
+	const deviceID = "34020000001110000001"
+	if err := store.Device().Create(ctx, &ipc.Device{ID: "parent", DeviceID: deviceID, Channels: 1002}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<1002)
+		INSERT INTO channels(id,device_id,did,channel_id,is_online,is_playing)
+		SELECT printf('C%05d',n),?,'parent',printf('ch%05d',n),true,true FROM seq`, deviceID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Channel().Create(ctx, &ipc.Channel{ID: "other", DeviceID: "other", ChannelID: "ch00002", IsOnline: true, IsPlaying: true}); err != nil {
+		t.Fatal(err)
+	}
+	ids := new(catalogIDWrites)
+	adapter := ipc.NewAdapter(store, uniqueid.NewCore(ids, 6))
+	added := &ipc.Channel{DeviceID: deviceID, ChannelID: "new", IsOnline: true}
+	report := []*ipc.Channel{{DeviceID: deviceID, ChannelID: "ch00001", IsOnline: true, Name: "updated"}, added}
+
+	// 第二批执行后让事务失败，验证已写入的第一批、上报更新和新增通道一起回滚。
+	injected := errors.New("second offline batch failed")
+	batches := 0
+	if err := db.Callback().Update().After("gorm:update").Register("test:offline_batch", func(tx *gorm.DB) {
+		if tx.Statement.Table == "channels" && tx.RowsAffected > 1 {
+			batches++
+			if batches == 2 {
+				tx.AddError(injected)
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := adapter.SaveChannelSnapshot(ctx, deviceID, report); !errors.Is(err, injected) {
+		t.Fatalf("第二批应返回注入的错误，实际为 %v", err)
+	}
+	count := func(want int64, model any, filter string, args ...any) {
+		t.Helper()
+		var got int64
+		if err := db.Model(model).Where(filter, args...).Count(&got).Error; err != nil || got != want {
+			t.Fatalf("%s 匹配 %d 条，期望 %d，错误 %v", filter, got, want, err)
+		}
+	}
+	count(1002, &ipc.Channel{}, "device_id = ? AND is_online AND is_playing AND name = ''", deviceID)
+	count(0, &ipc.Channel{}, "channel_id = ?", "new")
+	count(1, &ipc.Device{}, "id = ? AND channels = ?", "parent", 1002)
+	if added.ID != "" || added.DID != "" || ids.created != 1 || ids.released != 1 {
+		t.Fatal("回滚后新增通道不应保留编号")
+	}
+	if err := adapter.SaveChannelSnapshot(ctx, deviceID, report); err != nil {
+		t.Fatal(err)
+	}
+	count(1001, &ipc.Channel{}, "device_id = ? AND NOT is_online AND NOT is_playing", deviceID)
+	count(1, &ipc.Channel{}, "id = ? AND is_online AND is_playing AND name = ?", "C00001", "updated")
+	count(1, &ipc.Channel{}, "id = ? AND is_online AND is_playing", "other")
+	count(1, &ipc.Device{}, "id = ? AND channels = ?", "parent", 2)
+	if added.ID == "" || added.DID != "parent" || ids.created != 2 || ids.released != 1 {
+		t.Fatal("提交后应保留新编号并关联父设备")
+	}
 }

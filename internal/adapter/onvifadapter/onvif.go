@@ -6,22 +6,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"math"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/gowvp/onvif"
-	imaging "github.com/gowvp/onvif/Imaging"
-	devicemodel "github.com/gowvp/onvif/device"
-	m "github.com/gowvp/onvif/media"
-	p "github.com/gowvp/onvif/ptz"
-	sdk "github.com/gowvp/onvif/sdk"
-	sdkmedia "github.com/gowvp/onvif/sdk/media"
-	sdkptz "github.com/gowvp/onvif/sdk/ptz"
-	"github.com/gowvp/onvif/xsd"
-	xsdonvif "github.com/gowvp/onvif/xsd/onvif"
 	"github.com/icedeng/VisionNexus/internal/core/ipc"
 	"github.com/icedeng/VisionNexus/internal/core/sms"
 	"github.com/ixugo/goddd/pkg/conc"
@@ -45,14 +34,10 @@ type Adapter struct {
 	cancel  context.CancelFunc
 	// 固定分片锁保护每设备的连接、心跳、目录、编辑和删除，避免锁表随设备增删无限增长。
 	deviceLocks [64]sync.Mutex
-	connectFn   func(onvif.DeviceParams) (*onvif.Device, error)
-	infoFn      func(context.Context, *onvif.Device) (devicemodel.GetDeviceInformationResponse, error)
-	profilesFn  func(context.Context, *onvif.Device) (m.GetProfilesResponse, error)
+	connectFn   func(context.Context, deviceConfig) (camera, error)
 }
-
-// Device ONVIF 设备包装（内存状态 + ONVIF 连接）
 type Device struct {
-	*onvif.Device
+	Device          camera
 	KeepaliveAt     orm.Time // 最近一次成功探测，所有字段均由设备操作锁保护
 	IsOnline        bool     // 已成功落库的在线状态
 	config          deviceConfig
@@ -95,27 +80,17 @@ func (a *Adapter) Close() {
 
 // ValidateDevice 实现 ipc.Protocol 接口 - ONVIF 设备验证
 func (a *Adapter) ValidateDevice(ctx context.Context, dev *ipc.Device) error {
-	onvifDev, err := a.connect(onvif.DeviceParams{
-		Xaddr:      configFor(dev).address,
-		Username:   dev.GetUsername(),
-		Password:   dev.Password,
-		HttpClient: a.client,
-	})
+	cfg := configFor(dev)
+	conn, err := a.connect(ctx, cfg)
 	if err != nil {
 		return fmt.Errorf("IP 或 PORT 错误: %w", err)
 	}
-
-	// 获取设备信息并填充到领域模型
-	resp, err := a.deviceInfo(ctx, onvifDev)
+	info, err := conn.information(ctx)
 	if err != nil {
 		return fmt.Errorf("账号或密码错误: %w", err)
 	}
-	dev.Transport = "tcp"
-	dev.Ext.Firmware = resp.FirmwareVersion
-	dev.Ext.Manufacturer = resp.Manufacturer
-	dev.Ext.Model = resp.Model
-	dev.IsOnline = true
-	dev.Address = configFor(dev).address
+	dev.Address, dev.IsOnline, dev.Transport = cfg.address, true, "tcp"
+	dev.Ext.Model, dev.Ext.Manufacturer, dev.Ext.Firmware = info.Model, info.Manufacturer, info.FirmwareVersion
 	return nil
 }
 
@@ -143,52 +118,25 @@ func (a *Adapter) QueryCatalog(ctx context.Context, dev *ipc.Device) error {
 func (a *Adapter) StartPlay(ctx context.Context, dev *ipc.Device, ch *ipc.Channel) (*ipc.PlayResponse, error) {
 	unlock := a.lockDevice(dev.ID)
 	defer unlock()
-	onvifDev, ok := a.devices.Load(dev.ID)
-	if !ok || onvifDev.Device == nil {
-		return nil, fmt.Errorf("ONVIF 设备未初始化")
-	}
-
-	// 获取 RTSP 地址
-	streamURI, err := a.getStreamURI(ctx, onvifDev, ch.ChannelID)
+	uri, err := a.streamURILocked(ctx, dev.ID, ch.ChannelID)
 	if err != nil {
 		return nil, err
 	}
-
-	return &ipc.PlayResponse{
-		RTSP: streamURI,
-	}, nil
+	return &ipc.PlayResponse{RTSP: uri}, nil
 }
+func (*Adapter) StopPlay(context.Context, *ipc.Device, *ipc.Channel) error { return nil }
 
-// StopPlay 实现 ipc.Protocol 接口 - ONVIF 停止播放
-func (a *Adapter) StopPlay(ctx context.Context, dev *ipc.Device, ch *ipc.Channel) error {
-	// ONVIF 通常不需要显式停止播放
-	return nil
-}
-
-// queryAndSaveProfiles 查询 ONVIF Profiles 并保存为通道
-//
-// 使用统一的 SaveChannelSnapshot 方法，自动处理增量更新及缺失通道离线
 func (a *Adapter) queryAndSaveProfiles(ctx context.Context, device *ipc.Device, onvifDev *Device) error {
-	resp, err := a.getProfiles(ctx, onvifDev.Device)
+	list, err := onvifDev.Device.profiles(ctx)
 	if err != nil {
 		return fmt.Errorf("账号或密码错误: %w", err)
 	}
-
-	// 将 Profiles 转换为通道列表
-	channels := make([]*ipc.Channel, 0, len(resp.Profiles))
-	for _, profile := range resp.Profiles {
-		channel := &ipc.Channel{
-			DeviceID:  device.ID,
-			ChannelID: string(profile.Token),
-			Name:      string(profile.Name),
-			DID:       device.ID,
-			IsOnline:  true,
-			Type:      ipc.TypeOnvif,
-		}
-		channels = append(channels, channel)
-	}
-	if len(channels) == 0 {
+	if len(list) == 0 {
 		return fmt.Errorf("没有找到 ONVIF 通道")
+	}
+	channels := make([]*ipc.Channel, len(list))
+	for i, item := range list {
+		channels[i] = &ipc.Channel{DID: device.ID, DeviceID: device.ID, Type: ipc.TypeOnvif, Name: item.Name, ChannelID: item.Token, IsOnline: true}
 	}
 
 	// 使用请求上下文保存目录，失败由后续心跳重试。
@@ -210,25 +158,27 @@ func (a *Adapter) queryAndSaveProfiles(ctx context.Context, device *ipc.Device, 
 	return nil
 }
 
-// getStreamURI 获取 RTSP 流地址
-func (a *Adapter) getStreamURI(ctx context.Context, dev *Device, profileToken string) (string, error) {
-	var param m.GetStreamUri
-	param.StreamSetup.Transport.Protocol = "RTSP"
-	param.StreamSetup.Stream = "RTP-Unicast"
-	param.ProfileToken = xsdonvif.ReferenceToken(profileToken)
-	resp, err := sdkmedia.Call_GetStreamUri(ctx, dev.Device, param)
+// 调用方持有设备锁，保证读取地址和凭据时使用同一份运行配置。
+func (a *Adapter) streamURILocked(ctx context.Context, deviceID, id string) (string, error) {
+	runtime, ok := a.devices.Load(deviceID)
+	if !ok || runtime.Device == nil {
+		return "", fmt.Errorf("ONVIF 设备未初始化")
+	}
+	uri, err := runtime.Device.stream(ctx, id)
 	if err != nil {
 		return "", err
 	}
-	playURL := buildPlayURL(string(resp.MediaUri.Uri), dev.Device.GetDeviceParams().Username, dev.Device.GetDeviceParams().Password)
-	return playURL, nil
+	return buildPlayURL(uri, runtime.config.username, runtime.config.password), nil
 }
-
-func buildPlayURL(rawurl, username, password string) string {
-	if username != "" && password != "" {
-		return strings.Replace(rawurl, "rtsp://", fmt.Sprintf("rtsp://%s:%s@", username, password), 1)
+func buildPlayURL(raw, username, password string) string {
+	if username == "" || password == "" {
+		return raw
 	}
-	return rawurl
+	before, after, ok := strings.Cut(raw, "rtsp://")
+	if !ok {
+		return raw
+	}
+	return before + "rtsp://" + username + ":" + password + "@" + after
 }
 
 func (a *Adapter) PTZControl(ctx context.Context, dev *ipc.Device, ch *ipc.Channel, in *ipc.PTZControlInput) error {
@@ -245,244 +195,76 @@ func (a *Adapter) PTZControl(ctx context.Context, dev *ipc.Device, ch *ipc.Chann
 	if in.Timeout <= 0 {
 		in.Timeout = 6
 	}
-	profileToken := xsdonvif.ReferenceToken(ch.ChannelID)
-
+	conn, id := onvifDev.Device, ch.ChannelID
+	speed := float64(in.Speed) / 255
+	var preset string
 	switch action {
 	case "preset_set", "set_preset":
-		if in.Preset < 1 || in.Preset > 255 {
-			return fmt.Errorf("preset must be in [1,255]")
-		}
-		_, err := sdkptz.Call_SetPreset(ctx, onvifDev.Device, p.SetPreset{
-			ProfileToken: profileToken,
-			PresetName:   xsd.String(fmt.Sprintf("Preset-%d", in.Preset)),
-			PresetToken:  xsdonvif.ReferenceToken(fmt.Sprintf("%d", in.Preset)),
-		})
-		return err
+		preset = "set"
 	case "preset_call", "goto_preset":
-		if in.Preset < 1 || in.Preset > 255 {
-			return fmt.Errorf("preset must be in [1,255]")
-		}
-		_, err := sdkptz.Call_GotoPreset(ctx, onvifDev.Device, p.GotoPreset{
-			ProfileToken: profileToken,
-			PresetToken:  xsdonvif.ReferenceToken(fmt.Sprintf("%d", in.Preset)),
-		})
-		return err
+		preset = "goto"
 	case "preset_delete", "del_preset", "remove_preset":
-		if in.Preset < 1 || in.Preset > 255 {
-			return fmt.Errorf("preset must be in [1,255]")
-		}
-		_, err := sdkptz.Call_RemovePreset(ctx, onvifDev.Device, p.RemovePreset{
-			ProfileToken: profileToken,
-			PresetToken:  xsdonvif.ReferenceToken(fmt.Sprintf("%d", in.Preset)),
-		})
-		return err
+		preset = "remove"
 	case "focus_add", "focus_near", "focus_plus":
-		return a.imagingFocusMove(ctx, onvifDev.Device, profileToken, float64(in.Speed)/255.0)
+		return conn.focus(ctx, id, speed)
 	case "focus_sub", "focus_far", "focus_minus":
-		return a.imagingFocusMove(ctx, onvifDev.Device, profileToken, -float64(in.Speed)/255.0)
+		return conn.focus(ctx, id, -speed)
 	case "iris_add", "iris_open", "aperture_add":
-		return a.imagingIrisAdjust(ctx, onvifDev.Device, profileToken, float64(in.Speed)/255.0)
+		return conn.iris(ctx, id, speed)
 	case "iris_sub", "iris_close", "aperture_sub":
-		return a.imagingIrisAdjust(ctx, onvifDev.Device, profileToken, -float64(in.Speed)/255.0)
-	}
-
-	if action == "stop" {
-		_, err := sdkptz.Call_Stop(ctx, onvifDev.Device, p.Stop{
-			ProfileToken: profileToken,
-			PanTilt:      true,
-			Zoom:         true,
-		})
-		return err
-	}
-
-	normalizedSpeed := math.Min(1.0, math.Max(0.0, float64(in.Speed)/255.0))
-	cmd := p.ContinuousMove{
-		ProfileToken: profileToken,
-		Velocity: xsdonvif.PTZSpeed{
-			PanTilt: xsdonvif.Vector2D{},
-			Zoom:    xsdonvif.Vector1D{},
-		},
-		Timeout: xsd.Duration("PT1S"),
-	}
-
-	switch action {
-	case "left":
-		cmd.Velocity.PanTilt.X = -normalizedSpeed
-	case "right":
-		cmd.Velocity.PanTilt.X = normalizedSpeed
-	case "up":
-		cmd.Velocity.PanTilt.Y = normalizedSpeed
-	case "down":
-		cmd.Velocity.PanTilt.Y = -normalizedSpeed
-	case "left_up":
-		cmd.Velocity.PanTilt.X = -normalizedSpeed
-		cmd.Velocity.PanTilt.Y = normalizedSpeed
-	case "left_down":
-		cmd.Velocity.PanTilt.X = -normalizedSpeed
-		cmd.Velocity.PanTilt.Y = -normalizedSpeed
-	case "right_up":
-		cmd.Velocity.PanTilt.X = normalizedSpeed
-		cmd.Velocity.PanTilt.Y = normalizedSpeed
-	case "right_down":
-		cmd.Velocity.PanTilt.X = normalizedSpeed
-		cmd.Velocity.PanTilt.Y = -normalizedSpeed
-	case "zoom_in":
-		cmd.Velocity.Zoom.X = normalizedSpeed
-	case "zoom_out":
-		cmd.Velocity.Zoom.X = -normalizedSpeed
+		return conn.iris(ctx, id, -speed)
+	case "stop":
+		return conn.stop(ctx, id)
 	default:
-		return fmt.Errorf("unsupported ptz action: %s", action)
-	}
-
-	_, err := sdkptz.Call_ContinuousMove(ctx, onvifDev.Device, cmd)
-	return err
-}
-
-func (a *Adapter) imagingFocusMove(ctx context.Context, dev *onvif.Device, profileToken xsdonvif.ReferenceToken, speed float64) error {
-	token, err := a.getVideoSourceToken(ctx, dev, profileToken)
-	if err != nil {
-		return err
-	}
-	req := imaging.Move{
-		VideoSourceToken: token,
-		Focus: xsdonvif.FocusMove{
-			Continuous: xsdonvif.ContinuousFocus{Speed: xsd.Float(speed)},
-		},
-	}
-
-	httpReply, err := dev.CallMethod(req)
-	if err != nil {
-		return err
-	}
-	type envelope struct {
-		Header struct{}
-		Body   struct {
-			MoveResponse struct{} `xml:"MoveResponse"`
+		direction, ok := directions[action]
+		if !ok {
+			return fmt.Errorf("unsupported ptz action: %s", action)
 		}
+		return conn.move(ctx, id, motion{pan: direction.pan * speed, tilt: direction.tilt * speed, zoom: direction.zoom * speed})
 	}
-	var reply envelope
-	return sdk.ReadAndParse(ctx, httpReply, &reply, "Move")
+	if in.Preset < 1 || in.Preset > 255 {
+		return fmt.Errorf("preset must be in [1,255]")
+	}
+	return conn.preset(ctx, id, preset, in.Preset)
 }
 
-func (a *Adapter) imagingIrisAdjust(ctx context.Context, dev *onvif.Device, profileToken xsdonvif.ReferenceToken, delta float64) error {
-	// 通过成像参数接口调节光圈，delta>0 放大，delta<0 缩小。
-	token, err := a.getVideoSourceToken(ctx, dev, profileToken)
-	if err != nil {
-		return err
-	}
-	settings, err := a.getImagingSettings(ctx, dev, token)
-	if err != nil {
-		return err
-	}
-	if settings.Exposure == nil {
-		settings.Exposure = &xsdonvif.Exposure20{}
-	}
-
-	// 光圈值通常为 0~1 区间，按速度做增量调整。
-	step := math.Max(0.02, math.Min(0.3, math.Abs(delta)))
-	next := settings.Exposure.Iris
-	if delta >= 0 {
-		next += step
-	} else {
-		next -= step
-	}
-	if next < 0 {
-		next = 0
-	}
-	if next > 1 {
-		next = 1
-	}
-
-	settings.Exposure.Mode = xsdonvif.ExposureMode("MANUAL")
-	settings.Exposure.Iris = next
-	return a.setImagingSettings(ctx, dev, token, settings)
+var directions = map[string]motion{
+	"left": {pan: -1}, "right": {pan: 1}, "up": {tilt: 1}, "down": {tilt: -1},
+	"left_up": {pan: -1, tilt: 1}, "left_down": {pan: -1, tilt: -1}, "right_up": {pan: 1, tilt: 1}, "right_down": {pan: 1, tilt: -1},
+	"zoom_in": {zoom: 1}, "zoom_out": {zoom: -1},
 }
 
-// getImagingSettings 获取当前视频源成像参数（用于光圈增减前读取基线值）。
-func (a *Adapter) getImagingSettings(ctx context.Context, dev *onvif.Device, token xsdonvif.ReferenceToken) (xsdonvif.ImagingSettings20, error) {
-	httpReply, err := dev.CallMethod(imaging.GetImagingSettings{VideoSourceToken: token})
-	if err != nil {
-		return xsdonvif.ImagingSettings20{}, err
-	}
-	type envelope struct {
-		Header struct{}
-		Body   struct {
-			GetImagingSettingsResponse struct {
-				ImagingSettings xsdonvif.ImagingSettings20 `xml:"ImagingSettings"`
-			} `xml:"GetImagingSettingsResponse"`
-		}
-	}
-	var reply envelope
-	if err := sdk.ReadAndParse(ctx, httpReply, &reply, "GetImagingSettings"); err != nil {
-		return xsdonvif.ImagingSettings20{}, err
-	}
-	return reply.Body.GetImagingSettingsResponse.ImagingSettings, nil
-}
-
-// setImagingSettings 写回成像参数（光圈、曝光等）。
-func (a *Adapter) setImagingSettings(ctx context.Context, dev *onvif.Device, token xsdonvif.ReferenceToken, settings xsdonvif.ImagingSettings20) error {
-	httpReply, err := dev.CallMethod(imaging.SetImagingSettings{
-		VideoSourceToken: token,
-		ImagingSettings:  settings,
-		ForcePersistence: xsd.Boolean(true),
+func (a *Adapter) knownAddress(address string) bool {
+	found := false
+	a.devices.Range(func(id string, device *Device) bool {
+		unlock := a.lockDevice(id)
+		found = device.config.address == address
+		unlock()
+		return !found
 	})
-	if err != nil {
-		return err
-	}
-	type envelope struct {
-		Header struct{}
-		Body   struct {
-			SetImagingSettingsResponse struct{} `xml:"SetImagingSettingsResponse"`
-		}
-	}
-	var reply envelope
-	return sdk.ReadAndParse(ctx, httpReply, &reply, "SetImagingSettings")
+	return found
 }
-
-// getVideoSourceToken 通过 ProfileToken 解析视频源 token。
-func (a *Adapter) getVideoSourceToken(ctx context.Context, dev *onvif.Device, profileToken xsdonvif.ReferenceToken) (xsdonvif.ReferenceToken, error) {
-	resp, err := sdkmedia.Call_GetProfile(ctx, dev, m.GetProfile{ProfileToken: profileToken})
-	if err != nil {
-		return "", err
-	}
-	if resp.Profile.VideoSourceConfiguration.SourceToken == "" {
-		return "", fmt.Errorf("video source token is empty")
-	}
-	return resp.Profile.VideoSourceConfiguration.SourceToken, nil
-}
-
 func (a *Adapter) Discover(ctx context.Context, w io.Writer) error {
-	recv, err := onvif.AllAvailableDevicesAtSpecificEthernetInterfaces()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	addresses, err := discoverAddresses(ctx)
 	if err != nil {
 		return err
 	}
-
 	for {
 		select {
-		case dev, ok := <-recv:
-			if !ok {
-				return nil
-			}
-			var exists bool
-			a.devices.Range(func(key string, value *Device) bool {
-				unlock := a.lockDevice(key)
-				defer unlock()
-				if value.config.address == dev.GetDeviceParams().Xaddr {
-					exists = true
-					return false
-				}
-				return true
-			})
-			if exists {
-				continue
-			}
-			b, _ := json.Marshal(toDiscoverResponse(dev))
-			_, _ = w.Write(b)
 		case <-ctx.Done():
 			return nil
 		case <-time.After(3 * time.Second):
-			slog.DebugContext(ctx, "discover timeout")
 			return nil
+		case addr, ok := <-addresses:
+			if !ok {
+				return nil
+			}
+			if !a.knownAddress(addr) {
+				data, _ := json.Marshal(toDiscoverResponse(addr))
+				_, _ = w.Write(data)
+			}
 		}
 	}
 }

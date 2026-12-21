@@ -196,7 +196,15 @@ func (g *GB28181API) Subscribe(ctx context.Context, in *SubscribeInput) error {
 		}
 		return fmt.Errorf("subscription does not exist: %s", cmdType)
 	}
-	if !in.Cancel {
+	// 同一个下游对话可以同时服务手动和级联订阅，只有最后一个使用方退出才实际退订。
+	if in.Cancel && !manualSubscription && dialog.autoRefresh {
+		return nil
+	}
+	if in.Cancel && manualSubscription && g.hasReferencedCascadeSubscription(key) {
+		dialog.autoRefresh = false
+		return nil
+	}
+	if manualSubscription && !in.Cancel {
 		intentInput := normalizedManualSubscriptionInput(*in, deviceID, targetID, cmdType, expires)
 		managed, persistErr := g.saveManualSubscriptionIntent(ctx, key, intentInput, dialog.identity, dialog.localGatewayID)
 		manualIntentManaged = managed
@@ -210,6 +218,10 @@ func (g *GB28181API) Subscribe(ctx context.Context, in *SubscribeInput) error {
 	if dialog.eventValue == "" {
 		// 设备侧传统订阅沿用 presence；Catalog;id=num 仅用于 2014+ 域间目录订阅。
 		dialog.eventValue = "presence"
+		if cmdType == "Catalog" && classifyGBCatalogItem(deviceID) == GBCatalogItemSystem {
+			// 同一对话续订、退订须复用首订的事件编号。
+			dialog.eventValue = buildSubscriptionEventValueForVersion(version, cmdType, strconv.Itoa(requestBody.SN))
+		}
 	}
 	previousNotify := dialog.snapshotNotifyDialog()
 	dialogResponse := dialog.response
@@ -327,13 +339,16 @@ func (g *GB28181API) Subscribe(ctx context.Context, in *SubscribeInput) error {
 	dialog.expiresAt = now.Add(time.Duration(negotiatedExpires) * time.Second)
 	dialog.refreshAt = outgoingSubscriptionRefreshAt(now, negotiatedExpires)
 	dialog.refreshing = false
-	dialog.autoRefresh = !isCascadeSubscribeContext(ctx)
-	dialog.refreshInput = *in
-	dialog.refreshInput.DeviceID = deviceID
-	dialog.refreshInput.TargetID = targetID
-	dialog.refreshInput.Event = outgoingSubscriptionEventName(cmdType)
-	dialog.refreshInput.Expires = negotiatedExpires
-	dialog.refreshInput.Cancel = false
+	// 级联续订仅更新对话有效期，不覆盖手动订阅的续订参数。
+	if manualSubscription || !dialog.autoRefresh {
+		dialog.autoRefresh = manualSubscription
+		dialog.refreshInput = *in
+		dialog.refreshInput.DeviceID = deviceID
+		dialog.refreshInput.TargetID = targetID
+		dialog.refreshInput.Event = outgoingSubscriptionEventName(cmdType)
+		dialog.refreshInput.Expires = negotiatedExpires
+		dialog.refreshInput.Cancel = false
+	}
 	dialog.cancelPending.Store(false)
 	if err := dialog.confirmNotifyDialog(response, negotiatedExpires); err != nil {
 		g.compareAndDeleteOutgoingSubscription(key, dialog)

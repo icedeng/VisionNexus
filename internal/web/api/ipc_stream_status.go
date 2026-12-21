@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/icedeng/VisionNexus/internal/core/ipc"
-	"github.com/icedeng/VisionNexus/internal/core/sms"
 	"github.com/icedeng/VisionNexus/pkg/zlm"
 )
 
@@ -35,7 +34,7 @@ func liveChannelStream(ch *ipc.Channel) (channelStreamKey, bool) {
 			key.app = "live"
 		}
 	case ipc.TypeOnvif:
-		key.node, key.app, key.stream = sms.DefaultMediaServerID, "live", ch.ID
+		key.app, key.stream = "live", ch.ID
 	default:
 		return key, false
 	}

@@ -935,13 +935,12 @@ type Media struct {
 
 type Duration time.Duration
 
-func (d *Duration) UnmarshalText(b []byte) error {
-	x, err := time.ParseDuration(string(b))
-	if err != nil {
-		return err
+func (d *Duration) UnmarshalText(text []byte) error {
+	parsed, err := time.ParseDuration(string(text))
+	if err == nil {
+		*d = Duration(parsed)
 	}
-	*d = Duration(x)
-	return nil
+	return err
 }
 
 // UnmarshalJSON 同时兼容配置 API 历史使用的纳秒整数和便于人工调用的时长字符串。

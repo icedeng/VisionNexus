@@ -2,13 +2,9 @@ package lalmax
 
 import (
 	"context"
-	"encoding/json"
 )
 
-const (
-	apiCtrlStartRelayPull = "/api/ctrl/start_relay_pull"
-	apiCtrlStopRelayPull  = "/api/ctrl/stop_relay_pull"
-)
+const apiCtrlStartRelayPull = "/api/ctrl/start_relay_pull"
 
 type ApiCtrlStartRelayPullReq struct {
 	Url           string `json:"url"`             // 必填项，回源拉流的完整url地址，目前支持rtmp和rtsp
@@ -74,28 +70,12 @@ type ApiCtrlStartRelayPullResp struct {
 }
 
 func (e *Engine) CtrlStartRelayPull(ctx context.Context, in ApiCtrlStartRelayPullReq) (*ApiCtrlStartRelayPullResp, error) {
-	body, err := struct2map(in)
+	session, err := control[ApiCtrlStartRelayPullResp](ctx, e, apiCtrlStartRelayPull, in)
+	if err == nil {
+		err = session.Err()
+	}
 	if err != nil {
 		return nil, err
 	}
-	var resp ApiCtrlStartRelayPullResp
-	if err := e.post(ctx, apiCtrlStartRelayPull, body, &resp); err != nil {
-		return nil, err
-	}
-	if err := resp.Err(); err != nil {
-		return nil, err
-	}
-	return &resp, nil
-}
-
-func struct2map(in any) (map[string]any, error) {
-	b, err := json.Marshal(in)
-	if err != nil {
-		return nil, err
-	}
-	var out map[string]any
-	if err := json.Unmarshal(b, &out); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return session, nil
 }

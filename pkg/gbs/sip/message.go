@@ -5,138 +5,98 @@ import (
 	"fmt"
 	"net"
 	"strings"
+
+	"github.com/gofrs/uuid"
 )
 
-// MessageID MessageID
+// MessageID 区分本地消息实例，与对端发送的 Call-ID 分开。
 type MessageID string
 
-// RequestMethod This is syntactic sugar around the string type, so make sure to use
-// the Equals method rather than built-in equality, or you'll fall foul of case differences.
-// If you're defining your own Method, uppercase is preferred but not compulsory.
-// type RequestMethod string
-
-// It's nicer to avoid using raw strings to represent methods, so the following standard
-// method names are defined here as constants for convenience.
 const (
+	MethodRegister  = "REGISTER"
 	MethodInvite    = "INVITE"
 	MethodACK       = "ACK"
-	MethodCancel    = "CANCEL"
 	MethodBYE       = "BYE"
-	MethodRegister  = "REGISTER"
-	MethodOptions   = "OPTIONS"
+	MethodCancel    = "CANCEL"
+	MethodMessage   = "MESSAGE"
+	MethodInfo      = "INFO"
 	MethodSubscribe = "SUBSCRIBE"
 	MethodNotify    = "NOTIFY"
-	// REFER    = "REFER"
-	MethodInfo    = "INFO"
-	MethodMessage = "MESSAGE"
+	MethodOptions   = "OPTIONS"
 )
 
-// Message introduces common SIP message RFC 3261 - 7.
+// Message 是请求、响应与传输层共用的接口。
 type Message interface {
-	MessageID() MessageID
-
+	fmt.Stringer
 	Clone() Message
-	// Start line returns message start line.
-	StartLine() string
-	// String returns string representation of SIP message in RFC 3261 form.
-	String() string
-	// SipVersion returns SIP protocol version.
+	MessageID() MessageID
 	SipVersion() string
-	// SetSipVersion sets SIP protocol version.
-	SetSipVersion(version string)
-
-	// Headers returns all message headers.
-	Headers() []Header
-	// GetHeaders returns slice of headers of the given type.
-	GetHeaders(name string) []Header
-	// AppendHeader appends header to message.
-	AppendHeader(header Header)
-	// PrependHeader prepends header to message.
-	RemoveHeader(name string)
-
-	// Body returns message body.
+	SetSipVersion(string)
+	StartLine() string
+	IsAck() bool
+	IsCancel() bool
 	Body() []byte
-	// SetBody sets message body.
-	SetBody(body []byte, setContentLength bool)
+	SetBody([]byte, bool)
 
-	/* Helper getters for common headers */
-	// CallID returns 'Call-ID' header.
-	CallID() (*CallID, bool)
-	// Via returns the top 'Via' header field.
-	Via() (ViaHeader, bool)
-	// ViaHop returns the first segment of the top 'Via' header.
+	Headers() []Header
+	AppendHeader(Header)
+	RemoveHeader(string)
+	GetHeaders(string) []Header
 	ViaHop() (*ViaHop, bool)
-	// From returns 'From' header field.
+	Via() (ViaHeader, bool)
 	From() (*FromHeader, bool)
-	// To returns 'To' header field.
 	To() (*ToHeader, bool)
-	// CSeq returns 'CSeq' header field.
-	CSeq() (*CSeq, bool)
-	ContentLength() (*ContentLength, bool)
-	ContentType() (*ContentType, bool)
 	Contact() (*ContactHeader, bool)
+	CSeq() (*CSeq, bool)
+	CallID() (*CallID, bool)
+	ContentType() (*ContentType, bool)
+	ContentLength() (*ContentLength, bool)
 
 	Transport() string
-	Source() net.Addr
-	SetSource(src net.Addr)
-	Destination() net.Addr
-	SetDestination(dest net.Addr)
-	SetConnection(Connection)
 	GetConnection() Connection
-
-	IsCancel() bool
-	IsAck() bool
+	SetConnection(Connection)
+	Source() net.Addr
+	Destination() net.Addr
+	SetSource(net.Addr)
+	SetDestination(net.Addr)
 }
 
 type message struct {
-	// message headers
 	*headers
 	messID       MessageID
 	sipVersion   string
-	body         []byte
-	source, dest net.Addr
 	startLine    func() string
-
-	conn Connection `json:"-"`
+	body         []byte
+	conn         Connection `json:"-"`
+	source, dest net.Addr
 }
 
-// MessageID MessageID
-func (msg *message) MessageID() MessageID {
-	return msg.messID
+// 接收保留报文原始长度头，发送由 SetBody 生成唯一的长度头。
+func (m *message) initialize(id MessageID, version string, line func() string, fields []Header, payload []byte, outbound bool) {
+	if id == "" {
+		id = MessageID(uuid.Must(uuid.NewV4()).String())
+	}
+	m.messID, m.sipVersion, m.startLine = id, version, line
+	m.headers = newHeaders(fields)
+	m.SetBody(payload, outbound)
 }
 
-// StartLine StartLine
-func (msg *message) StartLine() string {
-	return msg.startLine()
-}
+func (m *message) MessageID() MessageID         { return m.messID }
+func (m *message) StartLine() string            { return m.startLine() }
+func (m *message) SipVersion() string           { return m.sipVersion }
+func (m *message) SetSipVersion(version string) { m.sipVersion = version }
+func (m *message) Body() []byte                 { return m.body }
 
-func (msg *message) String() string {
-	var buffer bytes.Buffer
-
-	// write message start line
-	buffer.WriteString(msg.StartLine() + "\r\n")
-	// Write the headers.
-	buffer.WriteString(msg.headers.String())
-	// message body
-	buffer.WriteString("\r\n")
-	buffer.Write(msg.Body())
-
-	return buffer.String()
-}
-
-// SipVersion SipVersion
-func (msg *message) SipVersion() string {
-	return msg.sipVersion
-}
-
-// SetSipVersion SetSipVersion
-func (msg *message) SetSipVersion(version string) {
-	msg.sipVersion = version
-}
-
-// Body Body
-func (msg *message) Body() []byte {
-	return msg.body
+func (m *message) String() string {
+	line, fields := m.StartLine(), m.headers.String()
+	var wire strings.Builder
+	wire.Grow(len(line) + len(fields) + 4 + len(m.body))
+	wire.WriteString(line)
+	wire.WriteString("\r\n")
+	wire.WriteString(fields)
+	wire.WriteString("\r\n")
+	wire.Write(m.body)
+	return wire.String()
 }
 
 // SetBody sets message body, calculates it length and add 'Content-Length' header.
@@ -335,136 +295,68 @@ func validateOutboundURI(owner string, uri *URI) error {
 	return nil
 }
 
-// Transport  Transport
-func (msg *message) Transport() string {
-	if viaHop, ok := msg.ViaHop(); ok {
-		return viaHop.Transport
+func (m *message) Transport() string {
+	hop, ok := m.ViaHop()
+	if !ok {
+		return DefaultProtocol
 	}
-	return DefaultProtocol
+	return hop.Transport
+}
+func (m *message) Source() net.Addr             { return m.source }
+func (m *message) Destination() net.Addr        { return m.dest }
+func (m *message) SetSource(addr net.Addr)      { m.source = addr }
+func (m *message) SetDestination(addr net.Addr) { m.dest = addr }
+func (m *message) GetConnection() Connection    { return m.conn }
+func (m *message) SetConnection(c Connection)   { m.conn = c }
+
+func (m *message) copyEndpoints(other *message) {
+	m.source, m.dest, m.conn = other.source, other.dest, other.conn
 }
 
-// Source Source
-func (msg *message) Source() net.Addr {
-	return msg.source
-}
-
-// SetSource SetSource
-func (msg *message) SetSource(src net.Addr) {
-	msg.source = src
-}
-
-func (msg *message) SetConnection(conn Connection) {
-	msg.conn = conn
-}
-
-func (msg *message) GetConnection() Connection {
-	return msg.conn
-}
-
-// Destination Destination
-func (msg *message) Destination() net.Addr {
-	return msg.dest
-}
-
-// SetDestination SetDestination
-func (msg *message) SetDestination(dest net.Addr) {
-	msg.dest = dest
-}
-
-// URI  A SIP or SIPS URI, including all params and URI header params.
-// noinspection GoNameStartsWithPackageName
+// URI 的地址、路由参数和请求头各自保留原始转义和顺序。
 type URI struct {
-	// True if and only if the URI is a SIPS URI.
-	FIsEncrypted bool
-
-	// The user part of the URI: the 'joe' in sip:joe@bloggs.com
-	// This is a pointer, so that URIs without a user part can have 'nil'.
-	FUser MaybeString
-
-	// The password field of the URI. This is represented in the URI as joe:hunter2@bloggs.com.
-	// Note that if a URI has a password field, it *must* have a user field as well.
-	// This is a pointer, so that URIs without a password field can have 'nil'.
-	// Note that RFC 3261 strongly recommends against the use of password fields in SIP URIs,
-	// as they are fundamentally insecure.
-	FPassword MaybeString
-
-	// The host part of the URI. This can be a domain, or a string representation of an IP address.
-	FHost string
-
-	// The port part of the URI. This is optional, and so is represented here as a pointer type.
-	FPort *Port
-
-	// Any parameters associated with the URI.
-	// These are used to provide information about requests that may be constructed from the URI.
-	// (For more details, see RFC 3261 section 19.1.1).
-	// These appear as a semicolon-separated list of key=value pairs following the host[:port] part.
-	FUriParams Params
-
-	// Any headers to be included on requests constructed from this URI.
-	// These appear as a '&'-separated list at the end of the URI, introduced by '?'.
-	// Although the values of the map are MaybeStrings, they will never be NoString in practice as the parser
-	// guarantees to not return blank values for header elements in SIP URIs.
-	// You should not set the values of headers to NoString.
-	FHeaders Params
+	FIsEncrypted         bool
+	FUser, FPassword     MaybeString
+	FHost                string
+	FPort                *Port
+	FUriParams, FHeaders Params
 }
 
-// User User
-func (uri *URI) User() MaybeString {
-	return uri.FUser
-}
+func (uri *URI) User() MaybeString   { return uri.FUser }
+func (uri *URI) Host() string        { return uri.FHost }
+func (uri *URI) SetHost(host string) { uri.FHost = host }
 
-// Host Host
-func (uri *URI) Host() string {
-	return uri.FHost
-}
-
-// SetHost SetHost
-func (uri *URI) SetHost(host string) {
-	uri.FHost = host
-}
-
-// Generates the string representation of a SipUri struct.
 func (uri *URI) String() string {
-	var buffer bytes.Buffer
-
-	// Compulsory protocol identifier.
+	scheme := "sip:"
 	if uri.FIsEncrypted {
-		buffer.WriteString("sips")
-		buffer.WriteString(":")
-	} else {
-		buffer.WriteString("sip")
-		buffer.WriteString(":")
+		scheme = "sips:"
 	}
-
-	// Optional userinfo part.
-	if user, ok := uri.FUser.(String); ok && user.String() != "" {
-		buffer.WriteString(uri.FUser.String())
-		if pass, ok := uri.FPassword.(String); ok && pass.String() != "" {
-			buffer.WriteString(":")
-			buffer.WriteString(pass.String())
+	var b strings.Builder
+	b.WriteString(scheme)
+	if user, ok := uri.FUser.(String); ok && user.Str != "" {
+		b.WriteString(user.Str)
+		if pass, ok := uri.FPassword.(String); ok && pass.Str != "" {
+			b.WriteByte(':')
+			b.WriteString(pass.Str)
 		}
-		buffer.WriteString("@")
+		b.WriteByte('@')
 	}
-
-	// Compulsory hostname. RFC 3261 要求 IPv6 地址在 SIP URI 中使用方括号。
-	buffer.WriteString(formatSIPHost(uri.FHost))
-
-	// Optional port number.
+	b.WriteString(formatSIPHost(uri.FHost))
 	if uri.FPort != nil {
-		buffer.WriteString(fmt.Sprintf(":%d", *uri.FPort))
+		b.WriteByte(':')
+		b.WriteString(uri.FPort.String())
 	}
+	writeURIFields(&b, uri.FUriParams, ';', ';')
+	writeURIFields(&b, uri.FHeaders, '?', '&')
+	return b.String()
+}
 
-	if (uri.FUriParams != nil) && uri.FUriParams.Length() > 0 {
-		buffer.WriteString(";")
-		buffer.WriteString(uri.FUriParams.ToString(';'))
+func writeURIFields(dest *strings.Builder, values Params, prefix, delimiter byte) {
+	if values == nil || values.Length() == 0 {
+		return
 	}
-
-	if (uri.FHeaders != nil) && uri.FHeaders.Length() > 0 {
-		buffer.WriteString("?")
-		buffer.WriteString(uri.FHeaders.ToString('&'))
-	}
-
-	return buffer.String()
+	dest.WriteByte(prefix)
+	dest.WriteString(values.ToString(delimiter))
 }
 
 func formatSIPHost(host string) string {
@@ -477,39 +369,22 @@ func formatSIPHost(host string) string {
 	return host
 }
 
-// Clone the Sip URI.
 func (uri *URI) Clone() *URI {
-	var newURI *URI
 	if uri == nil {
-		return newURI
+		return nil
 	}
-
-	newURI = &URI{
-		FIsEncrypted: uri.FIsEncrypted,
-		FUser:        uri.FUser,
-		FPassword:    uri.FPassword,
-		FHost:        uri.FHost,
-		FUriParams:   cloneWithNil(uri.FUriParams),
-		FHeaders:     cloneWithNil(uri.FHeaders),
-	}
-	if uri.FPort != nil {
-		newURI.FPort = uri.FPort.Clone()
-	}
-	return newURI
+	out := *uri
+	out.FPort = uri.FPort.Clone()
+	out.FUriParams = copyParams(uri.FUriParams, NewParams)
+	out.FHeaders = copyParams(uri.FHeaders, NewParams)
+	return &out
 }
 
-// Equals Determine if the SIP URI is equal to the specified URI according to the rules laid down in RFC 3261 s. 19.1.4.
+// Equals 继续使用现有的 URI 参数、百分号编码和大小写比较规则。
 func (uri *URI) Equals(val any) bool {
 	otherPtr, ok := val.(*URI)
-	if !ok {
-		return false
-	}
-
-	if uri == otherPtr {
-		return true
-	}
-	if uri == nil && otherPtr != nil || uri != nil && otherPtr == nil {
-		return false
+	if !ok || uri == nil || otherPtr == nil || uri == otherPtr {
+		return ok && uri == otherPtr
 	}
 
 	if uri.FIsEncrypted != otherPtr.FIsEncrypted ||
@@ -648,11 +523,4 @@ func isRFC2396Unreserved(value byte) bool {
 		value >= 'A' && value <= 'Z' ||
 		value >= '0' && value <= '9' ||
 		strings.ContainsRune("-_.!~*'()", rune(value))
-}
-
-func cloneWithNil(params Params) Params {
-	if params == nil {
-		return NewParams()
-	}
-	return params.Clone()
 }

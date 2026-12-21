@@ -22,45 +22,28 @@ import (
 
 const testPlaySecret = "unit-test-secret"
 
-// makePlayToken 生成播放 token 用于测试
-func makePlayToken(t *testing.T, app, stream string, expiresAt time.Time) string {
+func testPlaybackGrant(t *testing.T, key, app, stream, node string, until time.Time) string {
 	t.Helper()
-	secret := testPlaySecret + "_play"
-	token, err := web.NewToken(
-		map[string]any{"stream": stream, "app": app, "media_server_id": "local"},
-		secret,
-		web.WithExpiresAt(expiresAt),
-	)
-	if err != nil {
-		t.Fatalf("生成播放 token 失败: %v", err)
+	claims := map[string]any{"stream": stream, "app": app}
+	if node != "" {
+		claims["media_server_id"] = node
 	}
-	return token
-}
-
-func makePlayTokenForMedia(t *testing.T, app, stream, mediaServerID string) string {
-	t.Helper()
-	token, err := web.NewToken(
-		map[string]any{"stream": stream, "app": app, "media_server_id": mediaServerID},
-		testPlaySecret+"_play",
-		web.WithExpiresAt(time.Now().Add(time.Hour)),
-	)
+	token, err := web.NewToken(claims, key, web.WithExpiresAt(until))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return token
 }
-
-// newTestUsecase 创建带最小配置的 Usecase 用于测试 verifyPlayToken
+func makePlayToken(t *testing.T, app, stream string, expires time.Time) string {
+	return testPlaybackGrant(t, testPlaySecret+"_play", app, stream, "local", expires)
+}
+func makePlayTokenForMedia(t *testing.T, app, stream, id string) string {
+	return testPlaybackGrant(t, testPlaySecret+"_play", app, stream, id, time.Now().Add(time.Hour))
+}
 func newTestUsecase() *Usecase {
-	return &Usecase{
-		Conf: &conf.Bootstrap{
-			Server: conf.Server{
-				HTTP: conf.ServerHTTP{
-					JwtSecret: testPlaySecret,
-				},
-			},
-		},
-	}
+	cfg := new(conf.Bootstrap)
+	cfg.Server.HTTP.JwtSecret = testPlaySecret
+	return &Usecase{Conf: cfg}
 }
 
 func TestVerifyPlayToken(t *testing.T) {
@@ -74,68 +57,23 @@ func TestVerifyPlayToken(t *testing.T) {
 		method     string
 		wantStatus int
 	}
+	const camera = "34020000001320000001"
+	deadline := time.Now().Add(42 * time.Hour)
+	rtp := "token=" + makePlayToken(t, "rtp", camera, deadline)
+	flv := "/rtp/" + camera + ".live.flv"
 	tests := []playRequestTest{
-		{
-			name:       "正常 http_flv 请求",
-			path:       "/rtp/34020000001320000001.live.flv",
-			query:      "token=" + makePlayToken(t, "rtp", "34020000001320000001", time.Now().Add(42*time.Hour)),
-			wantStatus: http.StatusOK,
-		},
-		{
-			name:       "正常 hls 请求",
-			path:       "/live/camera01/hls.fmp4.m3u8",
-			query:      "token=" + makePlayToken(t, "live", "camera01", time.Now().Add(42*time.Hour)),
-			wantStatus: http.StatusOK,
-		},
-		{
-			name:       "webrtc 请求（stream 在 query 中）",
-			path:       "/index/api/webrtc",
-			query:      "app=rtp&stream=34020000001320000001&type=play&token=" + makePlayToken(t, "rtp", "34020000001320000001", time.Now().Add(42*time.Hour)),
-			wantStatus: http.StatusOK,
-		},
-		{
-			name:       "缺少 token",
-			path:       "/rtp/34020000001320000001.live.flv",
-			query:      "",
-			wantStatus: http.StatusForbidden,
-		},
-		{
-			name:       "token 已过期",
-			path:       "/rtp/34020000001320000001.live.flv",
-			query:      "token=" + makePlayToken(t, "rtp", "34020000001320000001", time.Now().Add(-1*time.Hour)),
-			wantStatus: http.StatusForbidden,
-		},
-		{
-			name:       "token 中 stream 与路径不匹配",
-			path:       "/rtp/other_stream.live.flv",
-			query:      "token=" + makePlayToken(t, "rtp", "34020000001320000001", time.Now().Add(42*time.Hour)),
-			wantStatus: http.StatusForbidden,
-		},
-		{
-			name:       "错误密钥签发的 token",
-			path:       "/rtp/34020000001320000001.live.flv",
-			query:      "token=" + makeTokenWithWrongSecret(t),
-			wantStatus: http.StatusForbidden,
-		},
-		{
-			name:       "HLS 初始化文件无 token 拒绝",
-			path:       "/rtp/34020000001320000001/init.mp4",
-			query:      "",
-			wantStatus: http.StatusForbidden,
-		},
-		{
-			name:       "HLS 分片 mp4 无 token 拒绝",
-			path:       "/rtp/34020000001320000001/2026-07-29/22/56-45_21.mp4",
-			query:      "",
-			wantStatus: http.StatusForbidden,
-		},
-		{
-			name:       "HLS 分片 m4s 无 token 拒绝",
-			path:       "/rtp/34020000001320000001/seg-1.m4s",
-			query:      "",
-			wantStatus: http.StatusForbidden,
-		},
+		{name: "正常 http_flv 请求", path: flv, query: rtp, wantStatus: 200},
+		{name: "正常 hls 请求", path: "/live/camera01/hls.fmp4.m3u8", query: "token=" + makePlayToken(t, "live", "camera01", deadline), wantStatus: 200},
+		{name: "WebRTC 播放", path: "/index/api/webrtc", query: "app=rtp&stream=" + camera + "&type=play&" + rtp, wantStatus: 200},
+		{name: "缺少 token", path: flv, wantStatus: 403},
+		{name: "token 已过期", path: flv, query: "token=" + makePlayToken(t, "rtp", camera, time.Now().Add(-time.Hour)), wantStatus: 403},
+		{name: "stream 不匹配", path: "/rtp/other_stream.live.flv", query: rtp, wantStatus: 403},
+		{name: "错误密钥签发的 token", path: flv, query: "token=" + testPlaybackGrant(t, "wrong-secret_play", "rtp", camera, "", deadline), wantStatus: 403},
 	}
+	for _, file := range []string{"init.mp4", "2026-07-29/22/56-45_21.mp4", "seg-1.m4s"} {
+		tests = append(tests, playRequestTest{name: "HLS 无凭据拒绝 " + file, path: "/rtp/" + camera + "/" + file, wantStatus: 403})
+	}
+
 	validToken := "token=" + makePlayToken(t, "live", "camera01", time.Now().Add(time.Hour))
 	for _, p := range []string{
 		"/live/camera01/init.mp4", "/live/camera01/2026-11-10/01/seg.m4s", "/live/camera01/seg.ts",
@@ -166,32 +104,24 @@ func TestVerifyPlayToken(t *testing.T) {
 		tests = append(tests, playRequestTest{name: "拒绝修改媒体资源 " + method, path: "/live/camera01/init.mp4", query: validToken, method: method, wantStatus: http.StatusForbidden})
 	}
 
+	router := gin.New()
+	router.Any("/proxy/sms/*path", func(c *gin.Context) {
+		if err := uc.verifyPlayToken(c, c.Param("path")); err != nil {
+			c.AbortWithStatus(http.StatusForbidden)
+			return
+		}
+		c.String(200, "pass")
+	})
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			r := gin.New()
-			r.Any("/proxy/sms/*path", func(c *gin.Context) {
-				path := c.Param("path")
-				if err := uc.verifyPlayToken(c, path); err != nil {
-					c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"code": 403, "msg": err.Error()})
-					return
-				}
-				c.String(http.StatusOK, "pass")
-			})
-
+			target := "/proxy/sms/_media/local" + tt.path
+			if len(tt.query) > 0 {
+				target += "?" + tt.query
+			}
 			w := httptest.NewRecorder()
-			reqURL := "/proxy/sms/_media/local" + tt.path
-			if tt.query != "" {
-				reqURL += "?" + tt.query
-			}
-			method := tt.method
-			if method == "" {
-				method = http.MethodGet
-			}
-			req := httptest.NewRequest(method, reqURL, nil)
-			r.ServeHTTP(w, req)
-
+			router.ServeHTTP(w, httptest.NewRequest(tt.method, target, nil))
 			if w.Code != tt.wantStatus {
-				t.Errorf("want status %d, got %d, body: %s", tt.wantStatus, w.Code, w.Body.String())
+				t.Fatalf("%s status %d want %d", tt.path, w.Code, tt.wantStatus)
 			}
 		})
 	}
@@ -286,17 +216,4 @@ func TestLegacyProxyPathNeverTreatsAppAsMediaServerRoute(t *testing.T) {
 	if mediaServerID != sms.DefaultMediaServerID || upstreamPath != "/rtp/stream-1.live.flv" {
 		t.Fatalf("legacy route = %q %q, want unchanged default-node route", mediaServerID, upstreamPath)
 	}
-}
-
-// makeTokenWithWrongSecret 用错误密钥生成 token
-func makeTokenWithWrongSecret(t *testing.T) string {
-	t.Helper()
-	token, err := web.NewToken(
-		map[string]any{"stream": "34020000001320000001", "app": "rtp"},
-		"wrong-secret_play",
-	)
-	if err != nil {
-		t.Fatalf("生成错误密钥 token 失败: %v", err)
-	}
-	return token
 }

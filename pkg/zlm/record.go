@@ -39,50 +39,21 @@ type StopRecordResponse struct {
 }
 
 // StartRecord 开始录制，触发 ZLM 对指定流进行 MP4 录制
+// 启动和停止共用录制标识。空目录和非正切片时长使用媒体节点默认值。
 func (e *Engine) StartRecord(req StartRecordRequest) (*StartRecordResponse, error) {
-	data := map[string]any{
-		"type":   req.Type,
-		"vhost":  req.Vhost,
-		"app":    req.App,
-		"stream": req.Stream,
+	fields := map[string]any{"vhost": req.Vhost, "app": req.App, "stream": req.Stream, "type": req.Type}
+	if req.MaxSecond > 0 {
+		fields["max_second"] = req.MaxSecond
 	}
 	if req.CustomPath != "" {
-		data["customized_path"] = req.CustomPath
+		fields["customized_path"] = req.CustomPath
 	}
-	if req.MaxSecond > 0 {
-		data["max_second"] = req.MaxSecond
-	}
-
-	var resp StartRecordResponse
-	if err := e.post(startRecordPath, data, &resp); err != nil {
-		return nil, err
-	}
-	if err := e.ErrHandle(resp.Code, resp.Msg); err != nil {
-		return nil, err
-	}
-	return &resp, nil
+	return command[StartRecordResponse](e, context.Background(), startRecordPath, fields)
 }
-
-// StopRecord 停止录制
 func (e *Engine) StopRecord(req StopRecordRequest) (*StopRecordResponse, error) {
-	data := map[string]any{
-		"type":   req.Type,
-		"vhost":  req.Vhost,
-		"app":    req.App,
-		"stream": req.Stream,
-	}
-
-	var resp StopRecordResponse
-	if err := e.post(stopRecordPath, data, &resp); err != nil {
-		return nil, err
-	}
-	if err := e.ErrHandle(resp.Code, resp.Msg); err != nil {
-		return nil, err
-	}
-	return &resp, nil
+	return command[StopRecordResponse](e, context.Background(), stopRecordPath, req)
 }
 
-// MediaTrack 流的音视频轨道信息
 type MediaTrack struct {
 	CodecID     int     `json:"codec_id"`      // H264=0, H265=1, AAC=2, G711A=3, G711U=4, SVACA=17, G722=18, G723=19, G729=21
 	CodecIDName string  `json:"codec_id_name"` // 编码类型名称
@@ -133,17 +104,9 @@ func (e *Engine) GetMediaList() (*GetMediaListResponse, error) {
 
 // GetMediaListContext 允许调用方限制媒体状态查询耗时。
 func (e *Engine) GetMediaListContext(ctx context.Context) (*GetMediaListResponse, error) {
-	var resp GetMediaListResponse
-	if err := e.postContext(ctx, getMediaListPath, nil, &resp); err != nil {
-		return nil, err
-	}
-	if err := e.ErrHandle(resp.Code, resp.Msg); err != nil {
-		return nil, err
-	}
-	return &resp, nil
+	return command[GetMediaListResponse](e, ctx, getMediaListPath, nil)
 }
 
-// GetMediaInfoRequest 获取单条流详细信息的请求参数
 type GetMediaInfoRequest struct {
 	Schema string `json:"schema"` // 协议名，如 rtsp
 	Vhost  string `json:"vhost"`
@@ -164,18 +127,5 @@ func (e *Engine) GetMediaInfo(req GetMediaInfoRequest) (*GetMediaInfoResponse, e
 }
 
 func (e *Engine) GetMediaInfoContext(ctx context.Context, req GetMediaInfoRequest) (*GetMediaInfoResponse, error) {
-	data := map[string]any{
-		"schema": req.Schema,
-		"vhost":  req.Vhost,
-		"app":    req.App,
-		"stream": req.Stream,
-	}
-	var resp GetMediaInfoResponse
-	if err := e.postContext(ctx, getMediaListPath, data, &resp); err != nil {
-		return nil, err
-	}
-	if err := e.ErrHandle(resp.Code, resp.Msg); err != nil {
-		return nil, err
-	}
-	return &resp, nil
+	return command[GetMediaInfoResponse](e, ctx, getMediaListPath, req)
 }

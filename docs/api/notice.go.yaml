@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
-  title: 公告管理 API
-  description: 公告领域的增删改查接口
+  title: 公告管理 API（历史设计）
+  description: 仅保留历史设计。VisionNexus v1.0.0 未注册以下公告接口，请勿用于客户端集成。
   version: 1.0.0
 
 tags:

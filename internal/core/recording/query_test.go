@@ -29,6 +29,20 @@ func TestRecordingQueries(t *testing.T) {
 		t.Run(engine, func(t *testing.T) {
 			db := openQueryDatabase(t, engine)
 			core := recording.NewCore(recordingdb.NewDB(db))
+			t.Run("has_recordings_by_channel", func(t *testing.T) {
+				start := time.Date(2026, 8, 1, 12, 0, 0, 0, time.Local)
+				rows := []recording.Recording{
+					queryRecording("ch1", start), queryRecording("ch1", start.Add(time.Minute)),
+					queryRecording("pr2", start), queryRecording("ch12", start),
+				}
+				if err := db.Create(&rows).Error; err != nil {
+					t.Fatal(err)
+				}
+				got, err := core.HasRecordings(t.Context(), []string{"pr2", "ch1", "ch1", "missing"})
+				if err != nil || len(got) != 2 || !got["ch1"] || !got["pr2"] {
+					t.Fatalf("录像通道映射错误，得到 %v，错误 %v", got, err)
+				}
+			})
 			t.Run("timeline_exceeds_1000", func(t *testing.T) {
 				start := time.Date(2026, 11, 4, 0, 0, 0, 0, time.Local)
 				const count = 1105

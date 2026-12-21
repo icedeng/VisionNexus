@@ -1,7 +1,7 @@
 {
     "swagger": "2.0",
     "info": {
-        "description": "VisionNexus 的 HTTP API 文档，包含设备、通道、GB28181、PTZ、录像与系统接口。\n\n鉴权方式：\n大多数管理接口需要在请求头中携带 `Authorization: Bearer <token>`。\n可先调用 `/login/key` 获取 RSA 公钥，再调用 `/login` 完成登录。\n\n返回约定：\n1. 成功时通常返回业务对象，或 `{ \"msg\": \"ok\" }`\n2. 失败时通常返回 `{ \"msg\": \"错误原因\" }`\n3. GB28181 查询类接口通常会同时返回结构化结果与原始 XML",
+        "description": "VisionNexus 的 HTTP API 文档，包含设备、通道、GB28181、PTZ、录像与系统接口。\n\n鉴权方式：\n大多数管理接口需要在请求头中携带 `Authorization: Bearer \u003ctoken\u003e`。\n可先调用 `/login/key` 获取 RSA 公钥，再调用 `/login` 完成登录。\n\n返回约定：\n1. 成功时通常返回业务对象，或 `{ \"msg\": \"ok\" }`\n2. 失败时通常返回 `{ \"msg\": \"错误原因\" }`\n3. GB28181 查询类接口通常会同时返回结构化结果与原始 XML",
         "title": "VisionNexus API",
         "contact": {},
         "version": "1.0.0"
@@ -35,24 +35,231 @@
         },
         "/app/upgrade": {
             "post": {
-                "summary": "旧升级入口已停用",
-                "description": "旧 SSE 下载入口已停用，请改用签名发布包上传与安装接口。",
-                "tags": [
-                    "System"
-                ],
-                "produces": [
-                    "application/json"
-                ],
                 "security": [
                     {
                         "BearerAuth": []
                     }
                 ],
+                "description": "旧 SSE 下载入口已停用，请改用签名发布包上传与安装接口。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "System"
+                ],
+                "summary": "旧升级入口已停用",
+                "deprecated": true,
                 "responses": {
-                    "410": {
-                        "description": "OK",
+                    "401": {
+                        "description": "需要登录",
                         "schema": {
                             "$ref": "#/definitions/api.SwaggerErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "仅本平台管理员",
+                        "schema": {
+                            "$ref": "#/definitions/api.SwaggerErrorResponse"
+                        }
+                    },
+                    "410": {
+                        "description": "旧下载接口已停用",
+                        "schema": {
+                            "$ref": "#/definitions/api.SwaggerErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/app/upgrade/install": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "仅本平台管理员。备份配置与数据库后安装兼容镜像，健康检查失败自动回滚。用状态接口轮询，任务在重启后保留。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "System"
+                ],
+                "summary": "创建异步安装任务",
+                "parameters": [
+                    {
+                        "description": "已上传的发布包编号",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/api.UpgradeInstallInput"
+                        }
+                    }
+                ],
+                "responses": {
+                    "202": {
+                        "description": "已受理安装任务",
+                        "schema": {
+                            "$ref": "#/definitions/upgrader.Task"
+                        }
+                    },
+                    "400": {
+                        "description": "请求或发布包编号无效",
+                        "schema": {
+                            "$ref": "#/definitions/api.SwaggerErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "需要登录",
+                        "schema": {
+                            "$ref": "#/definitions/api.SwaggerErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "仅本平台管理员",
+                        "schema": {
+                            "$ref": "#/definitions/api.SwaggerErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "发布包不存在",
+                        "schema": {
+                            "$ref": "#/definitions/api.SwaggerErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "版本不兼容或任务冲突",
+                        "schema": {
+                            "$ref": "#/definitions/api.SwaggerErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "任务记录保存失败",
+                        "schema": {
+                            "$ref": "#/definitions/api.SwaggerErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "升级服务未配置或不可用",
+                        "schema": {
+                            "$ref": "#/definitions/api.SwaggerErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/app/upgrade/packages": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "仅本平台管理员可上传原始 .visionnexus-release.tar.gz 文件。必须提供 Content-Length，最大 2 GiB。服务校验签名、摘要和架构，上传不会触发安装。",
+                "consumes": [
+                    "application/octet-stream"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "System"
+                ],
+                "summary": "上传并校验签名发布包",
+                "parameters": [
+                    {
+                        "description": "签名发布包原始字节",
+                        "name": "package",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "format": "binary"
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "发布包已保存",
+                        "schema": {
+                            "$ref": "#/definitions/api.UpgradeRelease"
+                        }
+                    },
+                    "400": {
+                        "description": "发布包校验失败",
+                        "schema": {
+                            "$ref": "#/definitions/api.SwaggerErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "需要登录",
+                        "schema": {
+                            "$ref": "#/definitions/api.SwaggerErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "仅本平台管理员",
+                        "schema": {
+                            "$ref": "#/definitions/api.SwaggerErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "已有上传或安装任务",
+                        "schema": {
+                            "$ref": "#/definitions/api.SwaggerErrorResponse"
+                        }
+                    },
+                    "413": {
+                        "description": "发布包长度无效或超过上限",
+                        "schema": {
+                            "$ref": "#/definitions/api.SwaggerErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "发布包保存失败",
+                        "schema": {
+                            "$ref": "#/definitions/api.SwaggerErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "升级服务未配置或不可用",
+                        "schema": {
+                            "$ref": "#/definitions/api.SwaggerErrorResponse"
+                        }
+                    },
+                    "507": {
+                        "description": "升级磁盘空间不足",
+                        "schema": {
+                            "$ref": "#/definitions/api.SwaggerErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/app/upgrade/status": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "仅接受本平台管理员 Authorization: Bearer JWT。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "System"
+                ],
+                "summary": "读取签名发布库和最近升级任务",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/api.UpgradeStatus"
                         }
                     },
                     "401": {
@@ -78,19 +285,19 @@
         },
         "/app/version/check": {
             "get": {
-                "summary": "兼容入口：读取本平台发布库状态",
-                "description": "仅本平台管理员。与 /app/upgrade/status 返回相同结构，不再查询上游 GitHub。",
-                "tags": [
-                    "System"
-                ],
-                "produces": [
-                    "application/json"
-                ],
                 "security": [
                     {
                         "BearerAuth": []
                     }
                 ],
+                "description": "仅本平台管理员。与 /app/upgrade/status 返回相同结构，不再查询上游 GitHub。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "System"
+                ],
+                "summary": "兼容入口，读取本平台发布库状态",
                 "responses": {
                     "200": {
                         "description": "OK",
@@ -340,6 +547,12 @@
                         "type": "boolean",
                         "description": "下载文件",
                         "name": "download",
+                        "in": "query"
+                    },
+                    {
+                        "type": "boolean",
+                        "description": "读取缩略图；下载时仍返回原图",
+                        "name": "thumbnail",
                         "in": "query"
                     }
                 ],
@@ -2104,6 +2317,12 @@
                         "name": "id",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "type": "boolean",
+                        "description": "读取缩略图",
+                        "name": "thumbnail",
+                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -4133,218 +4352,6 @@
                     }
                 }
             }
-        },
-        "/app/upgrade/status": {
-            "get": {
-                "summary": "读取签名发布库和最近升级任务",
-                "description": "仅接受本平台管理员 Authorization: Bearer JWT。",
-                "tags": [
-                    "System"
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "security": [
-                    {
-                        "BearerAuth": []
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "$ref": "#/definitions/api.UpgradeStatus"
-                        }
-                    },
-                    "401": {
-                        "description": "需要登录",
-                        "schema": {
-                            "$ref": "#/definitions/api.SwaggerErrorResponse"
-                        }
-                    },
-                    "403": {
-                        "description": "仅本平台管理员",
-                        "schema": {
-                            "$ref": "#/definitions/api.SwaggerErrorResponse"
-                        }
-                    },
-                    "503": {
-                        "description": "升级服务未配置或不可用",
-                        "schema": {
-                            "$ref": "#/definitions/api.SwaggerErrorResponse"
-                        }
-                    }
-                }
-            }
-        },
-        "/app/upgrade/packages": {
-            "post": {
-                "summary": "上传并校验签名发布包",
-                "description": "仅本平台管理员。上传原始 .visionnexus-release.tar.gz，Content-Length 必填，最大2GiB。校验签名、摘要和架构；上传不会触发安装。",
-                "tags": [
-                    "System"
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "security": [
-                    {
-                        "BearerAuth": []
-                    }
-                ],
-                "responses": {
-                    "201": {
-                        "description": "OK",
-                        "schema": {
-                            "$ref": "#/definitions/api.UpgradeRelease"
-                        }
-                    },
-                    "401": {
-                        "description": "需要登录",
-                        "schema": {
-                            "$ref": "#/definitions/api.SwaggerErrorResponse"
-                        }
-                    },
-                    "403": {
-                        "description": "仅本平台管理员",
-                        "schema": {
-                            "$ref": "#/definitions/api.SwaggerErrorResponse"
-                        }
-                    },
-                    "503": {
-                        "description": "升级服务未配置或不可用",
-                        "schema": {
-                            "$ref": "#/definitions/api.SwaggerErrorResponse"
-                        }
-                    },
-                    "400": {
-                        "description": "上传校验、任务冲突或空间不足",
-                        "schema": {
-                            "$ref": "#/definitions/api.SwaggerErrorResponse"
-                        }
-                    },
-                    "409": {
-                        "description": "上传校验、任务冲突或空间不足",
-                        "schema": {
-                            "$ref": "#/definitions/api.SwaggerErrorResponse"
-                        }
-                    },
-                    "413": {
-                        "description": "上传校验、任务冲突或空间不足",
-                        "schema": {
-                            "$ref": "#/definitions/api.SwaggerErrorResponse"
-                        }
-                    },
-                    "507": {
-                        "description": "上传校验、任务冲突或空间不足",
-                        "schema": {
-                            "$ref": "#/definitions/api.SwaggerErrorResponse"
-                        }
-                    }
-                },
-                "parameters": [
-                    {
-                        "name": "package",
-                        "in": "body",
-                        "required": true,
-                        "schema": {
-                            "type": "string",
-                            "format": "binary"
-                        }
-                    }
-                ],
-                "consumes": [
-                    "application/octet-stream"
-                ]
-            }
-        },
-        "/app/upgrade/install": {
-            "post": {
-                "summary": "创建异步安装任务",
-                "description": "仅本平台管理员。备份配置与数据库后安装兼容镜像，健康检查失败自动回滚。用状态接口轮询，任务在重启后保留。",
-                "tags": [
-                    "System"
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "security": [
-                    {
-                        "BearerAuth": []
-                    }
-                ],
-                "responses": {
-                    "202": {
-                        "description": "OK",
-                        "schema": {
-                            "$ref": "#/definitions/upgrader.Task"
-                        }
-                    },
-                    "401": {
-                        "description": "需要登录",
-                        "schema": {
-                            "$ref": "#/definitions/api.SwaggerErrorResponse"
-                        }
-                    },
-                    "403": {
-                        "description": "仅本平台管理员",
-                        "schema": {
-                            "$ref": "#/definitions/api.SwaggerErrorResponse"
-                        }
-                    },
-                    "503": {
-                        "description": "升级服务未配置或不可用",
-                        "schema": {
-                            "$ref": "#/definitions/api.SwaggerErrorResponse"
-                        }
-                    },
-                    "400": {
-                        "description": "发布包无效、不兼容或任务冲突",
-                        "schema": {
-                            "$ref": "#/definitions/api.SwaggerErrorResponse"
-                        }
-                    },
-                    "404": {
-                        "description": "发布包无效、不兼容或任务冲突",
-                        "schema": {
-                            "$ref": "#/definitions/api.SwaggerErrorResponse"
-                        }
-                    },
-                    "409": {
-                        "description": "发布包无效、不兼容或任务冲突",
-                        "schema": {
-                            "$ref": "#/definitions/api.SwaggerErrorResponse"
-                        }
-                    },
-                    "500": {
-                        "description": "发布包无效、不兼容或任务冲突",
-                        "schema": {
-                            "$ref": "#/definitions/api.SwaggerErrorResponse"
-                        }
-                    }
-                },
-                "parameters": [
-                    {
-                        "name": "body",
-                        "in": "body",
-                        "required": true,
-                        "schema": {
-                            "type": "object",
-                            "required": [
-                                "package_id"
-                            ],
-                            "properties": {
-                                "package_id": {
-                                    "type": "string"
-                                }
-                            }
-                        }
-                    }
-                ],
-                "consumes": [
-                    "application/json"
-                ]
-            }
         }
     },
     "definitions": {
@@ -5553,7 +5560,7 @@
             "properties": {
                 "inner_xml": {
                     "type": "string",
-                    "example": "<SVCParam><SVCFlag>1</SVCFlag></SVCParam>"
+                    "example": "\u003cSVCParam\u003e\u003cSVCFlag\u003e1\u003c/SVCFlag\u003e\u003c/SVCParam\u003e"
                 }
             }
         },
@@ -6510,6 +6517,107 @@
                 }
             }
         },
+        "api.UpgradeInstallInput": {
+            "type": "object",
+            "required": [
+                "package_id"
+            ],
+            "properties": {
+                "package_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "api.UpgradeRelease": {
+            "type": "object",
+            "properties": {
+                "architecture": {
+                    "type": "string"
+                },
+                "format": {
+                    "type": "integer"
+                },
+                "from_versions": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "id": {
+                    "type": "string"
+                },
+                "image": {
+                    "type": "string"
+                },
+                "image_id": {
+                    "type": "string"
+                },
+                "image_sha256": {
+                    "type": "string"
+                },
+                "image_size": {
+                    "type": "integer",
+                    "format": "int64"
+                },
+                "migration": {
+                    "type": "boolean"
+                },
+                "notes": {
+                    "type": "string"
+                },
+                "os": {
+                    "type": "string"
+                },
+                "product": {
+                    "type": "string"
+                },
+                "replaces_version": {
+                    "description": "版本编号调整时唯一指定的来源版本，普通升级为空",
+                    "type": "string"
+                },
+                "version": {
+                    "type": "string"
+                }
+            }
+        },
+        "api.UpgradeStatus": {
+            "type": "object",
+            "properties": {
+                "available": {
+                    "type": "boolean"
+                },
+                "max_upload_bytes": {
+                    "type": "integer",
+                    "format": "int64"
+                },
+                "releases": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/api.UpgradeRelease"
+                    }
+                },
+                "source": {
+                    "type": "string"
+                },
+                "task": {
+                    "$ref": "#/definitions/upgrader.Task"
+                }
+            }
+        },
+        "api.capturePage": {
+            "type": "object",
+            "properties": {
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/capture.Record"
+                    }
+                },
+                "total": {
+                    "type": "integer"
+                }
+            }
+        },
         "api.captureScheduleItem": {
             "type": "object",
             "properties": {
@@ -6571,20 +6679,6 @@
                 },
                 "standalone_count": {
                     "type": "integer"
-                },
-                "total": {
-                    "type": "integer"
-                }
-            }
-        },
-        "api.capturePage": {
-            "type": "object",
-            "properties": {
-                "items": {
-                    "type": "array",
-                    "items": {
-                        "$ref": "#/definitions/capture.Record"
-                    }
                 },
                 "total": {
                     "type": "integer"
@@ -7655,10 +7749,16 @@
                 "address": {
                     "type": "string"
                 },
+                "binding_revision": {
+                    "type": "string"
+                },
                 "configured_version": {
                     "type": "string"
                 },
                 "expires_at": {
+                    "type": "string"
+                },
+                "ingress_gateway_id": {
                     "type": "string"
                 },
                 "last_error": {
@@ -7683,6 +7783,9 @@
                     "type": "string"
                 },
                 "state": {
+                    "type": "string"
+                },
+                "subject_id": {
                     "type": "string"
                 }
             }
@@ -8660,6 +8763,9 @@
                     "description": "RTMP 推流配置",
                     "type": "boolean"
                 },
+                "legacy_pull": {
+                    "type": "boolean"
+                },
                 "media_server_id": {
                     "description": "媒体服务器 ID",
                     "type": "string"
@@ -8803,105 +8909,9 @@
                 }
             }
         },
-        "api.UpgradeRelease": {
-            "type": "object",
-            "properties": {
-                "id": {
-                    "type": "string"
-                },
-                "product": {
-                    "type": "string"
-                },
-                "version": {
-                    "type": "string"
-                },
-                "architecture": {
-                    "type": "string"
-                },
-                "os": {
-                    "type": "string"
-                },
-                "image": {
-                    "type": "string"
-                },
-                "image_id": {
-                    "type": "string"
-                },
-                "image_sha256": {
-                    "type": "string"
-                },
-                "notes": {
-                    "type": "string"
-                },
-                "format": {
-                    "type": "integer"
-                },
-                "image_size": {
-                    "type": "integer",
-                    "format": "int64"
-                },
-                "from_versions": {
-                    "type": "array",
-                    "items": {
-                        "type": "string"
-                    }
-                },
-                "migration": {
-                    "type": "boolean"
-                },
-                "replaces_version": {
-                    "type": "string",
-                    "description": "版本编号调整时唯一指定的来源版本，普通升级为空"
-                }
-            }
-        },
-        "upgrader.TaskEvent": {
-            "type": "object",
-            "properties": {
-                "time": {
-                    "type": "string"
-                },
-                "phase": {
-                    "type": "string"
-                },
-                "message": {
-                    "type": "string"
-                }
-            }
-        },
         "upgrader.Task": {
             "type": "object",
             "properties": {
-                "id": {
-                    "type": "string"
-                },
-                "package_id": {
-                    "type": "string"
-                },
-                "version": {
-                    "type": "string"
-                },
-                "previous_version": {
-                    "type": "string"
-                },
-                "previous_image": {
-                    "type": "string"
-                },
-                "target_image": {
-                    "type": "string"
-                },
-                "phase": {
-                    "type": "string"
-                },
-                "message": {
-                    "type": "string"
-                },
-                "started_at": {
-                    "type": "string"
-                },
-                "updated_at": {
-                    "type": "string"
-                },
                 "backup": {
                     "type": "string"
                 },
@@ -8910,30 +8920,50 @@
                     "items": {
                         "$ref": "#/definitions/upgrader.TaskEvent"
                     }
+                },
+                "id": {
+                    "type": "string"
+                },
+                "message": {
+                    "type": "string"
+                },
+                "package_id": {
+                    "type": "string"
+                },
+                "phase": {
+                    "type": "string"
+                },
+                "previous_image": {
+                    "type": "string"
+                },
+                "previous_version": {
+                    "type": "string"
+                },
+                "started_at": {
+                    "type": "string"
+                },
+                "target_image": {
+                    "type": "string"
+                },
+                "updated_at": {
+                    "type": "string"
+                },
+                "version": {
+                    "type": "string"
                 }
             }
         },
-        "api.UpgradeStatus": {
+        "upgrader.TaskEvent": {
             "type": "object",
             "properties": {
-                "available": {
-                    "type": "boolean"
-                },
-                "source": {
+                "message": {
                     "type": "string"
                 },
-                "max_upload_bytes": {
-                    "type": "integer",
-                    "format": "int64"
+                "phase": {
+                    "type": "string"
                 },
-                "releases": {
-                    "type": "array",
-                    "items": {
-                        "$ref": "#/definitions/api.UpgradeRelease"
-                    }
-                },
-                "task": {
-                    "$ref": "#/definitions/upgrader.Task"
+                "time": {
+                    "type": "string"
                 }
             }
         }

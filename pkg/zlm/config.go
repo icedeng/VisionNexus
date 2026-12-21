@@ -1,6 +1,6 @@
 package zlm
 
-import "encoding/json"
+import "context"
 
 const (
 	getServerConfig = "/index/api/getServerConfig" // 获取配置
@@ -351,30 +351,11 @@ type SetServerConfigRequest struct {
 }
 
 func (e *Engine) GetServerConfig() (*GetServerConfigResponse, error) {
-	var resp GetServerConfigResponse
-	if err := e.post(getServerConfig, nil, &resp); err != nil {
-		return nil, err
-	}
-	if err := e.ErrHandle(resp.Code, resp.Msg); err != nil {
-		return nil, err
-	}
-	return &resp, nil
+	return command[GetServerConfigResponse](e, context.Background(), getServerConfig, nil)
 }
 
 func (e *Engine) SetServerConfig(in *SetServerConfigRequest) (*SetServerConfigReponse, error) {
-	req, err := struct2map(in)
-	if err != nil {
-		return nil, err
-	}
-	var resp SetServerConfigReponse
-	if err := e.post(setServerConfig, req, &resp); err != nil {
-		return nil, err
-	}
-	if err := e.ErrHandle(resp.Code, resp.Msg); err != nil {
-		return nil, err
-	}
-
-	return &resp, nil
+	return command[SetServerConfigReponse](e, context.Background(), setServerConfig, in)
 }
 
 // RestartServer 重启 ZLM MediaServer 进程。
@@ -383,21 +364,6 @@ func (e *Engine) SetServerConfig(in *SetServerConfigRequest) (*SetServerConfigRe
 // 必须重启进程才能让新端口生效; 典型场景是 visionnexus 启动时把 rtc.port 合并到 RTP 段首位与 ZLM 默认不一致。
 // ZLM 重启后会持久化的配置, 等价于启动期一次性生效, 运行期不应频繁调用。
 func (e *Engine) RestartServer() error {
-	var resp FixedHeader
-	if err := e.post(restartServer, nil, &resp); err != nil {
-		return err
-	}
-	return e.ErrHandle(resp.Code, resp.Msg)
-}
-
-func struct2map(in any) (map[string]any, error) {
-	b, err := json.Marshal(in)
-	if err != nil {
-		return nil, err
-	}
-	var out map[string]any
-	if err := json.Unmarshal(b, &out); err != nil {
-		return nil, err
-	}
-	return out, nil
+	_, err := command[FixedHeader](e, context.Background(), restartServer, nil)
+	return err
 }

@@ -10,22 +10,11 @@ import (
 )
 
 func Register(g gin.IRouter, hf ...gin.HandlerFunc) {
-	stat := g.Group("/stats", hf...)
-	stat.GET("", web.WrapH(findStat))
+	g.Group("/stats", hf...).GET("", web.WrapH(findStat))
 }
-
 func findStat(_ *gin.Context, _ *struct{}) (gin.H, error) {
-	dir, _ := os.Executable()
-	return gin.H{
-		"mem": stat.GetMemData(),
-		"cpu": stat.GetCPUData(),
-		"disk": []gin.H{
-			{
-				"name":  filepath.Dir(dir),
-				"used":  stat.GetCurrentMainDisk(),
-				"total": stat.GetTotalMainDisk(),
-			},
-		},
-		"net": stat.GetNetData(),
-	}, nil
+	exe, _ := os.Executable()
+	used, total := stat.MainDisk()
+	disk := gin.H{"name": filepath.Dir(exe), "total": total, "used": used}
+	return gin.H{"disk": []gin.H{disk}, "net": stat.GetNetData(), "cpu": stat.GetCPUData(), "mem": stat.GetMemData()}, nil
 }

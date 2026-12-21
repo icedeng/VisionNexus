@@ -32,9 +32,7 @@ func NewSmsAPI(core sms.Core) SmsAPI {
 }
 
 // mediaServerIDInput 流媒体服务器 ID 路径参数
-type mediaServerIDInput struct {
-	ID string `uri:"id" binding:"required"`
-}
+type mediaServerIDInput = resourceID[string]
 
 // updateMediaServerInput 更新流媒体服务器的请求参数（路径 ID + 请求体）
 type updateMediaServerInput struct {
@@ -43,31 +41,25 @@ type updateMediaServerInput struct {
 }
 
 func registerSms(g gin.IRouter, api SmsAPI, handler ...gin.HandlerFunc) {
-	{
-		group := g.Group("/media_servers", handler...)
-		group.GET("", web.WrapH(api.listMediaServers))
-		group.PUT("/:id", web.WrapH(api.updateMediaServer))
-		group.PUT("/:id/state", web.WrapH(api.setMediaServerState))
-		group.GET("/:id", web.WrapH(api.mediaServerDetail))
-		group.GET("/:id/inspect/:resource", web.WrapH(api.inspectMediaServer))
-
-		group.POST("", web.WrapH(api.createMediaServer))
-		group.DELETE("/:id", web.WrapH(api.deleteMediaServer))
-	}
+	nodes := g.Group("/media_servers", handler...)
+	nodes.GET("", web.WrapH(api.listMediaServers))
+	nodes.PUT("/:id", web.WrapH(api.updateMediaServer))
+	nodes.PUT("/:id/state", web.WrapH(api.setMediaServerState))
+	nodes.GET("/:id", web.WrapH(api.mediaServerDetail))
+	nodes.GET("/:id/inspect/:resource", web.WrapH(api.inspectMediaServer))
+	nodes.POST("", web.WrapH(api.createMediaServer))
+	nodes.DELETE("/:id", web.WrapH(api.deleteMediaServer))
 }
-
-// >>> mediaServer >>>>>>>>>>>>>>>>>>>>
-
 func (a SmsAPI) listMediaServers(c *gin.Context, in *sms.FindMediaServerInput) (any, error) {
-	items, total, err := a.smsCore.ListMediaServers(c.Request.Context(), in)
+	rows, n, err := a.smsCore.ListMediaServers(c.Request.Context(), in)
 	if err != nil {
 		return nil, err
 	}
-	output := make([]mediaServerListItem, 0, len(items))
-	for _, item := range items {
-		output = append(output, mediaServerListItem{MediaServer: item})
+	result := make([]mediaServerListItem, len(rows))
+	for i, node := range rows {
+		result[i].MediaServer = node
 	}
-	return gin.H{"items": output, "total": total}, nil
+	return pageResult(result, n, nil)
 }
 
 func (a SmsAPI) getMediaServer(c *gin.Context, in *mediaServerIDInput) (any, error) {

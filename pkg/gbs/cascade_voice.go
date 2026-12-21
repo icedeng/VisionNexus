@@ -13,9 +13,9 @@ import (
 
 	"github.com/icedeng/VisionNexus/internal/core/ipc"
 	"github.com/icedeng/VisionNexus/internal/core/sms"
+	sdp "github.com/icedeng/VisionNexus/pkg/gbs/internal/sdp"
 	"github.com/icedeng/VisionNexus/pkg/gbs/sip"
 	"github.com/icedeng/VisionNexus/pkg/zlm"
-	sdp "github.com/panjjo/gosdp"
 )
 
 type cascadeVoiceSourceSession struct {
@@ -393,7 +393,7 @@ func buildCascadeVoiceReceiveSDP(localID string, server *sms.MediaServer, versio
 		Connection: sdp.ConnectionData{NetworkType: "IN", AddressType: address.Type, IP: address.IP},
 		Timing:     []sdp.Timing{{}}, Medias: []sdp.Media{audio}, SSRC: ssrc,
 	}
-	body := message.Append(nil).AppendTo(nil)
+	body := message.Encode()
 	return append(body, "f=v/////a/1/8/1\r\n"...), nil
 }
 
