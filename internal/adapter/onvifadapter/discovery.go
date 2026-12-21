@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -98,4 +99,55 @@ func probeInterface(ctx context.Context, iface *net.Interface, ip net.IP, found 
 			}
 		}
 	}
+}
+
+// DiscoverList 供管理端使用。桥接网络收不到组播时，只探测管理员明确配置的地址。
+func (a *Adapter) DiscoverList(ctx context.Context, targets []string) []DiscoverResponse {
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	found, _ := discoverAddresses(ctx)
+	direct := make(chan string, 16)
+	go func() {
+		defer close(direct)
+		var wg sync.WaitGroup
+		for _, target := range targets[:min(len(targets), 16)] {
+			target = strings.TrimSpace(target)
+			host, port, err := net.SplitHostPort(target)
+			if err != nil || net.ParseIP(host) == nil || port == "" {
+				continue
+			}
+			wg.Go(func() {
+				if _, err := openCamera(ctx, deviceConfig{address: target}, a.client); err == nil {
+					direct <- target
+				}
+			})
+		}
+		wg.Wait()
+	}()
+	seen := map[string]bool{}
+	list := []DiscoverResponse{}
+	for found != nil || direct != nil {
+		var addr string
+		var ok bool
+		select {
+		case <-ctx.Done():
+			return list
+		case addr, ok = <-found:
+			if !ok {
+				found = nil
+				continue
+			}
+		case addr, ok = <-direct:
+			if !ok {
+				direct = nil
+				continue
+			}
+		}
+		row := toDiscoverResponse(addr)
+		if !seen[row.Addr] && !a.knownAddress(row.Addr) {
+			list = append(list, row)
+			seen[row.Addr] = true
+		}
+	}
+	return list
 }

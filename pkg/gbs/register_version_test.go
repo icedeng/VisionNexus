@@ -1238,3 +1238,32 @@ func TestRegisterDigestUsesDomainDerivedFromPlatformID(t *testing.T) {
 		t.Fatalf("wrong REGISTER Digest password result = %v", err)
 	}
 }
+
+func TestRestartRegisterSequenceRequiresFreshClosedBinding(t *testing.T) {
+	api := &GB28181API{cfg: &conf.SIP{ID: gb10PlatformID, Domain: "3402000000"}}
+	conn := newFlowConnection()
+	closed := true
+	device := &ipc.Device{Ext: ipc.DeviceExt{GBRegistrationClosed: &closed, GBRegisterRequestFingerprint: "logout", GBRegisterCallID: "restarted", GBRegisterCSeq: 8}}
+	for _, binding := range []string{"", "previous", "logout"} {
+		ctx := newRegisterHandlerTestContext(t, conn, "restarted", 3600)
+		nonce := api.issueRegisterNonce(ctx.DeviceID, registerNonceSourceIP(ctx), binding)
+		auth := sip.AuthFromValue(fmt.Sprintf(`Digest realm="3402000000",nonce="%s",algorithm=MD5,qop="auth"`, nonce)).SetUsername(ctx.DeviceID).SetPassword("test").SetMethod(sip.MethodRegister).SetURI(ctx.Request.Recipient().String()).SetClientNonce("00000001", "test-nonce")
+		if _, err := auth.CalcResponseChecked(); err != nil {
+			t.Fatal(err)
+		}
+		if canRestartRegisterSequence(ctx, device) {
+			t.Fatal("allowed before authentication")
+		}
+		if err := api.validateRegisterAuthorization(ctx, &sip.GenericHeader{HeaderName: "Authorization", Contents: auth.String()}, ctx.DeviceID, "test"); err != nil {
+			t.Fatal(err)
+		}
+		if canRestartRegisterSequence(ctx, device) != (binding == "logout") {
+			t.Fatal("wrong challenge binding", binding)
+		}
+		closed = false
+		if canRestartRegisterSequence(ctx, device) {
+			t.Fatal("active registration was reset")
+		}
+		closed = true
+	}
+}

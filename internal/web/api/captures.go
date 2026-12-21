@@ -275,24 +275,29 @@ func (a IPCAPI) runCapture(ctx context.Context, row *capture.Record) (runErr err
 	if row.RequestURL == "" && deviceSnapshotMode(ch, dev) == "gb28181_device_upload" {
 		method = "gb28181_device_upload"
 		// 每个任务独立回传键，禁止使用旧封面冒充本次结果。
-		state, err := a.uc.SipServer.QuerySnapshotContext(ctx, dev.DeviceID, ch.ChannelID, row.ID)
-		if err != nil {
-			if saved, getErr := a.captures.Get(ctx, row.ID); getErr == nil && saved.State == "succeeded" {
-				return nil
+		fallback, err := a.tryDeviceUpload(ctx, row.ID, dev.DeviceID, ch.ChannelID, settings.UploadTimeoutSeconds)
+		if !fallback || ctx.Err() != nil {
+			return err
+		}
+		if active, updateErr := a.captures.BeginFallback(ctx, row.ID); updateErr != nil || !active {
+			return updateErr
+		}
+		method = "ffmpeg"
+		slog.WarnContext(ctx, "设备抓拍未返回图片，改用实时流取帧", "capture_id", row.ID, "channel_id", row.ChannelID, "reason", err)
+		defer func() {
+			if runErr != nil {
+				runErr = fmt.Errorf("%v，实时流取帧失败：%w", err, runErr)
 			}
-			return err
+		}()
+		// 等待上传期间设备可能已断流，重新读取播放状态并核对通道归属。
+		fresh, readErr := a.ipc.GetChannel(ctx, row.ChannelID)
+		if readErr != nil {
+			return readErr
 		}
-		if err := a.captures.SetSession(ctx, row.ID, state.SessionID); err != nil {
-			return err
+		if fresh.DID != ch.DID || fresh.ChannelID != ch.ChannelID || fresh.GetType() != ch.GetType() {
+			return fmt.Errorf("抓拍通道已变更")
 		}
-		timeout := settings.UploadTimeoutSeconds
-		waitCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
-		defer cancel()
-		_, err = a.waitCapture(waitCtx, row.ID)
-		if errors.Is(err, context.DeadlineExceeded) {
-			return fmt.Errorf("设备未在 %d 秒内上传图片", timeout)
-		}
-		return err
+		ch = fresh
 	}
 	// 先排队取得 FFmpeg 名额，再启动取流计时，排队不会消耗设备取帧超时。
 	queueAt := time.Now()
@@ -303,7 +308,7 @@ func (a IPCAPI) runCapture(ctx context.Context, row *capture.Record) (runErr err
 		return err
 	}
 	defer release()
-	// 旧版国标、ONVIF 和流协议直接取流，不先尝试设备上传或多级回退。
+	// 直接取帧和设备上传失败后的取帧共用相同的并发和取流预算。
 	streamAt := time.Now()
 	streamCtx, cancel := context.WithTimeout(ctx, time.Duration(settings.StreamTimeoutSeconds)*time.Second)
 	defer cancel()
@@ -344,6 +349,37 @@ func (a IPCAPI) runCapture(ctx context.Context, row *capture.Record) (runErr err
 	_, err = a.captures.Complete(streamCtx, row.ID, result.Image, "ffmpeg")
 	saveWait = time.Since(saveAt)
 	return err
+}
+
+// 仅在设备拒绝、业务响应超时或未上传图片时允许取流。取消、权限和存储错误直接返回。
+func (a IPCAPI) tryDeviceUpload(ctx context.Context, id, deviceID, channelID string, timeout int) (bool, error) {
+	state, err := a.uc.SipServer.QuerySnapshotContext(ctx, deviceID, channelID, id)
+	if err != nil {
+		saved, readErr := a.captures.Get(ctx, id)
+		if readErr != nil {
+			return false, readErr
+		}
+		if saved.State == "succeeded" {
+			return false, nil
+		}
+		if errors.Is(err, gbs.ErrSnapshotRejected) {
+			return true, errors.New("设备拒绝抓拍指令")
+		}
+		if errors.Is(err, gbs.ErrSnapshotResponseTimeout) {
+			return true, errors.New("设备抓拍响应超时")
+		}
+		return false, err
+	}
+	if err := a.captures.SetSession(ctx, id, state.SessionID); err != nil {
+		return false, err
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
+	defer cancel()
+	_, err = a.waitCapture(waitCtx, id)
+	if errors.Is(err, context.DeadlineExceeded) && waitCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil {
+		return true, fmt.Errorf("设备未在 %d 秒内上传图片", timeout)
+	}
+	return false, err
 }
 
 func (a IPCAPI) waitCapture(ctx context.Context, id string) (*capture.Record, error) {
@@ -387,8 +423,11 @@ func (a IPCAPI) captureSynchronously(c *gin.Context, requestURL string) (any, er
 	return gin.H{"link": a.imageLink(c, row.ID), "method": row.Method, "capture_id": row.ID, "session_id": row.SessionID}, nil
 }
 
+func (h *captureHandler) SnapshotUploadHandler() http.Handler { return h.upload }
+
 // captureHandler 将后台任务生命周期绑定到应用退出，不绑定某一次 HTTP 请求。
 type captureHandler struct {
+	upload http.Handler
 	http.Handler
 	cancel context.CancelFunc
 	done   <-chan struct{}

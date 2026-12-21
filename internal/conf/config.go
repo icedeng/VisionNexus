@@ -53,8 +53,14 @@ type Server struct {
 }
 
 type ServerONVIF struct {
-	Username string `comment:"ONVIF 服务用户名"`
-	Password string `comment:"ONVIF 协议摘要所需的独立密码" json:"-"`
+	HTTPAddress      string `comment:"外部客户端访问 ONVIF 的主机和端口，留空则自动选择"`
+	RTSPAddress      string `comment:"默认媒体节点对外 RTSP 主机和端口"`
+	DiscoveryTargets string `comment:"组播不可达时补充探测的 IP:端口，最多 16 个"`
+	AllowPTZ         bool   `comment:"允许已认证的 ONVIF 客户端转发云台动作"`
+	AllowEvents      bool   `comment:"允许已认证的 ONVIF 客户端订阅设备事件"`
+	AllowRecordings  bool   `comment:"允许已认证的 ONVIF 客户端检索设备录像目录"`
+	Username         string `comment:"ONVIF 服务用户名"`
+	Password         string `comment:"ONVIF 协议摘要所需的独立密码" json:"-"`
 }
 
 // ServerWebhook webhook 推送与接收配置
@@ -910,9 +916,10 @@ type Media struct {
 	HTTPPort                       int    `comment:"媒体服务器 HTTP 端口"`
 	Secret                         string `comment:"媒体服务器密钥"`
 	Type                           string `comment:"媒体服务器类型 zlm/lalmax"`
-	GBSnapshotBaseURL              string `comment:"GB28181 抓拍图片回传基础地址，优先于 WebHookIP"`
+	GBSnapshotBaseURL              string `comment:"设备可达的 HTTP(S) 抓拍回传地址，可带反代路径前缀，留空自动推导"`
+	GBSnapshotListenPort           int    `comment:"抓拍专用 HTTP 监听端口，0 表示仅使用主 HTTP 服务"`
 	GBSnapshotFFmpegConcurrency    int    `comment:"实时流 FFmpeg 抓拍最大并发数，0 使用默认2，可在管理端抓拍设置中修改"`
-	GBSnapshotUploadTimeoutSeconds int    `comment:"GB28181-2022 设备图片上传等待秒数，0 使用默认120，可在抓拍设置中修改"`
+	GBSnapshotUploadTimeoutSeconds int    `comment:"GB28181-2022 设备图片上传等待秒数，0 使用默认15，可在抓拍设置中修改"`
 	GBSnapshotImmediateDispatch    bool   `comment:"是否入队立即执行，默认false按扫描周期执行"`
 	GBSnapshotScanIntervalMS       int    `comment:"抓拍队列扫描间隔毫秒，默认1000"`
 	GBSnapshotPollIntervalMS       int    `comment:"管理端抓拍结果轮询间隔毫秒，默认2000"`

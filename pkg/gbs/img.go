@@ -26,6 +26,8 @@ const (
 )
 
 var (
+	ErrSnapshotRejected         = errors.New("snapshot config failed")
+	ErrSnapshotResponseTimeout  = errors.New("wait snapshot response timeout")
 	ErrSnapshotSessionNotFound  = errors.New("snapshot session not found")
 	ErrSnapshotCoverKeyMismatch = errors.New("snapshot cover key mismatch")
 )
@@ -178,13 +180,13 @@ func (g *GB28181API) QuerySnapshotContext(ctx context.Context, deviceID, channel
 			}
 			return &state, nil
 		}
-		return nil, g.persistSnapshotOperationOutcome(pending.operation, deviceID, sessionID, "rejected", fmt.Errorf("snapshot config failed: %s", resp.Result))
+		return nil, g.persistSnapshotOperationOutcome(pending.operation, deviceID, sessionID, "rejected", fmt.Errorf("%w: %s", ErrSnapshotRejected, resp.Result))
 	case <-g.serviceDone():
 		return nil, g.persistSnapshotOutcomeError(deviceID, sessionID, "cancelled", ErrServiceStopped)
 	case <-pending.operation.Done():
 		return nil, g.persistSnapshotCancellationError(deviceID, sessionID, pending.operation.Cause())
 	case <-timer.C:
-		return nil, g.persistSnapshotOperationOutcome(pending.operation, deviceID, sessionID, "response_timeout", errors.New("wait snapshot response timeout"))
+		return nil, g.persistSnapshotOperationOutcome(pending.operation, deviceID, sessionID, "response_timeout", ErrSnapshotResponseTimeout)
 	}
 }
 
@@ -812,10 +814,26 @@ func (g *GB28181API) buildSnapshotUploadURL(deviceID, coverKey, sessionID string
 			return strings.TrimRight(baseURL, "/") + path
 		}
 		host := strings.TrimSpace(g.boot.Media.WebHookIP)
+		port := g.boot.Server.HTTP.Port
+		// 独立上传入口使用设备网地址。旧部署中环回地址和 Docker 服务名也不应发给摄像头。
+		webhookIP := net.ParseIP(strings.Trim(host, "[]"))
+		dedicated := g.boot.Media.GBSnapshotListenPort > 0
+		if dedicated {
+			port = g.boot.Media.GBSnapshotListenPort
+		}
+		if dedicated || host == "" || host == "localhost" || host == "visionnexus" || webhookIP.IsLoopback() || webhookIP.IsUnspecified() {
+			for _, candidate := range []string{g.boot.Media.SDPIP, g.boot.Sip.Host} {
+				candidate = strings.TrimSpace(candidate)
+				addr := net.ParseIP(strings.Trim(candidate, "[]"))
+				if candidate != "" && candidate != "localhost" && !addr.IsLoopback() && !addr.IsUnspecified() {
+					host = candidate
+					break
+				}
+			}
+		}
 		if host == "" {
 			host = ip.InternalIP()
 		}
-		port := g.boot.Server.HTTP.Port
 		if port <= 0 {
 			port = 15123
 		}

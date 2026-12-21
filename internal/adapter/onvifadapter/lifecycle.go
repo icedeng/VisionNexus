@@ -99,6 +99,9 @@ func (a *Adapter) refreshDeviceLocked(ctx context.Context, current *ipc.Device, 
 			// 不缓存半初始化连接，下轮重新发现服务端点。
 			return err
 		}
+		if c, ok := connection.(*soapCamera); ok {
+			c.discoverOptionalServices(ctx)
+		}
 		runtime.Device = connection
 	}
 	if _, err := runtime.Device.information(ctx); err != nil {

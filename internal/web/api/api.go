@@ -120,7 +120,8 @@ func setupRouter(r *gin.Engine, uc *Usecase) {
 	if uc.Conf.LegacyAPI.Enabled {
 		registerLegacyRoutes(r, uc.GB28181API, auth)
 	}
-	onvifserver.Register(r, uc.GB28181API.ipc, uc.SMSAPI.smsCore, uc.Conf)
+	onvifserver.Register(r, uc.GB28181API.ipc, uc.SMSAPI.smsCore, uc.Conf, uc.GB28181API.onvifImage)
+	registerONVIFAdmin(r, uc)
 	r.Any("/health", web.WrapH(uc.getHealth))
 	r.GET("/admin/database/status", strictOpenAdmin(uc), uc.databaseStatus)
 	r.GET("/app/metrics/api", web.WrapH(uc.getMetricsAPI))

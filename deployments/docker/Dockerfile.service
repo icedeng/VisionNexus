@@ -11,5 +11,5 @@ COPY www/ ./www/
 COPY LICENSE NOTICE.md THIRD_PARTY_NOTICES.md ./
 COPY third_party/licenses/*.txt ./third_party/licenses/
 RUN test -x visionnexus && test -f www/index.html && mkdir configs logs
-EXPOSE 15123 15060 15060/udp 15061 3702/udp
+EXPOSE 15123 15124 15060 15060/udp 15061 3702/udp
 ENTRYPOINT ["./visionnexus"]

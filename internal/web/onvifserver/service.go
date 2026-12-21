@@ -22,7 +22,7 @@ func attributes(parent *etree.Element, pairs ...string) *etree.Element {
 	return parent
 }
 func (s service) respond(op, body *etree.Element, host string) bool {
-	profiles := s.ListStreamProfiles()
+	var profiles []streamProfile
 	action := op.Tag
 	prefix := "tds:"
 	if strings.HasPrefix(action, "GetVideo") || strings.HasPrefix(action, "GetAudio") {
@@ -34,6 +34,7 @@ func (s service) respond(op, body *etree.Element, host string) bool {
 	}
 	result := body.CreateElement(prefix + action + "Response")
 	if prefix == "trt:" {
+		profiles = s.ListStreamProfiles()
 		return s.media(op, result, profiles, host)
 	}
 	device := "http://" + host + "/onvif/device_service"
@@ -42,7 +43,11 @@ func (s service) respond(op, body *etree.Element, host string) bool {
 	case "GetDeviceInformation":
 		fields(result, "tds", "Manufacturer", "VisionNexus", "Model", "VisionNexus", "FirmwareVersion", s.version, "SerialNumber", s.serial, "HardwareId", "1.00")
 	case "GetServices":
-		for _, entry := range [][2]string{{wire.Device, device}, {wire.Media, media}} {
+		entries := [][2]string{{wire.Device, device}, {wire.Media, media}}
+		for _, e := range s.services(host) {
+			entries = append(entries, [2]string{e.namespace, e.addr})
+		}
+		for _, entry := range entries {
 			svc := result.CreateElement("tds:Service")
 			fields(svc, "tds", "Namespace", entry[0], "XAddr", entry[1])
 			fields(svc.CreateElement("tds:Version"), "tt", "Major", "2", "Minor", "5")
@@ -53,6 +58,20 @@ func (s service) respond(op, body *etree.Element, host string) bool {
 		streaming := caps.CreateElement("tt:Media")
 		wire.Field(streaming, "tt:XAddr", media)
 		fields(streaming.CreateElement("tt:StreamingCapabilities"), "tt", "RTPMulticast", "false", "RTP_TCP", "false", "RTP_RTSP_TCP", "true")
+		for _, e := range s.services(host) {
+			parent := caps
+			if e.name == "Recording" || e.name == "Search" {
+				parent = caps.SelectElement("Extension")
+				if parent == nil {
+					parent = caps.CreateElement("tt:Extension")
+				}
+			}
+			item := parent.CreateElement("tt:" + e.name)
+			wire.Field(item, "tt:XAddr", e.addr)
+			if e.name == "Events" {
+				fields(item, "tt", "WSSubscriptionPolicySupport", "false", "WSPullPointSupport", "true", "WSPausableSubscriptionManagerInterfaceSupport", "false")
+			}
+		}
 	case "GetScopes":
 		items := strings.Fields(wire.Scopes)
 		// 保留旧客户端可能用于筛选设备的位置标识。

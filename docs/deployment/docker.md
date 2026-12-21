@@ -77,11 +77,30 @@ sudo systemctl enable --now visionnexus-backup.timer visionnexus-monitor.timer
 ./deployments/docker/deploy.sh standalone down
 ```
 
+## 国标抓拍图片回传
+
+新建快速、独立三服务和生产运维环境时，部署脚本把 `init` 指定的设备网地址写入 `SDPIP`，并映射 `15124/tcp`。摄像头使用 HTTP 回传图片。`WebHookIP` 仍供媒体节点回调使用，容器服务名通常只有 Docker 网络可以解析。
+
+快速部署请编辑运行目录的 `data/config.toml`，三服务和生产运维请编辑 `data/configs/config.toml`。在已有的 `[Media]` 段设置以下字段，避免重复定义。
+
+```toml
+[Media]
+GBSnapshotListenPort = 15124
+GBSnapshotBaseURL = ''
+GBSnapshotUploadTimeoutSeconds = 15
+```
+
+- `GBSnapshotListenPort` 控制容器内部监听端口。专用服务只接收 `POST` 和 `PUT` 图片回传，沿用会话、通道及图片校验。设为 `0` 或未配置时，沿用主 HTTP 入口。主入口继续支持旧设备回调。
+- `GBSnapshotBaseURL` 是摄像头能访问的外部地址。开启专用端口并留空时，优先使用 `SDPIP` 和专用端口。若映射为 `18124:15124`，可填 `http://192.0.2.20:18124`，将示例 IP 换成现场地址。反向代理也可填 `https://camera.example.org/upload`，代理须去掉 `/upload` 前缀并将 `/s/`、`/gb28181/snapshot` 路径转发到上传服务。请确认设备支持所用协议，不要附加账号、查询参数或会话路径。
+- 已有部署升级时先备份运行配置。镜像更新不会重写运行目录，在 `visionnexus` 服务的 `ports` 中补充 `- "15124:15124"` 或绑定设备网卡的 `- "192.0.2.20:15124:15124"`。只向可信设备网开放，避免将管理端口一同对外开放。使用现有项目名和运行目录执行 `deploy.sh` 对应模式的 `check`、`up`。自管 Compose 更新映射后需重建应用容器，单独修改回传地址后重启应用即可。
+- 验证时发起一次[通道抓拍](../guides/channel-captures.md)，确认记录来源为“设备上传”。“实时流取帧”表示图片来自视频流，仍需检查摄像头到回传地址的路由、防火墙和端口映射。专用端口访问 `/web/` 和 `/health` 会返回 404。
+
 ## 网络边界
 
 | 端口 | 用途及访问范围 |
 | --- | --- |
 | `15123/tcp` | 管理、API、媒体代理、ONVIF SOAP 和节点回调。对外使用 HTTPS 反向代理，并限制管理和回调来源 |
+| `15124/tcp` | 国标设备图片回传，仅允许可信设备或反向代理访问 |
 | `15060/tcp,udp`、`3702/udp` | 国标 SIP 和 ONVIF 发现，组播能否跨网桥需现场验证 |
 | `554/tcp`、`1935/tcp` | RTSP 和 RTMP 直连，按使用范围放行 |
 | `20000–20100/tcp,udp` | 默认首端口用于 WebRTC，其余用于 RTP，需与 SDP 和防火墙一致 |

@@ -119,6 +119,7 @@ func (g *GB28181API) sipMessageKeepalive(ctx *sip.Context) {
 	updateConnection := func(d *Device) {
 		d.conn = ctx.Request.GetConnection()
 		d.source = ctx.Source
+		d.restoredUDP.Store(false)
 		d.to = ctx.To
 	}
 	changeErr := g.persistKeepaliveObservation(ctx.DeviceID, observation, updateConnection)

@@ -22,6 +22,8 @@ type PlayInput struct {
 	SMS                *sms.MediaServer
 	ResolveMediaServer MediaServerResolver
 	StreamMode         int8
+	// WaitMedia 在返回播放成功前确认媒体节点已收到流。
+	WaitMedia bool
 	// 下列字段仅供 2022 多路径级联创建相互隔离的下级媒体会话。
 	sessionKey    string
 	streamID      string
@@ -178,12 +180,31 @@ func (g *GB28181API) playNoLock(ctx context.Context, ch *Channel, in *PlayInput)
 		stream *Streams
 		ok     bool
 	)
+	streamID := strings.TrimSpace(in.streamID)
+	if streamID == "" {
+		streamID = in.Channel.ID
+	}
+	candidate := &Streams{DeviceID: in.Channel.DeviceID, ChannelID: in.Channel.ChannelID, StreamID: streamID, mediaServer: in.SMS, sessionKey: key}
 	if !operation.Deliver(func() {
-		stream, ok = g.streams.LoadOrStore(key, &Streams{})
+		stream, ok = g.streams.LoadOrStore(key, candidate)
 	}) {
 		return operation.Cause()
 	}
 	if ok {
+		if stream != nil && stream.Resp != nil && !g.mediaStreamStopping(stream) && in.WaitMedia {
+			if in.SMS == nil || stream.mediaServer == nil || !mediaServerEventMatches(stream.mediaServer, in.SMS.ID) {
+				return fmt.Errorf("直播正在其他媒体节点上运行")
+			}
+			if err := g.waitPlayMedia(requestCtx, key, stream, time.Second); err != nil {
+				if !errors.Is(err, errPlayMediaTimeout) {
+					return operation.ErrorOr(err)
+				}
+				if err := requestCtx.Err(); err != nil {
+					return err
+				}
+				g.endMissingPlay(key, stream, "missing_on_reuse")
+			}
+		}
 		if stream != nil && stream.Resp != nil && !g.mediaStreamStopping(stream) {
 			if !operation.Deliver(func() {}) {
 				return operation.Cause()
@@ -197,7 +218,7 @@ func (g *GB28181API) playNoLock(ctx context.Context, ch *Channel, in *PlayInput)
 		}); err != nil {
 			return operation.ErrorOr(fmt.Errorf("cleanup previous Play session: %w", err))
 		}
-		stream = &Streams{}
+		stream = candidate
 		if !operation.Deliver(func() {
 			stream, ok = g.streams.LoadOrStore(key, stream)
 		}) {
@@ -207,16 +228,6 @@ func (g *GB28181API) playNoLock(ctx context.Context, ch *Channel, in *PlayInput)
 			return operation.ErrorOr(fmt.Errorf("Play session was replaced concurrently"))
 		}
 	}
-	stream.DeviceID = in.Channel.DeviceID
-	stream.ChannelID = in.Channel.ChannelID
-	streamID := strings.TrimSpace(in.streamID)
-	if streamID == "" {
-		streamID = in.Channel.ID
-	}
-	stream.StreamID = streamID
-	stream.mediaServer = in.SMS
-	stream.sessionKey = key
-
 	// SSRC 在打开 ZLM RTP 端口前生成并绑定，避免不同设备向同一端口串流。
 	ssrc, releaseSSRC, err := g.reserveSSRC(0)
 	if err != nil {
@@ -307,6 +318,13 @@ func (g *GB28181API) playNoLock(ctx context.Context, ch *Channel, in *PlayInput)
 	}
 
 	traceSIP(ctx, sipStarted, false)
+	if in.WaitMedia {
+		if err := g.waitPlayMedia(requestCtx, key, stream, 8*time.Second); err != nil {
+			cleanupErr := g.cleanupFailedMediaStart(key, stream, "media_start_failed")
+			idleErr := g.persistChannelIdleIfNoActive(g.mediaPersistenceContext(), stream.DeviceID, stream.ChannelID)
+			return errors.Join(operation.ErrorOr(err), cleanupErr, idleErr)
+		}
+	}
 	var persistErr error
 	streamPublished := false
 	if !operation.Deliver(func() {
@@ -319,6 +337,9 @@ func (g *GB28181API) playNoLock(ctx context.Context, ch *Channel, in *PlayInput)
 		return errors.Join(operation.Cause(), cleanupErr, idleErr)
 	}
 	if !streamPublished {
+		if in.WaitMedia {
+			return errPlayEnded
+		}
 		return nil
 	}
 	if persistErr != nil {
@@ -329,6 +350,7 @@ func (g *GB28181API) playNoLock(ctx context.Context, ch *Channel, in *PlayInput)
 		return errors.Join(fmt.Errorf("persist playing state: %w", persistErr), cleanupErr, idleErr)
 	}
 
+	stream.playReady.Store(true)
 	return nil
 }
 
@@ -437,15 +459,16 @@ func (g *GB28181API) sipPlayPush2(ctx context.Context, ch *Channel, in *PlayInpu
 		return err
 	}
 
+	stream.cleanupMu.Lock()
 	stream.Resp = resp
-	stream.T = 0
-	stream.Status = 0
-	stream.Stop = false
-	stream.ssrc = ssrc
+	if !stream.Stop {
+		stream.Status = 0
+	}
 	if callID, ok := resp.CallID(); ok {
 		stream.CallID = normalizeCallID(callID)
 	}
 
+	stream.cleanupMu.Unlock()
 	mediaType := "video"
 	offeredFormats := gbVideoPayloadFormats(version, h265Disabled)
 	if in.audioOnly {

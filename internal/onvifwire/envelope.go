@@ -14,12 +14,18 @@ import (
 )
 
 const (
-	Media       = "http://www.onvif.org/ver10/media/wsdl"
-	Device      = "http://www.onvif.org/ver10/device/wsdl"
-	Discovery   = "http://schemas.xmlsoap.org/ws/2005/04/discovery"
-	Addressing  = "http://schemas.xmlsoap.org/ws/2004/08/addressing"
-	ContentType = "application/soap+xml; charset=utf-8"
-	security    = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-"
+	Recording    = "http://www.onvif.org/ver10/recording/wsdl"
+	Search       = "http://www.onvif.org/ver10/search/wsdl"
+	Replay       = "http://www.onvif.org/ver10/replay/wsdl"
+	Events       = "http://www.onvif.org/ver10/events/wsdl"
+	Notification = "http://docs.oasis-open.org/wsn/b-2"
+	PTZ          = "http://www.onvif.org/ver20/ptz/wsdl"
+	Media        = "http://www.onvif.org/ver10/media/wsdl"
+	Device       = "http://www.onvif.org/ver10/device/wsdl"
+	Discovery    = "http://schemas.xmlsoap.org/ws/2005/04/discovery"
+	Addressing   = "http://schemas.xmlsoap.org/ws/2004/08/addressing"
+	ContentType  = "application/soap+xml; charset=utf-8"
+	security     = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-"
 )
 
 type Envelope struct {
@@ -30,7 +36,7 @@ type Envelope struct {
 func New() Envelope {
 	doc := etree.NewDocument()
 	root := doc.CreateElement("s:Envelope")
-	for _, ns := range [][2]string{{"s", "http://www.w3.org/2003/05/soap-envelope"}, {"tds", Device}, {"trt", Media}, {"tt", "http://www.onvif.org/ver10/schema"}, {"tptz", "http://www.onvif.org/ver20/ptz/wsdl"}, {"timg", "http://www.onvif.org/ver20/imaging/wsdl"}, {"wsse", security + "wssecurity-secext-1.0.xsd"}, {"wsu", security + "wssecurity-utility-1.0.xsd"}, {"a", Addressing}, {"d", Discovery}, {"dn", "http://www.onvif.org/ver10/network/wsdl"}} {
+	for _, ns := range [][2]string{{"s", "http://www.w3.org/2003/05/soap-envelope"}, {"tr2", "http://www.onvif.org/ver20/media/wsdl"}, {"trc", Recording}, {"tse", Search}, {"trp", Replay}, {"tev", Events}, {"wsnt", Notification}, {"wsa", "http://www.w3.org/2005/08/addressing"}, {"tns1", "http://www.onvif.org/ver10/topics"}, {"tds", Device}, {"trt", Media}, {"tt", "http://www.onvif.org/ver10/schema"}, {"tptz", "http://www.onvif.org/ver20/ptz/wsdl"}, {"timg", "http://www.onvif.org/ver20/imaging/wsdl"}, {"wsse", security + "wssecurity-secext-1.0.xsd"}, {"wsu", security + "wssecurity-utility-1.0.xsd"}, {"a", Addressing}, {"d", Discovery}, {"dn", "http://www.onvif.org/ver10/network/wsdl"}} {
 		root.CreateAttr("xmlns:"+ns[0], ns[1])
 	}
 	return Envelope{doc, root.CreateElement("s:Header"), root.CreateElement("s:Body")}

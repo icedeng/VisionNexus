@@ -22,7 +22,9 @@
 | 旧版国标或禁用设备抓拍能力 | 直接从该通道实时流使用 FFmpeg 取帧 |
 | ONVIF、RTSP、RTMP 通道 | 直接从该通道实时流使用 FFmpeg 取帧 |
 
-设备上传失败时不再按顺序尝试多种模式。若设备宣告 2022 但没有实现抓拍上传，可以在设备档案中禁用 `snapshot`，后续任务会直接取流。
+设备接受指令后，任务卡片显示“等待设备上传图片”。设备拒绝抓拍、业务应答超时或未在等待时间内上传时，平台会在同一任务中使用 FFmpeg 从实时流取帧一次。任务只保留首张成功保存的图片，迟到结果不会覆盖它。上传等待和取流分别计时，取帧仍受并发限制。设备不支持图片回传时，可在设备档案中禁用 `snapshot`，后续任务直接取流。
+
+Docker 设备上传使用[独立回传端口和外部地址](../deployment/docker.md#国标抓拍图片回传)。修改地址或监听端口后需要重启应用。
 
 实时流抓拍提供两种明确的取帧模式，不在失败后逐级试探：
 
@@ -51,7 +53,7 @@
 | `GBSnapshotScanIntervalMS` | `scan_interval_ms` | `1000` | 100–60000ms，队列和计划扫描周期 |
 | `GBSnapshotPollIntervalMS` | `poll_interval_ms` | `2000` | 200–60000ms，管理端结果查询间隔 |
 | `GBSnapshotFFmpegMode` | `ffmpeg_mode` | `multi_frame` | `multi_frame` / `single_frame` |
-| `GBSnapshotUploadTimeoutSeconds` | `upload_timeout_seconds` | `120` | 1–3600 秒，设备图片上传等待，不含信令业务响应 |
+| `GBSnapshotUploadTimeoutSeconds` | `upload_timeout_seconds` | `15` | 1–3600 秒，设备图片上传等待，不含信令业务响应 |
 | `GBSnapshotFFmpegConcurrency` | `ffmpeg_concurrency` | `2` | 1–32，取帧并发上限 |
 | `GBSnapshotFrameCount` | `frame_count` | `5` | 2–30，仅多帧模式 |
 | `GBSnapshotSkipFrames` | `skip_frames` | `75` | 1–1000，仅多帧模式 |

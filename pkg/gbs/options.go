@@ -137,3 +137,58 @@ func sipResponseWithTimeout(ctx context.Context, tx *sip.Transaction, timeout ti
 	}
 	return response, nil
 }
+
+// confirmRestoredUDP 只确认返回路径，不续注册或心跳，也不重发业务指令。
+func (s *Server) confirmRestoredUDP(ctx context.Context, target Targeter) error {
+	d := requestDevice(target)
+	if d == nil || !d.restoredUDP.Load() {
+		return nil
+	}
+	return s.probeRestoredUDP(ctx, d)
+}
+func requestDevice(target Targeter) *Device {
+	var d *Device
+	switch t := target.(type) {
+	case *Device:
+		d = t
+	case *Channel:
+		if t != nil {
+			d = t.device
+		}
+	}
+	return d
+}
+func (s *Server) probeRestoredUDP(ctx context.Context, d *Device) error {
+	wait, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := d.restoreProbe.LockContext(wait); err != nil {
+		return err
+	}
+	defer d.restoreProbe.Unlock()
+	if !d.restoredUDP.Load() {
+		return nil
+	}
+	state := d.runtimeSnapshot()
+	if !registeredRuntimeActive(state, time.Now()) {
+		return ErrDeviceOffline
+	}
+	tx, err := s.wrapRequestContext(wait, d, sip.MethodOptions, nil, nil)
+	if err != nil {
+		return fmt.Errorf("UDP 地址探测失败: %w", err)
+	}
+	defer tx.Close()
+	resp, err := tx.GetResponseContext(wait)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	// 新心跳或 REGISTER 已经更新路径，业务发送时会重新取快照。
+	if !d.restoredUDP.Load() {
+		return nil
+	}
+	// 405/501 等最终应答也能证明设备可达，不能据此判定业务能力。
+	if err != nil || resp == nil || resp.Source() == nil || state.Source == nil || resp.Source().String() != state.Source.String() {
+		return fmt.Errorf("UDP 地址尚未确认，请在设备下一次心跳或注册后重试")
+	}
+	d.restoredUDP.Store(false)
+	return nil
+}

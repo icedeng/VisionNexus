@@ -54,6 +54,7 @@ docker compose ps
 | 根 Compose 端口 | 用途 |
 | --- | --- |
 | `15123/tcp` | 管理端、HTTP API、媒体代理、ONVIF SOAP |
+| `15124/tcp` | [国标图片回传](../deployment/docker.md#国标抓拍图片回传)，仅对设备网开放 |
 | `15060/tcp`、`15060/udp` | 国标 SIP |
 | `3702/udp` | ONVIF 发现，依赖组播网络 |
 | `1935/tcp`、`554/tcp` | RTMP、RTSP |

@@ -15,6 +15,15 @@
   # 独立 ONVIF 凭据；首次启动自动生成，客户端需使用此账号重新配置。
   # 可由 VISIONNEXUS_ONVIF_USERNAME / VISIONNEXUS_ONVIF_PASSWORD 环境变量覆盖。
   [Server.ONVIF]
+    # Docker 端口映射时使用客户端能访问的地址，例如 '192.0.2.1:15123' 和 '192.0.2.1:8554'。
+    HTTPAddress = ''
+    RTSPAddress = ''
+    # Docker 桥接网络可填写已知设备地址，多个地址用逗号分隔，例如 '192.0.2.10:80'。
+    DiscoveryTargets = ''
+    # 以下权限独立开启，仅授予受信任的 ONVIF 客户端。
+    AllowPTZ = false
+    AllowEvents = false
+    AllowRecordings = false
     Username = 'visionnexus-onvif'
     Password = ''
 
@@ -223,8 +232,11 @@
   Secret = ''
   # 媒体服务器类型 zlm/lalmax
   Type = 'zlm'
-  # GB28181 抓拍图片回传基础地址，优先于 WebHookIP
+  # 摄像头访问的 HTTP(S) 回传地址，可带反代前缀。留空使用 SDPIP 和上传端口。
   GBSnapshotBaseURL = ''
+  # Docker 仅将此端口开放给设备网。设为 0 时仅通过主 HTTP 服务接收。
+  GBSnapshotListenPort = 15124
+  GBSnapshotUploadTimeoutSeconds = 15
   # GB28181 FFmpeg 抓拍最大并发数，0 表示使用默认值 2
   GBSnapshotFFmpegConcurrency = 2
   # 用于流媒体 webhook 回调

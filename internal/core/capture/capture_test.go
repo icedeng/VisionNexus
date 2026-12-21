@@ -405,3 +405,28 @@ func TestWorkerScanModeAndSchedulingHotUpdate(t *testing.T) {
 		t.Fatal("扫描间隔热更新未唤醒旧周期")
 	}
 }
+
+func TestCaptureFallbackKeepsFirstSavedImage(t *testing.T) {
+	s := testService(t)
+	for _, winner := range []string{"ffmpeg", "gb28181_device_upload"} {
+		row := running(t, s, winner)
+		if active, err := s.BeginFallback(t.Context(), row.ID); err != nil || !active {
+			t.Fatal(active, err)
+		}
+		first, err := s.Complete(t.Context(), row.ID, testPNG(t), winner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if active, err := s.BeginFallback(t.Context(), row.ID); err != nil || active {
+			t.Fatal(active, err)
+		}
+		late := "ffmpeg"
+		if winner == late {
+			late = "gb28181_device_upload"
+		}
+		got, err := s.Complete(t.Context(), row.ID, testPNG(t), late)
+		if err != nil || got.Method != winner || got.State != "succeeded" || !first.CapturedAt.Equal(*got.CapturedAt) {
+			t.Fatal(got, err)
+		}
+	}
+}

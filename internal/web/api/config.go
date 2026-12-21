@@ -4,7 +4,10 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"net/netip"
+	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 
@@ -105,11 +108,12 @@ type SIPSecretStatus struct {
 }
 
 type SIPAccessInfo struct {
-	ServerIP string `json:"server_ip"`
-	ID       string `json:"id"`
-	Domain   string `json:"domain"`
-	Port     int    `json:"port"`
-	Password string `json:"password"`
+	ServerIP  string   `json:"server_ip"`
+	ServerIPs []string `json:"server_ips,omitempty"`
+	ID        string   `json:"id"`
+	Domain    string   `json:"domain"`
+	Port      int      `json:"port"`
+	Password  string   `json:"password"`
 }
 
 func sipAccessInfo(cfg conf.SIP, fallbackHost string) SIPAccessInfo {
@@ -117,12 +121,24 @@ func sipAccessInfo(cfg conf.SIP, fallbackHost string) SIPAccessInfo {
 	if serverIP == "" {
 		serverIP = strings.TrimSpace(fallbackHost)
 	}
+	// Docker 网桥内无法枚举宿主机网卡。额外地址仅用于接入提示，信令仍宣告主地址。
+	var addresses []string
+	if serverIP != "" {
+		addresses = append(addresses, serverIP)
+	}
+	for _, raw := range strings.Split(os.Getenv("VISIONNEXUS_SIP_ACCESS_IPS"), ",") {
+		ip, err := netip.ParseAddr(strings.TrimSpace(raw))
+		if err == nil && ip.IsGlobalUnicast() && !slices.Contains(addresses, ip.String()) {
+			addresses = append(addresses, ip.String())
+		}
+	}
 	return SIPAccessInfo{
-		ServerIP: serverIP,
-		ID:       cfg.ID,
-		Domain:   cfg.GetDomain(),
-		Port:     cfg.Port,
-		Password: cfg.Password,
+		ServerIP:  serverIP,
+		ServerIPs: addresses,
+		ID:        cfg.ID,
+		Domain:    cfg.GetDomain(),
+		Port:      cfg.Port,
+		Password:  cfg.Password,
 	}
 }
 

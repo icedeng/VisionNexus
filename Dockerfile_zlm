@@ -92,7 +92,7 @@ COPY scripts/zlm-entrypoint.sh /usr/local/bin/zlm-entrypoint
 RUN chmod +x /usr/local/bin/zlm-entrypoint
 
 ENTRYPOINT ["zlm-entrypoint"]
-CMD ["./MediaServer", "-s", "default.pem", "-c", "../conf/config.ini", "-l", "0"]
+CMD ["./MediaServer", "-s", "default.pem", "-c", "../conf/config.ini", "-l", "3"]
 
 FROM ${ZLM_IMAGE} AS zlm
 
@@ -158,7 +158,7 @@ LABEL Name=visionnexus \
       org.opencontainers.image.source="https://github.com/icedeng/VisionNexus" \
       Description="visionnexus & zlmediakit"
 
-EXPOSE 15123 1935 8080 554 20000-20100/udp 20000-20100
+EXPOSE 15123 15124 1935 8080 554 20000-20100/udp 20000-20100
 
 HEALTHCHECK --interval=10s --timeout=5s --start-period=15s --retries=12 \
     CMD ["python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:15123/health', timeout=4).close()"]

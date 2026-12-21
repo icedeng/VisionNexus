@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/icedeng/VisionNexus/internal/core/ipc"
@@ -79,6 +80,9 @@ type Device struct {
 	mediaLockMu                sync.Mutex
 	mediaLocks                 map[string]*channelMediaLock
 	stateMu                    sync.RWMutex
+	// 数据库恢复的 UDP 地址可能属于上次容器映射，首次下发前按需确认。
+	restoredUDP  atomic.Bool
+	restoreProbe cancelableMutex
 
 	IsOnline    bool
 	Address     string
@@ -356,6 +360,7 @@ func NewDevice(conn sip.Connection, d *ipc.Device) *Device {
 		gbVersion:              string(deviceProtocolVersion(d.Ext)),
 		gbDisabledCapabilities: gbDisabledCapabilitySet(d.Ext.GBDisabledCapabilities),
 	}
+	runtime.restoredUDP.Store(conn != nil && strings.EqualFold(sip.SignalingTransport(conn), "UDP"))
 	SyncRegistrationBindingRuntime(runtime, d)
 	return runtime
 }

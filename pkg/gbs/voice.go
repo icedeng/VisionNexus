@@ -339,7 +339,7 @@ func (g *GB28181API) startStandardTalkWith(
 	}
 	playInput := &PlayInput{
 		Channel: in.Channel, SMS: in.SMS, StreamMode: in.StreamMode,
-		sessionKey: playKey, streamID: standardTalkStreamID(in.Channel), audioOnly: true,
+		sessionKey: playKey, streamID: standardTalkStreamID(in.Channel), audioOnly: true, WaitMedia: true,
 	}
 	if err = startPlay(ctx, ch, playInput); err != nil {
 		return err
@@ -375,7 +375,7 @@ func (g *GB28181API) startTalk(ctx context.Context, ch *Channel, in *VoiceInput)
 			return fmt.Errorf("stop previous Talk session: %w", stopErr)
 		}
 	}
-	stream := &Streams{DeviceID: in.Channel.DeviceID, ChannelID: in.Channel.ChannelID, StreamID: in.Channel.ID, Status: -1}
+	stream := &Streams{DeviceID: in.Channel.DeviceID, ChannelID: in.Channel.ChannelID, StreamID: in.Channel.ID, Status: -1, mediaServer: in.SMS}
 	session := &talkSession{
 		DeviceID: in.Channel.DeviceID, ChannelID: in.Channel.ChannelID, ReceiveStream: in.Channel.ID,
 		SourceVHost: source.VHost, SourceApp: source.App, SourceStream: source.Stream,
@@ -433,7 +433,6 @@ func (g *GB28181API) startTalk(ctx context.Context, ch *Channel, in *VoiceInput)
 	if err != nil {
 		return err
 	}
-	stream.mediaServer = in.SMS
 	if p := g.externalMediaPort(); p != nil {
 		external, e := p.CheckNewBusiness(requestCtx, in.Channel.DeviceID, in.StreamMode, "talk")
 		if e != nil {
@@ -492,7 +491,7 @@ func (g *GB28181API) startTalk(ctx context.Context, ch *Channel, in *VoiceInput)
 		return operation.Cause()
 	}
 	if !streamPublished {
-		return nil
+		return errPlayEnded
 	}
 	if err != nil {
 		return fmt.Errorf("persist Talk playing state: %w", err)
@@ -1435,15 +1434,15 @@ func (g *GB28181API) sipInviteVoice(ctx context.Context, ch *Channel, in *VoiceI
 	if err != nil {
 		return err
 	}
+	stream.cleanupMu.Lock()
 	stream.Resp = resp
-	stream.T = 0
-	stream.DeviceID = in.Channel.DeviceID
-	stream.ChannelID = in.Channel.ChannelID
-	stream.StreamID = in.Channel.ID
-	stream.Status = 0
+	if !stream.Stop {
+		stream.Status = 0
+	}
 	if callID, ok := resp.CallID(); ok {
 		stream.CallID = normalizeCallID(callID)
 	}
+	stream.cleanupMu.Unlock()
 	return g.ackAndConnectExternalRTP(ctx, tx, resp, in.SMS, stream.StreamID, stream, in.StreamMode, "audio", ssrc, g.getDeviceGBProtocolVersion(in.Channel.DeviceID), "8", "0", "9")
 }
 

@@ -22,6 +22,8 @@ EasyPlayer.js 由 EasyDarwin 项目贡献者开发。管理端随附 [EasyPlayer
 
 ## 主要 Go 依赖
 
+ONVIF 反向音频与录像回放使用 gortsplib、mediacommon 及 Pion RTP 等组件。各模块版本、原始版权声明和 MIT 许可见[媒体依赖许可](third_party/licenses/onvif-media.txt)。
+
 | 组件与版本 | 原许可中的版权署名 | 许可原文 |
 | --- | --- | --- |
 | [beevik/etree v1.1.0](https://github.com/beevik/etree/tree/v1.1.0) | 2015–2019 Brett Vickers | [BSD 2-Clause](third_party/licenses/beevik-etree.txt) |

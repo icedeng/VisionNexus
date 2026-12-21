@@ -1,6 +1,18 @@
 package onvifserver
 
-import "github.com/icedeng/VisionNexus/internal/conf"
+import (
+	"net"
+	"strconv"
+	"strings"
+
+	"github.com/icedeng/VisionNexus/internal/conf"
+)
+
+func endpoint(addr string) (string, int, bool) {
+	host, p, err := net.SplitHostPort(addr)
+	port, e := strconv.Atoi(p)
+	return host, port, err == nil && e == nil && host != "" && !strings.ContainsAny(host, "/ @?#\\") && port > 0 && port <= 65535
+}
 
 // 宣告地址沿用 SDP、SIP、回调、媒体节点的优先顺序。
 func advertiseHost(cfg *conf.Bootstrap) string {

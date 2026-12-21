@@ -2,6 +2,7 @@ package gbs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -79,6 +80,18 @@ func (g *GB28181API) OnMediaStreamChanged(ctx context.Context, event MediaStream
 			}
 			return true
 		}
+		// 同一流 ID 的旧注销回调可能晚于下一次点播。先核实当前节点，避免误关新流。
+		if stream.playReady.Load() && !g.mediaStreamStopping(stream) && stream.mediaServer != nil && g.sms != nil && event.MediaServerID != "" {
+			probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+			items, err := getMediaInfoContext(probe, g.sms, stream.mediaServer, "rtp", streamID)
+			cancel()
+			if err == nil && len(items) > 0 {
+				return true
+			}
+			if current, ok := g.streams.Load(key); !ok || current != stream {
+				return true
+			}
+		}
 		reason := strings.TrimSpace(event.Reason)
 		if reason == "" {
 			reason = "stream_unregistered"
@@ -137,4 +150,98 @@ func (s *Server) OnMediaServerStreamChanged(ctx context.Context, mediaServerID, 
 		Active:        active,
 		Reason:        reason,
 	})
+}
+
+var (
+	errPlayEnded        = errors.New("点播会话已提前结束")
+	errPlayMediaTimeout = errors.New("点播已应答，等待媒体流超时")
+)
+
+// waitPlayMedia 区分查询失败和明确无流，避免控制面故障误停已有观众。
+func (g *GB28181API) waitPlayMedia(ctx context.Context, key string, stream *Streams, timeout time.Duration) error {
+	wait, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	tick := time.NewTicker(200 * time.Millisecond)
+	defer tick.Stop()
+	var lastErr error
+	for {
+		if current, ok := g.streams.Load(key); !ok || current != stream || g.mediaStreamStopping(stream) {
+			stream.cleanupMu.Lock()
+			reason := stream.EndReason
+			stream.cleanupMu.Unlock()
+			return fmt.Errorf("%w (%s)", errPlayEnded, reason)
+		}
+		items, err := getMediaInfoContext(wait, g.sms, stream.mediaServer, "rtp", stream.StreamID)
+		lastErr = err
+		if err == nil && len(items) > 0 && wait.Err() == nil {
+			if current, ok := g.streams.Load(key); !ok || current != stream || g.mediaStreamStopping(stream) {
+				return errPlayEnded
+			}
+			return nil
+		}
+		select {
+		case <-wait.Done():
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if lastErr != nil {
+				return fmt.Errorf("媒体节点查询失败: %w", lastErr)
+			}
+			return errPlayMediaTimeout
+		case <-g.serviceDone():
+			return ErrServiceStopped
+		case <-tick.C:
+		}
+	}
+}
+
+func (g *GB28181API) endMissingPlay(key string, stream *Streams, reason string) {
+	if current, ok := g.streams.Load(key); !ok || current != stream {
+		return
+	}
+	if g.markMediaStreamStopped(stream, reason, false) {
+		g.metrics.mediaDisconnects.Add(1)
+		g.terminateCascadeSessionsForStream(stream)
+		if err := g.persistChannelIdleIfNoActive(g.mediaPersistenceContext(), stream.DeviceID, stream.ChannelID); err != nil {
+			slog.Warn("persist missing media state", "err", err)
+		}
+	}
+	if _, err := g.cleanupMediaStreamContext(g.mediaPersistenceContext(), key, stream); err != nil {
+		slog.Warn("cleanup missing media", "err", err)
+	}
+}
+
+// OnMediaServerRestarted 仅处理该节点上已确认的普通直播。重查时始终绑定旧对象。
+func (s *Server) OnMediaServerRestarted(id string) {
+	if s == nil || s.gb == nil || s.gb.streams == nil || strings.TrimSpace(id) == "" {
+		return
+	}
+	g := s.gb
+	candidates := map[string]*Streams{}
+	g.streams.Range(func(key string, stream *Streams) bool {
+		if stream != nil && strings.HasPrefix(key, "play:") && mediaServerEventMatches(stream.mediaServer, id) && stream.playReady.Load() && !g.mediaStreamStopping(stream) {
+			candidates[key] = stream
+		}
+		return true
+	})
+	if len(candidates) == 0 {
+		return
+	}
+	go func() {
+		for key, stream := range candidates {
+			if g.serviceStopped() {
+				return
+			}
+			ctx, cancel := context.WithTimeout(g.serviceContext(), 3*time.Second)
+			items, err := getMediaInfoContext(ctx, g.sms, stream.mediaServer, "rtp", stream.StreamID)
+			cancel()
+			if err != nil {
+				slog.Warn("recheck media after restart", "err", err)
+				continue
+			}
+			if len(items) == 0 {
+				g.endMissingPlay(key, stream, "media_server_restarted")
+			}
+		}
+	}()
 }

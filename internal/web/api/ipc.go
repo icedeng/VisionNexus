@@ -307,11 +307,23 @@ func (a IPCAPI) snapshotFFmpegConcurrency() int {
 	return a.captureSettings().FFmpegConcurrency
 }
 
+var snapshotUploadPaths = [...]string{"/gb28181/snapshot", "/gb28181/snapshot/:device_id/:cover_key/:session_id", "/s/:snapshot_ref/:session_id"}
+
+// 独立路由仅允许设备上传，复用主服务的会话、图片及通道归属检查。
+func (a IPCAPI) snapshotUploadHandler() http.Handler {
+	router := gin.New()
+	router.RedirectTrailingSlash = false
+	for _, path := range snapshotUploadPaths {
+		router.POST(path, a.gbSnapshotUpload)
+		router.PUT(path, a.gbSnapshotUpload)
+	}
+	return router
+}
+
 func registerGB28181(g gin.IRouter, api IPCAPI, handler ...gin.HandlerFunc) {
-	// GB28181 协议特有的回调接口
-	g.Any("/gb28181/snapshot", api.gbSnapshotUpload)
-	g.Any("/gb28181/snapshot/:device_id/:cover_key/:session_id", api.gbSnapshotUpload)
-	g.Any("/s/:snapshot_ref/:session_id", api.gbSnapshotUpload)
+	for _, path := range snapshotUploadPaths {
+		g.Any(path, api.gbSnapshotUpload)
+	}
 	{
 		group := g.Group("/gb28181/downloads", handler...)
 		group.GET("/:session_id", web.WrapH(api.directTCPDownloadState))
@@ -2944,11 +2956,14 @@ func (a IPCAPI) gbDeviceConfig(c *gin.Context, in *gbDeviceConfigInput) (any, er
 }
 
 func (a IPCAPI) gbDiagnostics(c *gin.Context, _ *struct{}) (any, error) {
-	deviceID, err := a.resolveDeviceParamID(c.Request.Context(), c.Param("id"))
+	dev, err := a.ipc.GetDevice(c.Request.Context(), c.Param("id"))
 	if err != nil {
 		return nil, err
 	}
-	out, err := a.uc.SipServer.GetDiagnostics(c.Request.Context(), deviceID)
+	if !dev.IsGB28181() || strings.TrimSpace(dev.DeviceID) == "" {
+		return nil, reason.ErrBadRequest.SetMsg("国标诊断需要 GB28181 设备编号")
+	}
+	out, err := a.uc.SipServer.GetDiagnostics(c.Request.Context(), dev.DeviceID)
 	if err != nil {
 		return nil, ErrDevice.SetMsg(err.Error())
 	}
@@ -3685,7 +3700,14 @@ func isLikelyIncompleteBottom(img image.Image) bool {
 
 	bottom := sampleImageBand(img, bounds.Min.Y+height*70/100, bounds.Min.Y+height*95/100)
 	upper := sampleImageBand(img, bounds.Min.Y+height*40/100, bounds.Min.Y+height*56/100)
-	whiteBottom := bottom.count > 0 &&
+	// 白色背景中仍有文字或纹理时，亮度和颜色占比不足以判定解码残缺。
+	// 同时检查底部末段，避免漏掉只覆盖采样区一部分的连续填充。
+	flatBottom := bottom.edgeRatio() < 0.01
+	if !flatBottom && (bottom.nearWhiteRatio() > 0.55 || bottom.avgLuma() > 225) {
+		tail := sampleImageBand(img, bounds.Min.Y+height*85/100, bounds.Min.Y+height*95/100)
+		flatBottom = tail.edgeRatio() < 0.01 && tail.avgLuma() > 220 && tail.dominantColorRatio() > 0.9
+	}
+	whiteBottom := flatBottom &&
 		bottom.nearWhiteRatio() > 0.55 &&
 		bottom.avgLuma() > 220 &&
 		(upper.nearWhiteRatio() < 0.75 || bottom.avgLuma()-upper.avgLuma() > 20)
@@ -3696,7 +3718,7 @@ func isLikelyIncompleteBottom(img image.Image) bool {
 		bottom.edgeRatio() < 0.01 &&
 		bottom.greenFillRatio() > 0.55 &&
 		upper.greenFillRatio() < 0.25
-	brightBlockBottom := bottom.avgLuma() > 225 &&
+	brightBlockBottom := flatBottom && bottom.avgLuma() > 225 &&
 		bottom.dominantColorRatio() > 0.35 &&
 		bottom.avgLuma()-upper.avgLuma() > 60
 	return whiteBottom || flatDiscontinuousBottom || solidColorBottom || brightBlockBottom

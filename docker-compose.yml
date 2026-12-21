@@ -28,6 +28,7 @@ services:
     ports:
       # gb28181
       - 15123:15123 # HTTP：Web 管理 + ONVIF SOAP 服务端
+      - "15124:15124" # 国标图片回传，限制来源为可信设备网
       - 3702:3702/udp # ONVIF WS-Discovery (能够被其它内网 onvif 发现本平台）
       - 15060:15060 # gb28181 sip tcp 端口
       - 15060:15060/udp # gb28181 sip udp 端口

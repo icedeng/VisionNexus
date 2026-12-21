@@ -1318,6 +1318,15 @@ func prepareDialogRequestTransport(request *sip.Request, target Targeter) error 
 	if request.GetConnection() == nil {
 		return fmt.Errorf("SIP dialog connection is unavailable")
 	}
+	// 直连 UDP 对话遇到同一设备的 NAT 端口变化时沿用最新有效绑定。
+	// 代理路由、跨地址及外部网关仍服从已协商路径。
+	if old, ok := request.Destination().(*net.UDPAddr); ok && old != nil && len(request.GetHeaders("Route")) == 0 && strings.EqualFold(request.Transport(), "UDP") {
+		if latest, ok := destination.(*net.UDPAddr); ok && latest != nil && old.IP.Equal(latest.IP) && latest.Port > 0 && latest.Port != old.Port && connection != nil && strings.EqualFold(sip.SignalingTransport(connection), "UDP") {
+			if _, external := connection.(sip.ExternalRoutingConnection); !external {
+				request.SetDestination(latest)
+			}
+		}
+	}
 	if request.Destination() == nil {
 		if destination == nil {
 			return fmt.Errorf("SIP dialog destination is unavailable")
@@ -1526,6 +1535,11 @@ func (s *Server) wrapRequestContextInternal(ctx context.Context, t Targeter, met
 	if !allowStopped && s.gb.serviceStopped() {
 		return nil, ErrServiceStopped
 	}
+	if !allowStopped && method != sip.MethodOptions {
+		if err := s.confirmRestoredUDP(ctx, t); err != nil {
+			return nil, err
+		}
+	}
 	to, conn, source := requestTargetSnapshot(t)
 	if to == nil || to.URI == nil || strings.TrimSpace(to.URI.Host()) == "" {
 		return nil, fmt.Errorf("SIP request target URI is unavailable")
@@ -1636,5 +1650,17 @@ func (s *Server) wrapRequestContextInternal(ctx context.Context, t Targeter, met
 		go s.Server.ProcessTCPConnection(reliableConnection)
 		return s.RequestWithSecurityContextOwnedConnection(ctx, req, security)
 	}
-	return s.RequestWithSecurityContext(ctx, req, security)
+	tx, err := s.RequestWithSecurityContext(ctx, req, security)
+	if err == nil && tx != nil && strings.EqualFold(sip.SignalingTransport(conn), "UDP") && (method == sip.MethodInvite || method == sip.MethodMessage) {
+		// 仅对直连 UDP 上空闲超过 25 秒的设备限制首次应答，规避映射失效时长时间占用通道锁。
+		if _, external := conn.(sip.ExternalRoutingConnection); !external {
+			if device := requestDevice(t); device != nil {
+				last := device.runtimeSnapshot().LastKeepaliveAt
+				if !last.IsZero() && time.Since(last) > 25*time.Second {
+					tx.SetFirstResponseTimeout(4 * time.Second)
+				}
+			}
+		}
+	}
+	return tx, err
 }

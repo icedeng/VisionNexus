@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"image"
+	"image/color"
 	"image/jpeg"
 	"net/http"
 	"net/http/httptest"
@@ -32,7 +33,7 @@ func TestSnapshotConfigDefaultsPersistsAndRejectsInvalidValues(t *testing.T) {
 	cfg := conf.DefaultConfig()
 	cfg.ConfigPath = filepath.Join(t.TempDir(), "config.toml")
 	defaults := snapshotSettings(conf.Media{})
-	if defaults != snapshotSettings(cfg.Media) || defaults.UploadTimeoutSeconds != 120 || defaults.FFmpegConcurrency != 2 || defaults.ImmediateDispatch || defaults.ScanIntervalMS != 1000 || defaults.PollIntervalMS != 2000 || defaults.FFmpegMode != "multi_frame" || defaults.FrameCount != 5 || defaults.SkipFrames != 75 {
+	if defaults != snapshotSettings(cfg.Media) || defaults.UploadTimeoutSeconds != 15 || defaults.FFmpegConcurrency != 2 || defaults.ImmediateDispatch || defaults.ScanIntervalMS != 1000 || defaults.PollIntervalMS != 2000 || defaults.FFmpegMode != "multi_frame" || defaults.FrameCount != 5 || defaults.SkipFrames != 75 {
 		t.Fatal(defaults)
 	}
 	a := ConfigAPI{conf: &cfg, sipMu: new(sync.RWMutex)}
@@ -507,5 +508,71 @@ func TestSnapshotSettingsHTTPPatchAndRead(t *testing.T) {
 	w = request("PUT", `{"ffmpeg_mode":"unsupported"}`)
 	if w.Code == http.StatusOK {
 		t.Fatal("HTTP接口接受不支持的模式", w.Body.String())
+	}
+}
+
+func TestSnapshotDedicatedUploadRoutes(t *testing.T) {
+	router := (IPCAPI{}).snapshotUploadHandler()
+	for _, tc := range []struct {
+		method, path string
+		code         int
+	}{
+		{"POST", "/s/ref/session", 400}, {"PUT", "/gb28181/snapshot/device/cover/session", 400},
+		{"GET", "/s/ref/session", 404}, {"GET", "/web/", 404}, {"GET", "/health", 404},
+		{"POST", "/login", 404}, {"GET", "/configs/info", 404}, {"POST", "/webhook", 404},
+	} {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(tc.method, tc.path, nil))
+		if w.Code != tc.code {
+			t.Errorf("%s %s got %d want %d", tc.method, tc.path, w.Code, tc.code)
+		}
+	}
+}
+
+func TestSnapshotBottomTextureAndDecoderFill(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		fill   color.RGBA
+		start  int
+		reject bool
+	}{
+		{"浅色画面带纹理", color.RGBA{}, 100, false},
+		{"下半部有白底文字", color.RGBA{}, 100, false},
+		{"白色填充", color.RGBA{255, 255, 255, 255}, 70, true},
+		{"部分白色填充", color.RGBA{255, 255, 255, 255}, 80, true},
+		{"绿色填充", color.RGBA{0, 128, 0, 255}, 70, true},
+		{"亮灰色填充", color.RGBA{235, 235, 235, 255}, 70, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			img := image.NewRGBA(image.Rect(0, 0, 640, 360))
+			for y := 0; y < 360; y++ {
+				for x := 0; x < 640; x++ {
+					v := uint8(255)
+					if x%40 < 10 {
+						v = 150
+					}
+					if y < 252 && tc.name != "浅色画面带纹理" {
+						v = uint8(x % 40 * 4)
+					}
+					pixel := color.RGBA{v, v, v, 255}
+					if y >= 360*tc.start/100 {
+						pixel = tc.fill
+					}
+					img.SetRGBA(x, y, pixel)
+				}
+			}
+			var buf bytes.Buffer
+			if err := jpeg.Encode(&buf, img, nil); err != nil {
+				t.Fatal(err)
+			}
+			err := validateSnapshotImage(buf.Bytes())
+			if tc.reject {
+				if err == nil || !strings.Contains(err.Error(), "bottom area") {
+					t.Fatalf("未拦截填充残图: %v", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

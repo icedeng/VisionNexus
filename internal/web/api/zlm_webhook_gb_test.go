@@ -130,3 +130,24 @@ func TestZLMWebhookDispatchesMediaServerAwareGBHooks(t *testing.T) {
 		t.Fatalf("media-aware stream-not-found IDs = %v", protocol.notFound)
 	}
 }
+
+func TestGBPlayHookDoesNotClaimMediaBeforeArrival(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := ipcdb.NewDB(db).AutoMigrate(true)
+	ch := ipc.Channel{ID: "ch-missing", Type: ipc.TypeGB28181, ChannelID: "missing"}
+	if err := db.Create(&ch).Error; err != nil {
+		t.Fatal(err)
+	}
+	w := WebHookAPI{ipcCore: ipc.NewCore(store, uniqueid.Core{}, nil), log: slog.Default()}
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest("POST", "/webhook/on_play", nil)
+	if _, err := w.onPlay(c, &onPublishInput{MediaServerID: "local", App: "rtp", Stream: ch.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.First(&ch, "id=?", ch.ID).Error; err != nil || ch.IsPlaying {
+		t.Fatalf("playing before media arrival: %v %v", ch.IsPlaying, err)
+	}
+}

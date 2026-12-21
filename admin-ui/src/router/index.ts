@@ -24,6 +24,7 @@ const router = createRouter({
         { path: 'events', name: 'events', component: () => import('../views/EventsView.vue'), meta: { title: '事件中心', group: '视频值守' } },
         { path: 'recordings', name: 'recordings', component: () => import('../views/RecordingsView.vue'), meta: { title: '录像中心', group: '视频值守' } },
         { path: 'devices', name: 'devices', component: () => import('../views/DevicesView.vue'), meta: { title: '国标设备', group: '资源管理' } },
+        { path: 'onvif-devices', name: 'onvif-devices', component: () => import('../views/OnvifDevicesView.vue'), meta: { title: 'ONVIF 设备', group: '资源管理' } },
         { path: 'devices/:id', name: 'device-detail', component: () => import('../views/DeviceDetailView.vue'), meta: { title: '设备详情', group: '资源管理' } },
         { path: 'channels', redirect: '/live' },
         { path: 'channels/:id', name: 'channel-detail', component: () => import('../views/ChannelDetailView.vue'), meta: { title: '通道详情', group: '资源管理' } },

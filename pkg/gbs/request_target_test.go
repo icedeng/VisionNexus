@@ -629,3 +629,36 @@ func validRequestTarget(t *testing.T, conn sip.Connection) *Channel {
 	}
 	return channel
 }
+
+func TestPrepareDialogRequestTransportRefreshesOnlyDirectUDPPort(t *testing.T) {
+	conn := newFlowConnection()
+	target := validRequestTarget(t, conn)
+	for _, tc := range []struct {
+		name, ip       string
+		route, refresh bool
+	}{
+		{"NAT port change", "192.0.2.10", false, true},
+		{"different host", "192.0.2.11", false, false},
+		{"explicit route", "192.0.2.10", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			latest := &net.UDPAddr{IP: net.ParseIP(tc.ip), Port: 5099}
+			target.device.UpdateRuntime(func(d *Device) { d.source = latest; d.conn = conn })
+			req := newFlowRequest(t, conn, sip.MethodBYE, "udp-port", nil)
+			req.SetDestination(conn.remote)
+			if tc.route {
+				req.AppendHeader(&sip.GenericHeader{HeaderName: "Route", Contents: "<sip:proxy.example;lr>"})
+			}
+			if err := prepareDialogRequestTransport(req, target); err != nil {
+				t.Fatal(err)
+			}
+			want := conn.remote
+			if tc.refresh {
+				want = latest
+			}
+			if req.Destination() != want {
+				t.Fatalf("destination=%v want=%v", req.Destination(), want)
+			}
+		})
+	}
+}

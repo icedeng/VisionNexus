@@ -31,7 +31,7 @@ type openHost struct{ uc *Usecase }
 func (h openHost) SnapshotTimeout() time.Duration {
 	// 后台任务覆盖宿主设备上传等待与取流/队列余量，同步 HTTP 等待单独限时。
 	settings := h.uc.GB28181API.captureSettings()
-	return time.Duration(max(settings.UploadTimeoutSeconds, settings.StreamTimeoutSeconds)+120) * time.Second
+	return time.Duration(settings.UploadTimeoutSeconds+settings.StreamTimeoutSeconds+120) * time.Second
 }
 
 func (h openHost) Start(ctx context.Context, id string) (op.Source, error) {

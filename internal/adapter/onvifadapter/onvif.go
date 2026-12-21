@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -45,6 +46,7 @@ type Device struct {
 	syncedKeepalive orm.Time
 	profilesPending bool
 	profileIDs      []string
+	profiles        []Profile
 }
 
 // DeleteDevice implements ipc.Protocoler.
@@ -61,6 +63,7 @@ func NewAdapter(adapter ipc.Adapter, smsCore sms.Core) *Adapter {
 func NewAdapterContext(ctx context.Context, adapter ipc.Adapter, smsCore sms.Core) *Adapter {
 	ctx, cancel := context.WithCancel(ctx)
 	cli := *http.DefaultClient
+	cli.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	cli.Timeout = 3 * time.Second
 	transport := cli.Transport
 	if transport == nil {
@@ -144,6 +147,7 @@ func (a *Adapter) queryAndSaveProfiles(ctx context.Context, device *ipc.Device, 
 		return fmt.Errorf("保存 ONVIF 通道失败: %w", err)
 	}
 
+	onvifDev.profiles = list
 	onvifDev.profileIDs = make([]string, 0, len(channels))
 	for _, channel := range channels {
 		onvifDev.profileIDs = append(onvifDev.profileIDs, channel.ChannelID)
@@ -174,11 +178,12 @@ func buildPlayURL(raw, username, password string) string {
 	if username == "" || password == "" {
 		return raw
 	}
-	before, after, ok := strings.Cut(raw, "rtsp://")
-	if !ok {
-		return raw
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "rtsp" && u.Scheme != "rtsps") || u.Host == "" {
+		return ""
 	}
-	return before + "rtsp://" + username + ":" + password + "@" + after
+	u.User = url.UserPassword(username, password)
+	return u.String()
 }
 
 func (a *Adapter) PTZControl(ctx context.Context, dev *ipc.Device, ch *ipc.Channel, in *ipc.PTZControlInput) error {

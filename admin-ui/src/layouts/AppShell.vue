@@ -80,6 +80,7 @@ const nav: { label: string; collapsible?: boolean; items: NavItem[] }[] = [
     label: "资源管理",
     items: [
       { name: "devices", label: "国标设备", icon: Camera },
+      { name: "onvif-devices", label: "ONVIF 设备", icon: Network },
       { name: "push-streams", label: "RTMP 推流", icon: UploadCloud },
       { name: "pull-streams", label: "RTSP 拉流", icon: RadioTower },
     ],

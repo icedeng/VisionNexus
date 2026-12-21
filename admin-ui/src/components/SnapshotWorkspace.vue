@@ -59,6 +59,13 @@ const scheduleSummary = computed(() => {
 })
 const busy = computed(() => submitting.value || Boolean(pending.value))
 const stateNames: Record<CaptureRecord['state'], string> = { queued: '等待执行', running: '抓拍中', succeeded: '已保存', failed: '失败', deleting: '删除中' }
+function captureStatus(row: CaptureRecord) {
+  if (row.state === 'running') {
+    if (row.method === 'ffmpeg') return '正在从实时流取帧'
+    if (row.session_id) return '等待设备上传图片'
+  }
+  return stateNames[row.state]
+}
 const imageUrl = (row: CaptureRecord, download = false) => api.captureImage(row.id, download, row.updated_at)
 const thumbnailUrl = (row: CaptureRecord) => api.captureThumbnail(row.id, row.updated_at)
 
@@ -102,6 +109,8 @@ async function poll(current: number) {
       const { data } = await api.capture(pending.value.id)
       if (current !== sequence) return
       pending.value = data
+      const index = rows.value.findIndex(row => row.id === data.id)
+      if (index !== -1) rows.value[index] = data
       taskError.value = ''
       if (data.state === 'succeeded') {
         pending.value = null
@@ -320,8 +329,8 @@ onBeforeUnmount(() => { sequence += 1; clearTimeout(pollTimer) })
     </ModalDialog>
 
     <section aria-label="抓拍图片">
-      <div class="capture-heading"><div><h3>抓拍图片 <span class="capture-count">{{ total }}</span></h3><p>长期保存，可预览、下载和重命名；删除会同时移除原文件。</p></div><div class="button-row"><button class="btn" type="button" :disabled="loading" @click="refresh"><RefreshCw :class="{ 'animate-spin': loading }" />刷新记录</button><button v-if="channelId" class="btn btn-primary" type="button" :disabled="disabled || busy" @click="capture"><LoaderCircle v-if="busy" class="animate-spin" /><Camera v-else />{{ pending ? stateNames[pending.state] : submitting ? '提交中' : '立即抓拍' }}</button></div></div>
-      <p v-if="pending" class="capture-progress" role="status">{{ stateNames[pending.state] }}，成功后会自动打开图片。离开页面后任务仍会继续，可在记录中查看结果。</p>
+      <div class="capture-heading"><div><h3>抓拍图片 <span class="capture-count">{{ total }}</span></h3><p>长期保存，可预览、下载和重命名；删除会同时移除原文件。</p></div><div class="button-row"><button class="btn" type="button" :disabled="loading" @click="refresh"><RefreshCw :class="{ 'animate-spin': loading }" />刷新记录</button><button v-if="channelId" class="btn btn-primary" type="button" :disabled="disabled || busy" @click="capture"><LoaderCircle v-if="busy" class="animate-spin" /><Camera v-else />{{ pending ? captureStatus(pending) : submitting ? '提交中' : '立即抓拍' }}</button></div></div>
+      <p v-if="pending" class="capture-progress" role="status">{{ captureStatus(pending) }}，成功后会自动打开图片。离开页面后任务仍会继续，可在记录中查看结果。</p>
       <p v-if="taskError" class="warning-box" role="alert">{{ taskError }}</p>
       <p v-if="error" class="warning-box" role="alert">{{ error }}</p>
       <div v-if="!rows.length && !loading && !error" class="capture-empty"><Image /><strong>暂无抓拍图片</strong><span>{{ channelId ? '点击立即抓拍，或启用上方的定时计划。' : '在通道详情或实时监控中发起抓拍，图片会汇总到这里。' }}</span></div>
@@ -332,8 +341,8 @@ onBeforeUnmount(() => { sequence += 1; clearTimeout(pollTimer) })
             <img v-if="!brokenImages.has(row.id)" :src="thumbnailUrl(row)" :alt="row.name" loading="lazy" decoding="async" @error="brokenImages.add(row.id)" />
             <span v-else>图片加载失败，点击重试预览</span>
           </button>
-          <div v-else class="capture-thumbnail capture-state" :class="{ 'capture-error': row.state === 'failed' }"><LoaderCircle v-if="row.state === 'queued' || row.state === 'running'" class="animate-spin" /><span>{{ stateNames[row.state] }}</span></div>
-          <div class="capture-caption"><strong :title="row.name">{{ row.name || '等待生成图片' }}</strong><time>{{ formatDate(row.captured_at || row.created_at) }}</time><span v-if="!channelId" class="capture-channel">通道 {{ row.channel_id }}</span><span>{{ row.source === 'schedule' ? '定时抓拍' : '手动抓拍' }}<template v-if="row.method"> · {{ row.method === 'ffmpeg' ? '实时流取帧' : row.method === 'url' ? '指定流取帧' : '设备上传' }}</template></span><p v-if="row.error" class="capture-error">{{ row.error }}</p></div>
+          <div v-else class="capture-thumbnail capture-state" :class="{ 'capture-error': row.state === 'failed' }"><LoaderCircle v-if="row.state === 'queued' || row.state === 'running'" class="animate-spin" /><span>{{ captureStatus(row) }}</span></div>
+          <div class="capture-caption"><strong :title="row.name">{{ row.name || (row.state === 'failed' ? '抓拍失败' : '等待生成图片') }}</strong><time>{{ formatDate(row.captured_at || row.created_at) }}</time><span v-if="!channelId" class="capture-channel">通道 {{ row.channel_id }}</span><span>{{ row.source === 'schedule' ? '定时抓拍' : '手动抓拍' }}<template v-if="row.method"> · {{ row.method === 'ffmpeg' ? '实时流取帧' : row.method === 'url' ? '指定流取帧' : '设备上传' }}</template></span><p v-if="row.error" class="capture-error">{{ row.error }}</p></div>
           <div class="capture-actions"><template v-if="row.state === 'succeeded'"><a class="btn btn-sm" :href="imageUrl(row, true)"><Download />下载</a><button class="btn btn-sm" type="button" @click="edit(row)"><Pencil />改名</button></template><button class="btn btn-sm" type="button" :disabled="row.state === 'queued' || row.state === 'running'" @click="askRemove(row)"><Trash2 />{{ row.state === 'deleting' ? '重试删除' : '删除' }}</button></div>
         </article>
       </div>

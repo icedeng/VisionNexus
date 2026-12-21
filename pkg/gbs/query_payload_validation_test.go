@@ -43,6 +43,9 @@ func TestGenericQueryPayloadValidationBeforeSideEffects(t *testing.T) {
 		{name: "ptz duplicate pan", cmdType: "PTZPosition", payload: `<Pan>1</Pan><Pan>2</Pan>`},
 		{name: "ptz unknown field", cmdType: "PTZPosition", payload: `<VendorField>value</VendorField>`},
 		{name: "ptz out of order", ok: true, cmdType: "PTZPosition", payload: `<Zoom>1</Zoom><Tilt>1</Tilt>`},
+		{name: "sd error with list", cmdType: "SDCardStatus", payload: `<Result>ERROR</Result><SumNum>0</SumNum>`},
+		{name: "sd ok without list count", cmdType: "SDCardStatus", payload: `<Result>OK</Result>`},
+		{name: "sd repeated result", cmdType: "SDCardStatus", payload: `<Result>ERROR</Result><Result>ERROR</Result>`},
 		{name: "sd missing sum", cmdType: "SDCardStatus", payload: `<SDCardStatusInfo Num="0"/>`},
 		{name: "sd missing name", cmdType: "SDCardStatus", payload: `<SumNum>1</SumNum><SDCardStatusInfo Num="1"><Item><ID>1</ID><Status>ok</Status><Capacity>10</Capacity><FreeSpace>5</FreeSpace></Item></SDCardStatusInfo>`},
 		{name: "sd invalid status", cmdType: "SDCardStatus", payload: `<SumNum>1</SumNum><SDCardStatusInfo Num="1"><Item><ID>1</ID><HddName>card</HddName><Status>ready</Status><Capacity>10</Capacity><FreeSpace>5</FreeSpace></Item></SDCardStatusInfo>`},
@@ -315,5 +318,35 @@ func TestInvalidGenericQueryPayloadIsNotForwardedToSubscribers(t *testing.T) {
 	case payload := <-notifyConn.writes:
 		t.Fatalf("invalid payload was forwarded to subscriber: %s", payload)
 	default:
+	}
+}
+
+func TestSDCardErrorCompletesQueryWithoutReplacingState(t *testing.T) {
+	api, _ := newVersionGateAPI(GBVersion30)
+	const cmd = "SDCardStatus"
+	for i, payload := range []string{
+		`<SumNum>1</SumNum><SDCardStatusInfo Num="1"><Item><ID>1</ID><HddName>card</HddName><Status>ok</Status><Capacity>10</Capacity><FreeSpace>5</FreeSpace></Item></SDCardStatusInfo>`,
+		`<Result>ERROR</Result><Reason>Cann't get sd status</Reason>`,
+	} {
+		sn := 100 + i
+		pending := &pendingQueryWait{targetID: gb10DeviceID, wait: make(chan *DeviceQueryOutput, 1)}
+		api.pendingDeviceQuery.Store(buildPendingQueryKey(gb10DeviceID, cmd, sn), pending)
+		body := []byte(fmt.Sprintf(`<Response><CmdType>%s</CmdType><SN>%d</SN><DeviceID>%s</DeviceID>%s</Response>`, cmd, sn, gb10DeviceID, payload))
+		if i == 1 && validateSDCardStatusQueryResponseStructure(body) == nil {
+			t.Fatal("严格模式不能接受厂商错误扩展")
+		}
+		assertFlowOK(t, runFlowHandler(t, newFlowConnection(), api, sip.MethodMessage, "sd-card-query", body, api.sipMessageQueryGeneric))
+		select {
+		case out := <-pending.wait:
+			if i == 1 && (out.Result != "ERROR" || out.Data != nil || !strings.Contains(out.XML, "Cann't get sd status")) {
+				t.Fatalf("错误回包丢失: %+v", out)
+			}
+		default:
+			t.Fatal("存储卡查询没有结束")
+		}
+		state, ok := api.GetQueryState(gb10DeviceID)
+		if !ok || len(state.SDCards) != 1 || state.SDCards[0].Status != "ok" {
+			t.Fatal("存储卡快照不正确")
+		}
 	}
 }

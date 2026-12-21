@@ -32,6 +32,7 @@ type Streams struct {
 	externalDirection     string
 	// cleanupRequested 允许活动判断在外部清理阻塞时无锁读取终止态。
 	cleanupRequested atomic.Bool
+	playReady        atomic.Bool
 	// 0  直播 1 历史
 	T int `json:"t" gorm:"column:t"`
 	// 设备ID
@@ -143,7 +144,7 @@ func (g *GB28181API) commitChannelStreamStart(ctx context.Context, key string, s
 	stream.lifecycleMu.Lock()
 	defer stream.lifecycleMu.Unlock()
 	current, ok := g.streams.Load(key)
-	if !ok || current != stream {
+	if !ok || current != stream || stream.cleanupRequested.Load() {
 		return false, nil
 	}
 	return true, g.persistChannelActive(ctx, stream.DeviceID, stream.ChannelID)

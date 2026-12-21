@@ -129,6 +129,7 @@ func (a *Adapter) OnStreamNotFoundOnMediaServer(ctx context.Context, mediaServer
 	}
 
 	return a.gbs.PlayContext(ctx, &gbs.PlayInput{
+		WaitMedia:          true,
 		Channel:            ch,
 		StreamMode:         dev.StreamMode,
 		ResolveMediaServer: a.mediaServerResolver(ch.ID, mediaServerID),
@@ -143,6 +144,7 @@ func (a *Adapter) QueryCatalog(ctx context.Context, device *ipc.Device) error {
 // StartPlay implements ipc.Protocoler.
 func (a *Adapter) StartPlay(ctx context.Context, device *ipc.Device, channel *ipc.Channel) (*ipc.PlayResponse, error) {
 	if err := a.gbs.PlayContext(ctx, &gbs.PlayInput{
+		WaitMedia:          true,
 		Channel:            channel,
 		StreamMode:         device.StreamMode,
 		ResolveMediaServer: a.mediaServerResolver(channel.ID, ""),

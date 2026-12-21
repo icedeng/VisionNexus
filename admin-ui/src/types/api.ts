@@ -561,6 +561,7 @@ export interface CascadePlatformStatus {
 
 export interface SipAccessInfo {
   server_ip?: string
+  server_ips?: string[]
   id?: string
   domain?: string
   port?: number

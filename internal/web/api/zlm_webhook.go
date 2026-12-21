@@ -89,6 +89,9 @@ func ignoreChannelHook(ch *ipc.Channel, node, app, stream string) bool {
 // @Router /webhook/on_server_started [post]
 func (w WebHookAPI) onServerStarted(c *gin.Context, _ *struct{}) (DefaultOutput, error) {
 	w.log.InfoContext(c.Request.Context(), "webhook onServerStarted")
+	if gb, ok := w.gbs.(interface{ OnMediaServerRestarted(string) }); ok {
+		gb.OnMediaServerRestarted(c.GetString("webhook_media_server_id"))
+	}
 	// 仅当前节点的 RTMP 通道离线
 	if err := w.ipcCore.BatchOfflineRTMPOnMediaServer(c.Request.Context(), c.GetString("webhook_media_server_id")); err != nil {
 		w.log.ErrorContext(c.Request.Context(), "webhook onServerStarted", "err", err)
@@ -268,7 +271,8 @@ func (w WebHookAPI) onPlay(c *gin.Context, in *onPublishInput) (DefaultOutput, e
 	w.log.InfoContext(ctx, "webhook onPlay", "app", in.App, "stream", in.Stream, "schema", in.Schema)
 
 	ch, _ := w.ipcCore.GetChannelByAppStreamOrID(ctx, in.App, in.Stream)
-	if !ignoreChannelHook(ch, in.MediaServerID, in.App, in.Stream) {
+	// on_play 可能先于缺流请求，国标播放状态由已收到媒体的会话提交。
+	if hookChannelType(ch, in.Stream) != ipc.TypeGB28181 && !ignoreChannelHook(ch, in.MediaServerID, in.App, in.Stream) {
 		w.playing(ctx, ch, in.Stream, true)
 	}
 	return newDefaultOutputOK(), nil
@@ -304,7 +308,7 @@ func (w WebHookAPI) onStreamNoneReader(c *gin.Context, in *onStreamNoneReaderInp
 		}
 		closeStream = ch.Ext.IsNoneRecord()
 	}
-	if closeStream {
+	if closeStream && hookChannelType(ch, in.Stream) != ipc.TypeGB28181 {
 		w.playing(ctx, ch, in.Stream, false)
 	}
 	return onStreamNoneReaderOutput{Close: closeStream}, nil

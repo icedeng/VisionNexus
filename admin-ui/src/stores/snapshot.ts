@@ -4,7 +4,7 @@ import { api } from '../services/api'
 import type { SnapshotConfig } from '../types/api'
 
 export const defaultSnapshotConfig: SnapshotConfig = {
-  upload_timeout_seconds: 120,
+  upload_timeout_seconds: 15,
   ffmpeg_concurrency: 2,
   immediate_dispatch: false,
   scan_interval_ms: 1000,

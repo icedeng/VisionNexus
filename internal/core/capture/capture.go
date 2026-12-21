@@ -376,6 +376,12 @@ func (s *Service) finish(ctx context.Context, id string, runErr error) error {
 	return runErr
 }
 
+// BeginFallback 只切换仍在运行的任务。已经到达的设备图片始终保留。
+func (s *Service) BeginFallback(ctx context.Context, id string) (bool, error) {
+	result := s.db.WithContext(ctx).Model(&Record{}).Where("id = ? AND state = ?", id, "running").Update("method", "ffmpeg")
+	return result.RowsAffected == 1, result.Error
+}
+
 // SetSession 保留旧版同步抓拍返回的设备会话 ID，状态查询接口仍可使用。
 func (s *Service) SetSession(ctx context.Context, id, sessionID string) error {
 	return s.db.WithContext(ctx).Model(&Record{}).Where("id = ?", id).Update("session_id", sessionID).Error

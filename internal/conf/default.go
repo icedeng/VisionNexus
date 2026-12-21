@@ -92,7 +92,7 @@ func DefaultConfig() Bootstrap {
 			Secret:                         "",
 			GBSnapshotBaseURL:              "",
 			GBSnapshotFFmpegConcurrency:    2,
-			GBSnapshotUploadTimeoutSeconds: 120,
+			GBSnapshotUploadTimeoutSeconds: 15,
 			GBSnapshotImmediateDispatch:    false,
 			GBSnapshotScanIntervalMS:       1000,
 			GBSnapshotPollIntervalMS:       2000,

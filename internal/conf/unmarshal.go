@@ -1,8 +1,12 @@
 package conf
 
 import (
+	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 
 	"github.com/pelletier/go-toml/v2"
 )
@@ -47,8 +51,32 @@ func SetupConfig(v any, path string) error {
 		if err := bootstrap.LegacyAPI.validate(); err != nil {
 			return err
 		}
+		if err := validateSnapshotEndpoint(bootstrap.Media, bootstrap.Server.HTTP.Port); err != nil {
+			return err
+		}
 		if err := ValidateSIPConfig(bootstrap.Sip); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+func validateSnapshotEndpoint(media Media, httpPort int) error {
+	port := media.GBSnapshotListenPort
+	if port < 0 || port > 65535 || (port != 0 && port == httpPort) {
+		return fmt.Errorf("Media.GBSnapshotListenPort 必须为 0 或与主 HTTP 端口不同的 1–65535 端口")
+	}
+	base := strings.TrimSpace(media.GBSnapshotBaseURL)
+	if base == "" {
+		return nil
+	}
+	u, err := url.Parse(base)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || strings.ContainsAny(base, "?#\r\n") || strings.HasSuffix(u.Host, ":") {
+		return fmt.Errorf("Media.GBSnapshotBaseURL 须为设备可达的 HTTP(S) 地址，不能包含账号、查询参数或片段")
+	}
+	if u.Port() != "" {
+		if n, err := strconv.Atoi(u.Port()); err != nil || n < 1 || n > 65535 {
+			return fmt.Errorf("Media.GBSnapshotBaseURL 端口无效")
 		}
 	}
 	return nil

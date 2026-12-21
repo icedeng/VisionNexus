@@ -764,9 +764,20 @@ func (g *GB28181API) handleOutboundBYE(ctx *sip.Context, callID string) bool {
 	endedKey := ""
 	endedDownload := false
 	g.streams.Range(func(key string, stream *Streams) bool {
-		if stream == nil || stream.DeviceID != ctx.DeviceID || normalizeStoredCallID(stream.CallID) != callID ||
-			!outboundDialogTagsMatch(stream.Resp, ctx.Request) || !outboundDialogSourceMatches(stream.Resp, ctx) {
+		if stream == nil {
 			return true
+		}
+		stream.cleanupMu.Lock()
+		resp, storedID := stream.Resp, stream.CallID
+		stream.cleanupMu.Unlock()
+		if normalizeStoredCallID(storedID) != callID || !outboundDialogTagsMatch(resp, ctx.Request) || !outboundDialogSourceMatches(resp, ctx) {
+			return true
+		}
+		if stream.DeviceID != ctx.DeviceID {
+			// 部分设备按原 INVITE 的 To 通道发 BYE。只允许已登记的父子关系和完整的反向对话。
+			if !g.bindChannelBYE(ctx, stream, resp) {
+				return true
+			}
 		}
 		matched = true
 		endedStream = stream
@@ -788,10 +799,9 @@ func (g *GB28181API) handleOutboundBYE(ctx *sip.Context, callID string) bool {
 		if firstStop && endedDownload {
 			g.finishRTPDownload(endedStream, rtpDownloadStopped, "remote_bye")
 		}
-		if value, ok := g.talkSessions.Load(endedStream.StreamID); ok {
-			if session, ok := value.(*talkSession); ok {
-				_ = g.stopTalkSession(session, fmt.Errorf("Talk ended by remote BYE"))
-			}
+		value, _ := g.talkSessions.Load(endedStream.StreamID)
+		if session, ok := value.(*talkSession); ok && session.Stream == endedStream {
+			_ = g.stopTalkSession(session, fmt.Errorf("Talk ended by remote BYE"))
 		} else if _, err := g.cleanupMediaStreamContext(g.mediaPersistenceContext(), endedKey, endedStream); err != nil {
 			slog.Warn("cleanup media after remote BYE failed", "device_id", endedStream.DeviceID, "channel_id", endedStream.ChannelID, "stream_id", endedStream.StreamID, "err", err)
 		}
@@ -2182,4 +2192,32 @@ func (g *GB28181API) closeCascadeMediaSessions() {
 		g.stopCascadeMediaSession(dialog.Cascade, false, false)
 		return true
 	})
+}
+
+func (g *GB28181API) bindChannelBYE(ctx *sip.Context, stream *Streams, resp *sip.Response) bool {
+	if ctx.DeviceID == "" || ctx.DeviceID != stream.ChannelID || resp == nil || resp.Source() == nil || sipRequestFromTag(ctx.Request) == "" || sipRequestToTag(ctx.Request) == "" {
+		return false
+	}
+	if _, bound := admittedInboundRegistrationBinding(ctx); bound {
+		return false
+	}
+	to, ok := resp.To()
+	if !ok || to.Address == nil || to.Address.User() == nil || to.Address.User().String() != stream.ChannelID {
+		return false
+	}
+	d, binding, err := g.ensureRegisteredInboundDeviceWithBinding(stream.DeviceID)
+	if err != nil {
+		return false
+	}
+	ch, ok := d.GetChannel(stream.ChannelID)
+	if !ok || ch == nil || ch.device != d || ch.ChannelID != stream.ChannelID {
+		return false
+	}
+	state := d.runtimeSnapshot()
+	if state.Source == nil || !addressIP(state.Source).Equal(addressIP(resp.Source())) {
+		return false
+	}
+	ctx.DeviceID = stream.DeviceID
+	ctx.Set(inboundRegistrationBindingContextKey, binding)
+	return true
 }

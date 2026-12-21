@@ -20,7 +20,9 @@ func (sampleCatalog) GetStreamURI(token, host string) string {
 	}
 	return "rtsp://" + host + "/live/a?x=1&y=2"
 }
-func (sampleCatalog) GetSnapshotURI(string, string) string { return "" }
+func (sampleCatalog) GetSnapshotURI(token, host string) string {
+	return "http://" + host + "/snapshot/" + token
+}
 
 func TestServiceOperations(t *testing.T) {
 	cfg := conf.DefaultConfig()
@@ -86,8 +88,8 @@ func TestServiceOperations(t *testing.T) {
 					t.Fatal("取流地址")
 				}
 			case "GetSnapshotUri":
-				if wire.Text(result, "MediaUri/Uri") != "http://192.0.2.2:15123/" {
-					t.Fatal("快照占位")
+				if wire.Text(result, "MediaUri/Uri") != "http://192.0.2.2:15123/snapshot/cam1" {
+					t.Fatal("快照地址")
 				}
 			case "GetCapabilities":
 				if wire.Text(result, "Capabilities/Media/XAddr") != "http://192.0.2.2:15123/onvif/media_service" {

@@ -1353,6 +1353,17 @@ func validateGenericQueryPayloadWithCompatibility(version GBProtocolVersion, cmd
 			}
 		}
 	case "SDCardStatus":
+		// 部分 2022 设备读取存储卡失败时仅返回 Result/Reason，不能按正常卡列表解析。
+		// 只兼容下级明确拒绝的独立回包，严格校验和正常列表的计数规则保持不变。
+		if compatible && version == GBVersion30 {
+			var result genericDeviceQueryResponse
+			if err := sip.XMLDecode(body, &result); err == nil && strings.EqualFold(result.Result, "ERROR") {
+				return validateMANSCDPStructure(body, "Response", cmdType, append(genericQueryResponseRules(),
+					notificationElementRule{name: "Result", minOccurs: 1, maxOccurs: 1},
+					notificationElementRule{name: "Reason", maxOccurs: 1},
+				))
+			}
+		}
 		if err := structure(sdCardStatusQueryResponseRules); err != nil {
 			return err
 		}

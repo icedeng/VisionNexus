@@ -1,5 +1,7 @@
 # ONVIF 状态并发与失败重试
 
+设备添加、Docker 定点发现、主子码流和对外服务配置见[ONVIF 设备接入与第三方对接](onvif-access.md)。
+
 先确认连接方向。VisionNexus 连接摄像机时，使用设备记录中的地址和账号。外部客户端把 VisionNexus 当作虚拟摄像机时，使用平台的 [ONVIF 独立凭据](admin-session-security.md#onvif-独立凭据)。两类连接由项目内的 [设备适配器](../../internal/adapter/onvifadapter/) 和 [对外服务](../../internal/web/onvifserver/) 分别处理。
 
 ## 摄像机离线后多久能恢复

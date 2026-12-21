@@ -489,3 +489,22 @@ func TestFailedExternalSnapshotTransferPreservesCommittedImages(t *testing.T) {
 		})
 	}
 }
+
+func TestSnapshotUploadEndpointInDocker(t *testing.T) {
+	cfg := &conf.Bootstrap{Media: conf.Media{WebHookIP: "visionnexus", SDPIP: "192.0.2.23", GBSnapshotListenPort: 15124}, Server: conf.Server{HTTP: conf.ServerHTTP{Port: 15123}}}
+	api := &GB28181API{boot: cfg}
+	check := func(base string) {
+		t.Helper()
+		if got := api.buildSnapshotUploadURL("device", "cover", "session"); got != base+"/gb28181/snapshot/device/cover/session" {
+			t.Fatal(got)
+		}
+	}
+	check("http://192.0.2.23:15124")
+	cfg.Media.GBSnapshotBaseURL = "https://pictures.example.org:8443/incoming/"
+	check("https://pictures.example.org:8443/incoming")
+	cfg.Media.GBSnapshotBaseURL = ""
+	cfg.Media.GBSnapshotListenPort = 0
+	check("http://192.0.2.23:15123")
+	cfg.Media.WebHookIP = "127.0.0.1"
+	check("http://192.0.2.23:15123")
+}

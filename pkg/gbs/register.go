@@ -47,6 +47,7 @@ type registerNonceState struct {
 	DeviceID            string
 	SourceIP            string
 	AcceptedFingerprint string
+	ClosedFingerprint   string
 	IssuedAt            time.Time
 	Expires             time.Time
 }
@@ -614,13 +615,13 @@ func filterUnknowDevices(deviceID string) error {
 	return nil
 }
 
-func (g *GB28181API) respondRegisterChallenge(ctx *sip.Context) {
+func (g *GB28181API) respondRegisterChallenge(ctx *sip.Context, closed ...string) {
 	cfg := g.configSnapshot()
 	domain := ""
 	if cfg != nil {
 		domain = cfg.GetDomain()
 	}
-	nonce := g.issueRegisterNonce(ctx.DeviceID, registerNonceSourceIP(ctx))
+	nonce := g.issueRegisterNonce(ctx.DeviceID, registerNonceSourceIP(ctx), closed...)
 	resp := g.newRegisterResponse(ctx, http.StatusUnauthorized, http.StatusText(http.StatusUnauthorized))
 	resp.AppendHeader(&sip.GenericHeader{
 		HeaderName: "WWW-Authenticate",
@@ -629,7 +630,11 @@ func (g *GB28181API) respondRegisterChallenge(ctx *sip.Context) {
 	_ = ctx.Tx.Respond(resp)
 }
 
-func (g *GB28181API) issueRegisterNonce(deviceID, sourceIP string) string {
+func (g *GB28181API) issueRegisterNonce(deviceID, sourceIP string, closed ...string) string {
+	var fingerprint string
+	if len(closed) > 0 {
+		fingerprint = closed[0]
+	}
 	now := time.Now()
 	g.registerNonceMu.Lock()
 	defer g.registerNonceMu.Unlock()
@@ -657,10 +662,11 @@ func (g *GB28181API) issueRegisterNonce(deviceID, sourceIP string) string {
 			continue
 		}
 		g.registerNonces[nonce] = registerNonceState{
-			DeviceID: strings.TrimSpace(deviceID),
-			SourceIP: strings.TrimSpace(sourceIP),
-			IssuedAt: now,
-			Expires:  now.Add(registerNonceTTL),
+			ClosedFingerprint: fingerprint,
+			DeviceID:          strings.TrimSpace(deviceID),
+			SourceIP:          strings.TrimSpace(sourceIP),
+			IssuedAt:          now,
+			Expires:           now.Add(registerNonceTTL),
 		}
 		return nonce
 	}
@@ -687,7 +693,7 @@ func (g *GB28181API) validateRegisterNonce(nonce, deviceID, sourceIP string) err
 	return nil
 }
 
-func (g *GB28181API) acceptRegisterNonce(nonce, fingerprint string) error {
+func (g *GB28181API) acceptRegisterNonce(ctx *sip.Context, nonce, fingerprint string) error {
 	g.registerNonceMu.Lock()
 	defer g.registerNonceMu.Unlock()
 	state, ok := g.registerNonces[nonce]
@@ -697,6 +703,10 @@ func (g *GB28181API) acceptRegisterNonce(nonce, fingerprint string) error {
 	}
 	if state.AcceptedFingerprint != "" && state.AcceptedFingerprint != fingerprint {
 		return fmt.Errorf("Digest nonce replay detected")
+	}
+	if state.ClosedFingerprint != "" {
+		ctx.Set("register-closed-fingerprint", state.ClosedFingerprint)
+		ctx.Set("register-reopen-nonce", nonce)
 	}
 	state.AcceptedFingerprint = fingerprint
 	g.registerNonces[nonce] = state
@@ -770,7 +780,7 @@ func (g *GB28181API) validateRegisterAuthorization(ctx *sip.Context, header sip.
 	if len(provided) != len(calculated) || subtle.ConstantTimeCompare([]byte(provided), []byte(calculated)) != 1 {
 		return fmt.Errorf("Digest response mismatch")
 	}
-	return g.acceptRegisterNonce(auth.Get("nonce"), registerRequestFingerprint(ctx.Request, provided))
+	return g.acceptRegisterNonce(ctx, auth.Get("nonce"), registerRequestFingerprint(ctx.Request, provided))
 }
 
 func registerRequestFingerprint(request *sip.Request, response string) string {
@@ -933,8 +943,12 @@ func (g *GB28181API) handlerRegister(ctx *sip.Context) {
 		return
 	}
 	if password != "" && !certificateAuthenticated {
+		closed := ""
+		if expires > 0 && !dev.IsOnline && dev.Ext.GBRegistrationClosed != nil && *dev.Ext.GBRegistrationClosed {
+			closed = dev.Ext.GBRegisterRequestFingerprint
+		}
 		if len(hdrs) == 0 {
-			g.respondRegisterChallenge(ctx)
+			g.respondRegisterChallenge(ctx, closed)
 			return
 		}
 		if len(hdrs) != 1 {
@@ -947,7 +961,7 @@ func (g *GB28181API) handlerRegister(ctx *sip.Context) {
 		}
 		if err := g.validateRegisterAuthorization(ctx, hdrs[0], username, password); err != nil {
 			ctx.Log.Info("设备注册鉴权失败", "err", err)
-			g.respondRegisterChallenge(ctx)
+			g.respondRegisterChallenge(ctx, closed)
 			return
 		}
 	}
@@ -1047,8 +1061,16 @@ func (g *GB28181API) handlerRegister(ctx *sip.Context) {
 		replayDate      string
 		replayConfirmed bool
 	)
+	resetSequence := false
 	if err := g.login(ctx, effectiveVersion, dev.Ext.GBDisabledCapabilities, func(b *ipc.Device) error {
 		replay, confirmed, err := applyRegisterBindingSequence(&b.Ext, ctx.Request, requestFingerprint, responseDate)
+		// 模拟器重启可能复用 Call-ID 并重置 CSeq。只有关闭后新签发的鉴权挑战
+		// 与事务内同一关闭记录匹配时，才允许正有效期注册开启新序列。
+		if errors.Is(err, errRegisterCSeqOutOfOrder) && expires > 0 && canRestartRegisterSequence(ctx, b) {
+			b.Ext.GBRegisterCallID = ""
+			replay, confirmed, err = applyRegisterBindingSequence(&b.Ext, ctx.Request, requestFingerprint, responseDate)
+			resetSequence = err == nil
+		}
 		if err != nil {
 			return err
 		}
@@ -1068,6 +1090,16 @@ func (g *GB28181API) handlerRegister(ctx *sip.Context) {
 	}, isNewDev); err != nil {
 		g.respondRegisterStateError(ctx, "设备注册状态持久化失败", err)
 		return
+	}
+	if resetSequence {
+		// 旧代次的更大 CSeq（包括注销）不能在重启后再次提交。
+		g.registerNonceMu.Lock()
+		for key, state := range g.registerNonces {
+			if state.DeviceID == ctx.DeviceID && key != ctx.GetMustString("register-reopen-nonce") {
+				delete(g.registerNonces, key)
+			}
+		}
+		g.registerNonceMu.Unlock()
 	}
 	if replayConfirmed {
 		if state, ok := respFn(replayDate); ok {
@@ -1394,6 +1426,7 @@ func (g *GB28181API) login(ctx *sip.Context, version GBProtocolVersion, disabled
 		SyncRegistrationBindingRuntime(d, &committed)
 		d.conn = ctx.Request.GetConnection()
 		d.source = ctx.Source
+		d.restoredUDP.Store(false)
 		d.to = ctx.To
 		d.offlinePersistencePending = false
 		d.registrationClosed = false
@@ -1508,4 +1541,9 @@ func (g *GB28181API) cleanupOfflineDeviceRuntime(deviceID string) {
 	g.removeCascadeMobilePositionQueriesForDevice(deviceID)
 	g.releaseOutgoingSubscriptionsForDeviceContext(g.mediaPersistenceContext(), deviceID)
 	g.terminateDeviceMediaSessions(g.mediaPersistenceContext(), deviceID, "device_offline")
+}
+
+func canRestartRegisterSequence(ctx *sip.Context, device *ipc.Device) bool {
+	ext := device.Ext
+	return !device.IsOnline && ext.GBRegistrationClosed != nil && *ext.GBRegistrationClosed && ext.GBRegisterRequestFingerprint != "" && ext.GBRegisterRequestFingerprint == ctx.GetMustString("register-closed-fingerprint") && ctx.GetMustString("register-reopen-nonce") != ""
 }

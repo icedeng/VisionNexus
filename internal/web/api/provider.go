@@ -125,7 +125,11 @@ func NewHTTPHandler(uc *Usecase) http.Handler {
 		}
 		workers.Wait()
 	}()
-	return &captureHandler{Handler: handler, cancel: cancel, done: done}
+	h := &captureHandler{Handler: handler, cancel: cancel, done: done}
+	if uc.Conf.Media.GBSnapshotListenPort > 0 {
+		h.upload = uc.GB28181API.snapshotUploadHandler()
+	}
+	return h
 }
 
 // setupGBAlarmBridge 注册 GB 报警回调，并把报警转成标准事件记录。

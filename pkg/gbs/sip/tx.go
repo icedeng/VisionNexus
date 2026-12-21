@@ -156,6 +156,7 @@ type Transaction struct {
 	detachedCancel             atomic.Bool
 	inviteNon2xxFinalDelivered atomic.Bool
 	responseQueueDrops         atomic.Uint64
+	firstResponseTimeout       atomic.Int64
 	inviteCleanupMu            sync.Mutex
 	inviteCleanupBYE           map[string]struct{}
 	backgroundMu               sync.Mutex
@@ -1138,6 +1139,11 @@ func (tx *Transaction) GetResponse() *Response {
 	return response
 }
 
+// SetFirstResponseTimeout 只限制首次应答，临时应答之后仍沿用原事务期限。
+func (tx *Transaction) SetFirstResponseTimeout(timeout time.Duration) {
+	tx.firstResponseTimeout.Store(int64(timeout))
+}
+
 // GetResponseContext 等待最终响应，并允许调用方在超时或取消时立即退出。
 // 1xx 临时响应会被消费，直到收到最终响应、事务关闭或 context 结束。
 func (tx *Transaction) GetResponseContext(ctx context.Context) (*Response, error) {
@@ -1147,13 +1153,22 @@ func (tx *Transaction) GetResponseContext(ctx context.Context) (*Response, error
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	var first <-chan time.Time
+	if timeout := time.Duration(tx.firstResponseTimeout.Load()); timeout > 0 {
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		first = timer.C
+	}
 	for {
 		select {
+		case <-first:
+			return nil, fmt.Errorf("SIP 首次响应超时，请检查设备 UDP 地址或等待下一次心跳")
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-tx.done:
 			return nil, nil
 		case res, ok := <-tx.resp:
+			first = nil
 			if !ok || res == nil {
 				return nil, nil
 			}

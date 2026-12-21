@@ -13,7 +13,7 @@
 | 任务 | 文档 |
 | --- | --- |
 | 初始化、备份、数据库切换 | [构建与配置](guides/getting-started.md) · [管理员账号与会话](guides/admin-session-security.md) |
-| 配置视频源 | [媒体节点](guides/media-node-management.md) · [ONVIF 状态恢复](guides/onvif-state-recovery.md) |
+| 配置视频源 | [媒体节点](guides/media-node-management.md) · [ONVIF 设备接入与第三方对接](guides/onvif-access.md) · [ONVIF 状态恢复](guides/onvif-state-recovery.md) |
 | 管理分析任务 | [SightCore 接入、发布与升级](guides/sightcore.md) |
 | 处理报警与证据 | [事件中心](guides/events.md) · [附件清理](guides/event-cleanup-consistency.md) · [抓拍与计划](guides/channel-captures.md) |
 | 运行诊断 | [媒体巡检 API](api/media-nodes.md) · [pprof 访问控制](guides/pprof-access.md) |

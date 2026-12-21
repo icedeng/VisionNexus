@@ -67,7 +67,7 @@ let legacyGatewayID: string | null = null;
 let searchTimer: number | undefined;
 const form = reactive({ name: "", device_id: "", password: "", stream_mode: 1 });
 const accessInfo = reactive({
-  serverIp: "",
+  serverIps: [] as string[],
   id: "",
   domain: "",
   port: 0,
@@ -263,12 +263,12 @@ async function openAccessInfo() {
   accessLoading.value = true;
   accessError.value = "";
   revealAccessPassword.value = false;
-  Object.assign(accessInfo, { serverIp: "", id: "", domain: "", port: 0, password: "" });
+  Object.assign(accessInfo, { serverIps: [], id: "", domain: "", port: 0, password: "" });
   try {
     const { data } = await api.configInfo();
     const info = data.access_info || {};
     Object.assign(accessInfo, {
-      serverIp: info.server_ip || "",
+      serverIps: info.server_ips?.length ? info.server_ips : [info.server_ip || "—"],
       id: info.id || "",
       domain: info.domain || "",
       port: Number(info.port || 0),
@@ -526,7 +526,10 @@ watch([query, status, version, gatewayID], () => {
       </div>
       <div v-else-if="!accessError" class="access-info-section" aria-live="polite">
         <dl class="access-info-grid">
-          <div><dt>服务器 IP</dt><dd class="mono">{{ accessInfo.serverIp || "—" }}</dd></div>
+          <div>
+            <dt>服务器 IP{{ accessInfo.serverIps.length > 1 ? "（任选其一）" : "" }}</dt>
+            <dd v-for="ip in accessInfo.serverIps" :key="ip" class="mono">{{ ip }}</dd>
+          </div>
           <div><dt>端口（UDP / TCP）</dt><dd class="mono">{{ accessInfo.port || "—" }}</dd></div>
           <div class="wide"><dt>国标 ID</dt><dd class="mono">{{ accessInfo.id || "—" }}</dd></div>
           <div><dt>国标域</dt><dd class="mono">{{ accessInfo.domain || "—" }}</dd></div>

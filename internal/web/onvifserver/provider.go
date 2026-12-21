@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net"
+	"strconv"
 	"sync"
 
 	"github.com/icedeng/VisionNexus/internal/conf"
@@ -16,6 +18,7 @@ import (
 
 // StreamProvider 将平台通道映射为 ONVIF Profile，并生成 ZLM RTSP 地址。
 type StreamProvider struct {
+	image   Snapshot
 	ipc     ipc.Core
 	smsCore sms.Core
 	conf    *conf.Bootstrap
@@ -199,7 +202,7 @@ func (p *StreamProvider) GetStreamURI(token, _ string) string {
 	}
 	return p.buildRTSPURL(ch)
 }
-func (*StreamProvider) GetSnapshotURI(string, string) string { return "" }
+
 func (p profileDirectory) profileName(ch *ipc.Channel) string {
 	parent := p.devices[ch.DID]
 	return ipc.ONVIFProfileName(ch, cmp.Or(parent.name, ch.DID), parent.online)
@@ -243,7 +246,13 @@ func (p *StreamProvider) buildRTSPURL(ch *ipc.Channel) string {
 		slog.Warn("onvif build rtsp: media server", "err", err, "channel", ch.ID)
 		return ""
 	}
-	return fmt.Sprintf("rtsp://%s:%d/%s/%s", rtspHost(node, p.conf), cmp.Or(node.Ports.RTSP, 554), ch.GetApp(), ch.GetStream())
+	host, port := rtspHost(node, p.conf), cmp.Or(node.Ports.RTSP, 554)
+	if p.conf != nil && id == sms.DefaultMediaServerID {
+		if h, n, ok := endpoint(p.conf.Server.ONVIF.RTSPAddress); ok {
+			host, port = h, n
+		}
+	}
+	return fmt.Sprintf("rtsp://%s/%s/%s", net.JoinHostPort(host, strconv.Itoa(port)), ch.GetApp(), ch.GetStream())
 }
 func rtspHost(node *sms.MediaServer, cfg *conf.Bootstrap) string {
 	return cmp.Or(firstLANHost(node.StreamIP, node.IP), advertiseHost(cfg), node.IP, "127.0.0.1")

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -87,9 +89,27 @@ func Run(bc *conf.Bootstrap) {
 	httpConfig := bc.Server.HTTP
 	timeout := httpConfig.Timeout.Duration()
 	svc := server.New(handler, server.Port(strconv.Itoa(httpConfig.Port)), server.ReadTimeout(timeout), server.WriteTimeout(timeout))
+	var uploadFailure <-chan error
+	if port := bc.Media.GBSnapshotListenPort; port > 0 {
+		endpoint, ok := handler.(interface{ SnapshotUploadHandler() http.Handler })
+		if !ok || endpoint.SnapshotUploadHandler() == nil {
+			panic("抓拍上传路由未初始化")
+		}
+		listener, err := net.Listen("tcp", ":"+strconv.Itoa(port))
+		if err != nil {
+			panic(fmt.Errorf("监听抓拍上传端口: %w", err))
+		}
+		upload := server.New(endpoint.SnapshotUploadHandler(), server.Listener(listener), server.ReadTimeout(time.Minute), server.WriteTimeout(time.Minute))
+		uploadFailure = upload.Notify()
+		go upload.Start()
+		defer upload.Shutdown()
+		slog.Info("抓拍上传服务已启动", "port", port)
+	}
 	go svc.Start()
 	fmt.Println("服务启动成功 port:", httpConfig.Port)
 	select {
+	case failure := <-uploadFailure:
+		slog.Error("抓拍上传服务退出", "err", failure)
 	case failure := <-svc.Notify():
 		system.ErrPrintf("err: %s\n", failure.Error())
 		slog.Error("<-server.Notify()", "err", failure)
@@ -171,7 +191,7 @@ func setupZLM(ctx context.Context, dir, secret string) {
 	}
 	for ctx.Err() == nil {
 		slog.Info("MediaServer 启动中...")
-		child := exec.CommandContext(ctx, "./MediaServer", "-s", "default.pem", "-c", ini)
+		child := exec.CommandContext(ctx, "./MediaServer", "-s", "default.pem", "-c", ini, "-l", "3")
 		child.Dir, child.Stdout, child.Stderr = root, os.Stdout, os.Stderr
 		child.Env = os.Environ()
 		if err := child.Run(); err != nil {

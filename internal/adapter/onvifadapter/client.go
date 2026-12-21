@@ -39,7 +39,7 @@ func openCamera(ctx context.Context, cfg deviceConfig, client *http.Client) (cam
 		services = append(services, ext.ChildElements()...)
 	}
 	servicesByName := [...]struct{ name, prefix string }{
-		{"media", "trt"}, {"ptz", "tptz"}, {"imaging", "timg"},
+		{"events", "tev"}, {"recording", "trc"}, {"search", "tse"}, {"replay", "trp"}, {"media", "trt"}, {"ptz", "tptz"}, {"imaging", "timg"},
 	}
 	for _, service := range services {
 		addr, err := url.Parse(strings.TrimSpace(wire.Text(service, "XAddr")))
@@ -69,7 +69,13 @@ func (c *soapCamera) call(ctx context.Context, action string, fill func(*etree.E
 	if endpoint == "" {
 		return nil, fmt.Errorf("target endpoint service not found")
 	}
+	return c.request(ctx, endpoint, action, method, fill, nil)
+}
+func (c *soapCamera) request(ctx context.Context, endpoint, action, method string, fill func(*etree.Element), headers func(*etree.Element)) (*etree.Element, error) {
 	env := wire.New()
+	if headers != nil {
+		headers(env.Header)
+	}
 	env.Sign(c.config.username, c.config.password)
 	op := env.Body.CreateElement(action)
 	if fill != nil {
@@ -90,9 +96,13 @@ func (c *soapCamera) call(ctx context.Context, action string, fill func(*etree.E
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		data, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+		if fault, e := wire.Parse(data); e == nil && fault.Operation() != nil && fault.Operation().Tag == "Fault" {
+			return nil, fmt.Errorf("ONVIF %s: HTTP %d (%.100s)", method, resp.StatusCode, wire.Text(fault.Operation(), "Code/Subcode/Value"))
+		}
 		return nil, fmt.Errorf("ONVIF %s: HTTP %d", method, resp.StatusCode)
 	}
-	data, err := io.ReadAll(resp.Body)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 	if err != nil {
 		return nil, err
 	}
@@ -125,8 +135,10 @@ func (c *soapCamera) profiles(ctx context.Context) ([]profile, error) {
 	}
 	var result []profile
 	for _, item := range response.SelectElements("Profiles") {
-		result = append(result, profile{Token: item.SelectAttrValue("token", ""), Name: wire.DirectText(item.SelectElement("Name"))})
+		result = append(result, readProfile(item))
 	}
+	c.enrichMedia2(ctx, result)
+	classifyProfiles(result)
 	return result, nil
 }
 func (c *soapCamera) stream(ctx context.Context, id string) (string, error) {

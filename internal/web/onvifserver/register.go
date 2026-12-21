@@ -15,12 +15,14 @@ import (
 	wire "github.com/icedeng/VisionNexus/internal/onvifwire"
 )
 
-func Register(g gin.IRouter, ipcCore ipc.Core, smsCore sms.Core, cfg *conf.Bootstrap) {
+func Register(g gin.IRouter, ipcCore ipc.Core, smsCore sms.Core, cfg *conf.Bootstrap, image Snapshot) {
 	provider := NewStreamProvider(ipcCore, smsCore, cfg)
+	provider.image = image
+	g.GET("/onvif/snapshot", gin.WrapF(provider.snapshot))
 	serial := cmp.Or(cfg.BuildVersion, "visionnexus")
 	advHost := advertiseHost(cfg)
 	endpoint := gin.WrapH(soapHandler(provider, cfg, serial, advHost))
-	for _, path := range []string{"/onvif/device_service", "/onvif/media_service"} {
+	for _, path := range []string{"/onvif/device_service", "/onvif/media_service", "/onvif/events_service", "/onvif/ptz_service", "/onvif/recording_service", "/onvif/search_service"} {
 		g.Any(path, endpoint)
 	}
 	g.GET("/onvif/profiles", func(c *gin.Context) {
@@ -32,10 +34,18 @@ func Register(g gin.IRouter, ipcCore ipc.Core, smsCore sms.Core, cfg *conf.Boots
 
 type service struct {
 	catalog
+	extra                      *extensions
 	version, serial, advertise string
 }
 
 func (s service) host(request string) string {
+	if s.extra != nil {
+		if addr := s.extra.settings.HTTPAddress; addr != "" {
+			if _, _, ok := endpoint(addr); ok {
+				return addr
+			}
+		}
+	}
 	if s.advertise == "" {
 		return request
 	}
@@ -55,14 +65,17 @@ func (s service) host(request string) string {
 func soapHandler(provider catalog, cfg *conf.Bootstrap, serial, advHost string) http.Handler {
 	s := service{catalog: provider, version: cfg.BuildVersion, serial: serial, advertise: advHost}
 	credentials := cfg.Server.ONVIF
+	if p, ok := provider.(*StreamProvider); ok {
+		s.extra = &extensions{provider: p, settings: credentials, subscriptions: make(map[string]*subscription)}
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if credentials.Username == "" || credentials.Password == "" {
 			http.Error(w, "ONVIF credentials required", 401)
 			return
 		}
-		raw, err := io.ReadAll(r.Body)
+		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 2<<20))
 		if err != nil {
-			http.Error(w, err.Error(), 500)
+			http.Error(w, "invalid SOAP request", 400)
 			return
 		}
 		req, err := wire.Parse(raw)
@@ -76,7 +89,11 @@ func soapHandler(provider catalog, cfg *conf.Bootstrap, serial, advHost string) 
 			return
 		}
 		response := wire.New()
-		if !s.respond(op, response.Body, s.host(r.Host)) {
+		handled, ok := false, false
+		if s.extra != nil {
+			handled, ok = s.extra.respond(r, op, response.Body, s.host(r.Host))
+		}
+		if (handled && !ok) || (!handled && !s.respond(op, response.Body, s.host(r.Host))) {
 			http.Error(w, "unsupported operation", 400)
 			return
 		}
@@ -100,6 +117,9 @@ func startDiscovery(cfg *conf.Bootstrap, serial, host string) {
 		return
 	}
 	port := cfg.Server.HTTP.Port
+	if override, n, ok := endpoint(cfg.Server.ONVIF.HTTPAddress); ok {
+		host, port = override, n
+	}
 	go func() {
 		defer socket.Close()
 		data := make([]byte, 65535)

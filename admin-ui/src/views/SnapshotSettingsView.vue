@@ -40,7 +40,7 @@ async function onTabKeydown(event: KeyboardEvent, index: number) {
 type NumericKey = { [K in keyof SnapshotConfig]: SnapshotConfig[K] extends number ? K : never }[keyof SnapshotConfig]
 type Field = { key: NumericKey; label: string; min: number; max: number; hint: string }
 const executionFields: Field[] = [
-  { key: 'upload_timeout_seconds', label: '设备图片上传等待（秒）', min: 1, max: 3600, hint: '默认 120 秒，仅用于支持图片上传的 GB28181-2022 设备。' },
+  { key: 'upload_timeout_seconds', label: '设备图片上传等待（秒）', min: 1, max: 3600, hint: '默认等待 15 秒。国标设备未按时上传图片时，平台会从实时流取帧。' },
   { key: 'ffmpeg_concurrency', label: 'FFmpeg 最大并发数', min: 1, max: 32, hint: '默认 2 路；其余任务排队，排队不消耗取流超时。' },
   { key: 'scan_interval_ms', label: '队列扫描间隔（ms）', min: 100, max: 60000, hint: '默认 1000ms（1 秒），也作为立即执行模式的漏通知兜底。' },
   { key: 'poll_interval_ms', label: '管理端结果轮询间隔（ms）', min: 200, max: 60000, hint: '默认 2000ms；可设为 500ms。仅影响结果展示速度，弱网失败时自动延长间隔。' },
@@ -107,7 +107,7 @@ onMounted(load)
         </fieldset>
         <fieldset :disabled="!ready || loading || saving">
           <legend>实时流取帧方式</legend>
-          <p class="section-description">按协议直接选择设备上传或 FFmpeg。以下模式用于 FFmpeg 取帧，不改变设备上传流程。</p>
+          <p class="section-description">支持抓拍上传的国标设备优先回传图片。设备拒绝抓拍或超时后，平台会按以下设置取帧一次。</p>
           <label class="form-group mode-field"><span class="form-label">FFmpeg 取帧模式</span><select v-model="form.ffmpeg_mode" class="select" aria-describedby="capture-mode-help"><option value="multi_frame">多帧兼容模式（默认）</option><option value="single_frame">单帧快速模式</option></select><small id="capture-mode-help">{{ form.ffmpeg_mode === 'multi_frame' ? '沿用原多帧处理：先探测视频流，再跳过起始帧并采样候选图片，耗时相对较长。' : '只协商视频，以单线程解码取首帧，不预先运行 ffprobe；速度受设备起流、关键帧和网络状态影响。' }}</small></label>
           <div v-if="form.ffmpeg_mode === 'multi_frame'" class="snapshot-field-grid">
             <label v-for="field in multiFrameFields" :key="field.key" class="form-group"><span class="form-label">{{ field.label }}</span><input v-model.number="form[field.key]" class="input plain" type="number" :min="field.min" :max="field.max" step="1" required :aria-describedby="`capture-${field.key}-help`" /><small :id="`capture-${field.key}-help`">{{ field.hint }}</small></label>

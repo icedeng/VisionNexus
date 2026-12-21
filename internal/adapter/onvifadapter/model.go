@@ -17,7 +17,7 @@ func toDiscoverResponse(addr string) DiscoverResponse {
 }
 
 type cameraInfo struct{ Manufacturer, Model, FirmwareVersion string }
-type profile struct{ Token, Name string }
+type profile = Profile
 type motion struct{ pan, tilt, zoom float64 }
 
 // camera 仅描述平台实际调用的操作，设备状态及持久化由 Adapter 负责。

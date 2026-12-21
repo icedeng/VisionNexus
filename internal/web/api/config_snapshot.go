@@ -54,7 +54,7 @@ func snapshotSettings(media conf.Media) snapshotConfig {
 		value.FFmpegMode = "multi_frame"
 	}
 	if value.UploadTimeoutSeconds <= 0 {
-		value.UploadTimeoutSeconds = 120
+		value.UploadTimeoutSeconds = 15
 	}
 	if value.FFmpegConcurrency <= 0 {
 		value.FFmpegConcurrency = 2
