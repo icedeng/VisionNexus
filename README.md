@@ -6,9 +6,9 @@
 
 VisionNexus is a Go and Vue 3 platform for video monitoring, device management and application integration. An independent SightCore service provides video analytics.
 
-[Getting started](docs/guides/getting-started.md) · [Feature map](docs/features.md) · [Documentation](docs/README.md) · [v1.0.0 release notes](CHANGELOG.md)
+[Getting started](docs/guides/getting-started.md) · [Feature map](docs/features.md) · [Documentation](docs/README.md) · [Release notes](CHANGELOG.md)
 
-**Existing installations** should review the [upgrade guide](docs/guides/getting-started.md#升级与数据保护) and [SightCore transition](docs/guides/sightcore.md). This version retires the embedded inference service, its APIs and its restore action. Update clients and sign in again after switching.
+**Existing installations** should review the [unreleased changes](CHANGELOG.md#未发布). The source tree uses schema `0.0.40`, up from `0.0.38` in the initial `v1.0.0` release. Back up the database before upgrading. The upgrade drops the two obsolete push and proxy tables while keeping their HTTP routes. Update each authenticated RTMP encoder with its channel's new stream key. The [cross-engine migration tool](docs/deployment/database.md#跨引擎迁移) now copies and verifies vehicle terminal profiles, registration requests and access logs. For installations using embedded analytics, follow the [upgrade guide](docs/guides/getting-started.md#升级与数据保护) and [SightCore transition](docs/guides/sightcore.md).
 
 ## Deployment options for v1.0.0
 
@@ -25,14 +25,15 @@ See the [deployment commands](deployments/README.md), [database migration](docs/
 | Module | Implemented capabilities |
 | --- | --- |
 | Live monitoring | Overview dashboard, resource tree, multiple video panes, channel details, main/substream selection, playback URL copying, and player settings |
-| Device integration | GB/T 28181, ONVIF client and virtual device server, RTSP pulling, RTMP publishing, device/channel management, and heartbeat/registration history |
+| Device integration | GB/T 28181, [ONVIF client and virtual device server](docs/guides/onvif-access.md), on-demand RTSP pulling, [RTMP and optional RTMPS publishing](docs/guides/media-node-management.md#编码器公网推流), per-channel stream keys and OBS settings |
+| [Vehicle terminals](docs/guides/transport-access.md) | JT/T 808 registration approval, authentication logs and location queries, plus JT/T 1078 per-channel live previews. TCP listeners are off by default. Previews run separately from the video wall, recordings and events |
 | GB/T 28181 | Registration authentication, version negotiation, catalog and information queries, live streaming, device recording search/playback/download, PTZ, voice broadcast and intercom, platform cascading, and protocol diagnostics |
 | Platform recordings | Manual recording per channel, date search, calendar and continuous playback, downloads, retention policies, and disk usage cleanup |
 | Snapshots | Device uploads or FFmpeg frame extraction, background tasks, schedules, image preview/download/rename/delete, global history, and capture settings |
-| Media nodes | ZLMediaKit / Lalmax node creation, editing, enable/disable/delete, runtime inspection, channel binding, and per-node callback isolation |
+| Media nodes and gateways | ZLMediaKit / Lalmax node management, runtime inspection, channel binding, per-node callback isolation and an optional [GB/T 28181 access gateway](extensions/accessgateway/README.md) |
 | Third-party applications | Application management, independent AK/SK credentials, API scopes, device grants, source restrictions and quotas, live playback, device/platform recordings, snapshots, PTZ, and event subscriptions |
 | Operations and security | Account settings, encrypted login compatible with HTTP/HTTPS, login protection, monitoring, playback credential checks, and signed upgrades/rollback with a companion host service |
-| AI and events | SightCore models, Workers, channel bindings, previews, task publishing, image synchronization and incident handling |
+| AI and events | [SightCore](docs/guides/sightcore.md) models, channel bindings, task previews, publishing and image synchronization. Single-platform deployments manage Workers in SightCore. The event center supports alarm aggregation, evidence capture and batch processing |
 
 [Protocol profiles](docs/protocols/standards/README.md) cover `1.0=2011`, `1.1=the 2011 amendment (2014)`, `2.0=2016`, and `3.0=2022`. Features follow each profile's capabilities. Optional SIP-TLS, certificate authentication, and Annex G / O functionality require additional configuration. Implementation and automated checks do not establish interoperability with every vendor, standard requirement, or network. See the [completion audit](./docs/testing/gb28181-completion-audit.md) and [interoperability runbook](./docs/testing/gb28181-interoperability-runbook.md).
 
@@ -50,6 +51,7 @@ Playback requires a media server. The [Linux Docker guide](docs/guides/getting-s
 
 ## Integration and development
 
+- Share a single stream through a tokenized `/proxy/sms/` link. Anyone with the link can access that stream while the token is valid. NVR and VMS clients can use [ONVIF services](docs/guides/onvif-access.md#第三方客户端) with separate credentials.
 - Third-party backends use signed calls under `/openapi/v1/` and obtain short-lived media tickets for `/openmedia/v1/`. Keep application credentials on the server. The [application platform](docs/open-platform/README.md) requires explicit configuration and supports a single instance.
 - Read the [signing protocol](docs/open-platform/signing-v1.md) and [OpenAPI contract](docs/open-platform/openapi.yaml). The public guide is available at `/web/#/open-platform/docs`. The management API reference is at `/swagger/index.html`.
 - Review the [contribution guide](CONTRIBUTING.md), [security reporting process](SECURITY.md), [GB/T 28181 feature coverage](docs/testing/gb28181-completion-audit.md) and [release checklist](docs/testing/gb28181-release-validation.md).

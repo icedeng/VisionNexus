@@ -2682,6 +2682,9 @@ definitions:
       device_id:
         description: 20 位国标编号
         type: string
+      gb_version:
+        description: 手动指定国标协议版本，留空自动协商。
+        type: string
       ip:
         description: ip
         type: string
@@ -3144,6 +3147,12 @@ definitions:
         type: string
       push_addr:
         description: 推流地址（动态生成，不持久化）
+        type: string
+      push_notice:
+        description: 无法提供推流地址的原因
+        type: string
+      push_tls_addr:
+        description: 仅在启用 RTMPS 时返回
         type: string
       pushed_at:
         description: 最后推流时间
@@ -3657,6 +3666,10 @@ paths:
         in: query
         name: did
         type: string
+      - description: 国标编码，未指定 did 时生效
+        in: query
+        name: device_id
+        type: string
       - description: 关键字
         in: query
         name: key
@@ -3664,6 +3677,28 @@ paths:
       - description: 协议类型
         in: query
         name: type
+        type: string
+      - description: 通道是否在线
+        enum:
+        - "true"
+        - "false"
+        in: query
+        name: is_online
+        type: string
+      - description: 通道是否播放中
+        enum:
+        - "true"
+        - "false"
+        in: query
+        name: is_playing
+        type: string
+      - description: 应用名
+        in: query
+        name: app
+        type: string
+      - description: 流 ID
+        in: query
+        name: stream
         type: string
       - description: 查询媒体节点实际直播推流状态
         in: query
@@ -4194,6 +4229,30 @@ paths:
       security:
       - BearerAuth: []
       summary: 查询设备录像目录
+      tags:
+      - Channel
+  /channels/{id}/rtmp_key/reset:
+    post:
+      parameters:
+      - description: 通道 ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/ipc.Channel'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 重置单个 RTMP 通道的串流密钥，已有连接不强制断开
       tags:
       - Channel
   /channels/{id}/snapshot:
@@ -5131,6 +5190,21 @@ paths:
         in: query
         name: key
         type: string
+      - description: 设备协议
+        in: query
+        name: type
+        type: string
+      - description: 设备是否在线
+        enum:
+        - "true"
+        - "false"
+        in: query
+        name: is_online
+        type: string
+      - description: 接入网关 ID，direct 表示直连
+        in: query
+        name: gateway_id
+        type: string
       produces:
       - application/json
       responses:
@@ -5587,6 +5661,7 @@ paths:
       - Device
   /devices/channels:
     get:
+      description: 每台设备最多附带最近创建的 5 个通道，total 为筛选后的设备数。
       parameters:
       - description: 页码
         in: query
@@ -5599,6 +5674,17 @@ paths:
       - description: 关键字
         in: query
         name: key
+        type: string
+      - description: 设备协议
+        in: query
+        name: type
+        type: string
+      - description: 设备是否在线
+        enum:
+        - "true"
+        - "false"
+        in: query
+        name: is_online
         type: string
       produces:
       - application/json

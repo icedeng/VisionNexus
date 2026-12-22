@@ -6,9 +6,9 @@
 
 视枢面向视频值守、设备运维和第三方应用集成。管理端采用 Vue 3，后端使用 Go、Gin 和 GORM。AI 分析由独立部署的 SightCore 提供。
 
-[首次运行](docs/guides/getting-started.md) · [已实现功能](docs/features.md) · [文档中心](docs/README.md) · [v1.0.0 版本记录](CHANGELOG.md)
+[首次运行](docs/guides/getting-started.md) · [已实现功能](docs/features.md) · [文档中心](docs/README.md) · [版本记录](CHANGELOG.md)
 
-**已有安装** 请先阅读[升级与数据保护](docs/guides/getting-started.md#升级与数据保护)和[SightCore 切换说明](docs/guides/sightcore.md)。本版已下线内置推理、旧分析接口及恢复旧服务功能。旧客户端需调整，管理员切换后重新登录。
+**已有安装**　以下能力包含[未发布变更](CHANGELOG.md#未发布)。首版 `v1.0.0` 的数据库结构为 `0.0.38`，当前源码使用 `0.0.40`。升级会移除两张旧推拉流表，保留兼容接口。请先备份数据库，升级后为启用鉴权的 RTMP 通道更新串流密钥。[跨库迁移工具](docs/deployment/database.md#跨引擎迁移)已支持部标档案、注册申请和接入日志的复制与核对。从旧分析服务切换时，另见[升级与数据保护](docs/guides/getting-started.md#升级与数据保护)和[SightCore 切换说明](docs/guides/sightcore.md)。
 
 ## 选择部署方式
 
@@ -27,14 +27,15 @@ VisionNexus v1.0.0 同时提供快速部署、独立三服务部署和生产运�
 | 模块 | 已实现内容 |
 | --- | --- |
 | 视频值守 | 运行总览、资源树与多画面实时预览、通道详情、主子码流选择、播放地址复制与播放器设置 |
-| 设备接入 | GB/T 28181、ONVIF 设备接入与虚拟设备服务、RTSP 拉流、RTMP 推流；设备与通道管理、心跳及注册历史 |
+| 设备接入 | [国标注册与目录](docs/guides/getting-started.md#接入第一路视频)、[ONVIF 设备与虚拟设备服务](docs/guides/onvif-access.md)、[RTSP 按需拉流](docs/guides/media-node-management.md#接入-rtsp-视频源)、[RTMP 推流与可选 RTMPS](docs/guides/media-node-management.md#编码器公网推流) |
+| [部标车载终端](docs/guides/transport-access.md) | JT/T 808 建档、首次注册审批、鉴权日志与定位，JT/T 1078 按通道实时预览。监听默认关闭，预览独立于视频墙、录像和事件中心 |
 | 国标业务 | 注册鉴权与版本协商、目录和信息查询、实时点播、设备录像检索/回放/下载、云台控制、语音广播与对讲、上下级平台级联及协议诊断 |
 | 平台录像 | 按通道手动启停录像、日期检索、日历与连续回放、文件下载、保留期限与磁盘占用清理 |
 | 抓拍 | 设备上传或 FFmpeg 取帧、后台任务、定时计划、图片预览/下载/重命名/删除，以及全平台抓拍记录与参数设置 |
-| 媒体节点 | ZLMediaKit / Lalmax 节点新增、编辑、启停、删除、运行状态查询及通道绑定；回调按节点隔离 |
+| 媒体与网关 | ZLMediaKit / Lalmax 节点管理、巡检、通道绑定和回调隔离。可选[独立公网网关](extensions/accessgateway/README.md)接入国标设备 |
 | 第三方集成 | 应用管理、独立 AK/SK、接口 Scope、设备授权、来源与配额、实时播放、两类录像、抓拍、云台及事件订阅 |
 | 运维与安全 | 账号安全、HTTP/HTTPS 加密登录兼容、登录防护、系统监控、媒体播放凭据校验，以及配套宿主服务的签名升级与回滚 |
-| AI 与事件 | SightCore 模型和 Worker 管理、通道映射、任务预览与发布、图片同步、事件处理与证据转存 |
+| AI 与事件 | [SightCore](docs/guides/sightcore.md) 通道映射、模型、区域、任务预览与发布、图片同步。单平台模式下 Worker 由 SightCore 控制台管理。[事件中心](docs/guides/events.md)支持国标报警聚合、联动取证、批量处理和重新打开 |
 
 [国标协议档案](docs/protocols/standards/README.md)覆盖 `1.0=2011`、`1.1=2011 修改补充文件（2014）`、`2.0=2016`、`3.0=2022`。不同版本按能力启用，SIP-TLS、证书认证、附录 G / O 等可选能力需要额外配置。代码实现和自动化检查不等于所有厂商、标准条款或网络环境都已完成真机验收，详见[完成审计](./docs/testing/gb28181-completion-audit.md)和[互通手册](./docs/testing/gb28181-interoperability-runbook.md)。
 
@@ -68,7 +69,9 @@ make build/local
 - 本机公开开发文档：`/web/#/open-platform/docs`，无需管理员登录；业务接口仍分别鉴权。
 - 本机管理 API 文档：`/swagger/index.html`；以当前代码与生成文档为准。
 
-普通管理接口可通过 `[Server.HTTP].AuthURL` 对接外部认证；该机制与开放平台的 AK/SK 是不同入口，开放平台管理和版本升级等接口仍要求管理员 JWT。
+第三方 NVR 或 VMS 可通过[ONVIF 虚拟设备服务](docs/guides/onvif-access.md#第三方客户端)获取通道目录、预览和抓拍地址。该服务使用独立账号，云台、事件和录像目录需要分别授权。
+
+普通管理接口可通过 `[Server.HTTP].AuthURL` 对接外部认证。开放平台管理、部标管理和版本升级等接口仍要求管理员 JWT。
 
 ## 开发与运维
 
