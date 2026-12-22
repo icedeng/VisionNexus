@@ -16,6 +16,7 @@ ARG TARGETARCH
 ENV TZ=Asia/Shanghai
 
 RUN apk --no-cache add ca-certificates \
+	ffmpeg \
 	tzdata
 
 WORKDIR /app

@@ -1,3 +1,5 @@
+//go:build unix
+
 // 发布工具仅由运维离线执行；签名私钥不挂载至应用或升级API。
 package main
 

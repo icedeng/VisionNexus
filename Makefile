@@ -28,7 +28,6 @@ title:
 ## init: 安装开发环境
 init:
 	go install github.com/google/wire/cmd/wire@latest
-	go install github.com/divan/expvarmon@latest
 	go install github.com/rakyll/hey@latest
 	go install mvdan.cc/gofumpt@latest
 
@@ -39,16 +38,22 @@ wire:
 	go generate ./...
 	go mod tidy
 
-## expva/http: 监听网络请求指标
-expva/http:
-	expvarmon --ports=":9999" -i 1s -vars="version,request,requests,responses,goroutines,errors,panics,mem:memstats.Alloc"
-
-## expva/db: 监听数据库连接指标
-expva/db:
-	expvarmon --ports=":9999" -i 5s -vars="databse.MaxOpenConnections,databse.OpenConnections,database.InUse,databse.Idle"
+## expva/http: 监听本机请求指标，需启用诊断并设置 VISIONNEXUS_ADMIN_TOKEN
+## expva/db: 监听本机数据库状态，需设置 VISIONNEXUS_ADMIN_TOKEN
+HTTP_PORT ?= 15123
+.PHONY: expva/http expva/db
+expva/http: endpoint = debug/vars
+expva/db: endpoint = admin/database/status
+expva/http expva/db:
+	@set -e; : "$${VISIONNEXUS_ADMIN_TOKEN:?请先设置管理员令牌}"; \
+	while true; do \
+		printf 'Authorization: Bearer %s\n' "$$VISIONNEXUS_ADMIN_TOKEN" | \
+			curl --fail --silent --show-error --noproxy '*' --header @- 'http://127.0.0.1:$(HTTP_PORT)/$(endpoint)'; \
+		echo; sleep $(if $(filter expva/db,$@),5,1); \
+	done
 
 # 发起 100 次请求，每次并发 50
-# hey -n 100 -c 50 http://localhost:9999/healthcheck
+# hey -n 100 -c 50 http://localhost:15123/health
 
 # ==================================================================================== #
 # QUALITY CONTROL
@@ -124,7 +129,12 @@ build/admin-ui:
 ## build/local: 构建本地应用
 .PHONY: build/local
 build/local: build/admin-ui
+	@$(MAKE) build/package GOOS=$(GOOS) GOARCH=$(GOARCH)
+
+.PHONY: build/package
+build/package:
 	$(eval dir := $(BUILD_DIR_ROOT)/$(GOOS)_$(GOARCH))
+	@test -s "$(ADMIN_UI_DIST)/index.html" || { echo '请先执行 make build/admin-ui'; exit 1; }
 	@echo 'Building $(VERSION) $(dir)...'
 	@rm -rf $(dir)
 	@CGO_ENABLED=0 GOOS=$(GOOS) GOARCH=$(GOARCH) go build \
@@ -135,8 +145,7 @@ build/local: build/admin-ui
 			-X main.gitHash=$(HASH_AND_DATE) \
 			-X main.buildTime=$(shell date +%s) \
 			-X main.release=true \
-			" -o=$(dir)/visionnexus ./main.go
-	@rm -rf $(dir)/www
+			" -o=$(dir)/visionnexus$(if $(filter windows,$(GOOS)),.exe) ./main.go
 	@cp -R $(ADMIN_UI_DIST) $(dir)/www
 	@cp LICENSE NOTICE.md THIRD_PARTY_NOTICES.md $(dir)/
 	@mkdir -p $(dir)/third_party/licenses
@@ -144,29 +153,18 @@ build/local: build/admin-ui
 	@echo '>>> OK'
 
 ## build/linux: 构建 linux 应用
-.PHONY: build/linux
-BUILD_LINUX_AMD64_DIR := ./build/linux_amd64
-build/linux:
-	$(eval GOARCH := amd64)
-	$(eval GOOS := linux)
-	$(eval dir := $(BUILD_DIR_ROOT)/$(GOOS)_$(GOARCH))
-	@make build/local GOOS=$(GOOS) GOARCH=$(GOARCH)
-	@upx $(dir)/visionnexus
-
-	$(eval GOARCH := arm64)
-	$(eval GOOS := linux)
-	$(eval dir := $(BUILD_DIR_ROOT)/$(GOOS)_$(GOARCH))
-	@make build/local GOOS=$(GOOS) GOARCH=$(GOARCH)
-	@upx $(dir)/visionnexus
+.PHONY: build/linux build/linux/amd64 build/linux/arm64
+build/linux: build/linux/amd64 build/linux/arm64
+build/linux/amd64 build/linux/arm64: build/admin-ui
+	@$(MAKE) build/package GOOS=linux GOARCH=$(@F)
+	@upx $(BUILD_DIR_ROOT)/linux_$(@F)/visionnexus
 
 ## build/windows: 构建 windows 应用
 .PHONY: build/windows
-BUILD_WINDOWS_AMD64_DIR := ./build/windows_amd64
-build/windows:
-	$(eval GOARCH := amd64)
-	$(eval GOOS := windows)
-	@make build/local GOOS=$(GOOS) GOARCH=$(GOARCH)
+build/windows: build/admin-ui
+	@$(MAKE) build/package GOOS=windows GOARCH=amd64
 
+.PHONY: docker/build docker/save docker/push docker/build/test docker/build/zlm docker/publish docker/build/visionnexus
 docker/build: build/linux
 	@docker build --build-arg VERSION=$(VERSION) --force-rm=true --push --platform linux/amd64,linux/arm64 -t $(IMAGE_REPO):standalone -f Dockerfile .
 
@@ -176,19 +174,18 @@ docker/save:
 docker/push:
 	@docker push $(IMAGE_NAME)
 
-docker/build/test: build/clean build/linux
+docker/build/test: build/linux
 	@docker build --build-arg VERSION=$(VERSION) --force-rm=true -t $(IMAGE_NAME) -f Dockerfile_zlm .
 
 # VisionNexus 与 ZLMediaKit 融合镜像
-docker/build/zlm: build/clean build/linux
+docker/build/zlm: build/linux
 	@docker build --build-arg VERSION=$(VERSION) --force-rm=true --push --platform linux/amd64,linux/arm64 -t $(IMAGE_NAME) -t $(IMAGE_REPO):zlm -f Dockerfile_zlm .
 
 
 docker/publish: docker/build/zlm
 
-# 构建 visionnexus 独立镜像(弃用)
-docker/build/visionnexus: build/clean build/linux
-	@docker build --build-arg VERSION=$(VERSION) --force-rm=true --push --platform linux/amd64,linux/arm64 -t $(IMAGE_REPO):standalone -f Dockerfile .
+# 兼容旧的独立镜像构建入口。
+docker/build/visionnexus: docker/build
 
 
 # ==================================================================================== #
@@ -207,14 +204,17 @@ release/push:
 
 
 # VisionNexus 与 ZLMediaKit 融合镜像（本地导出 tar，支持 amd64/arm64）
-docker/build/zlm_tar/linux: build/clean build/linux docker/build/zlm_tar/amd64 docker/build/zlm_tar/arm64
-docker/build/zlm_tar/linux_amd64: build/clean build/linux docker/build/zlm_tar/amd64
-docker/build/zlm_tar/linux_arm64: build/clean build/linux docker/build/zlm_tar/arm64
+# build/package 已按架构清理输出，导出须等二进制生成后才能开始。
+.PHONY: docker/build/zlm_tar/linux docker/build/zlm_tar/linux_amd64 docker/build/zlm_tar/linux_arm64
+.PHONY: docker/build/zlm_tar/amd64 docker/build/zlm_tar/arm64
+docker/build/zlm_tar/linux: docker/build/zlm_tar/amd64 docker/build/zlm_tar/arm64
+docker/build/zlm_tar/linux_amd64: docker/build/zlm_tar/amd64
+docker/build/zlm_tar/linux_arm64: docker/build/zlm_tar/arm64
 
-docker/build/zlm_tar/amd64:
+docker/build/zlm_tar/amd64: build/linux/amd64
 	@docker buildx build --build-arg VERSION=$(VERSION) --platform linux/amd64 --output type=docker,dest=./build/visionnexus-amd64.tar -t visionnexus:amd64 -f Dockerfile_zlm .
 
-docker/build/zlm_tar/arm64:
+docker/build/zlm_tar/arm64: build/linux/arm64
 	@docker buildx build --build-arg VERSION=$(VERSION) --platform linux/arm64 --output type=docker,dest=./build/visionnexus-arm64.tar -t visionnexus:arm64 -f Dockerfile_zlm .
 
 # 上传到服务器
