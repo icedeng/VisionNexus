@@ -3,6 +3,7 @@ package data
 import (
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 
@@ -125,6 +126,9 @@ func NewVersionCore(db *gorm.DB) (version.Core, error) {
 	old, err := CheckVersion(db)
 	if err != nil {
 		return core, err
+	}
+	if guard := os.Getenv("VISIONNEXUS_SCHEMA_GUARD"); guard != "" && (guard != SchemaVersion || old != guard) {
+		return core, fmt.Errorf("升级保护已阻止自动迁移，实际结构 %s，程序要求 %s", old, SchemaVersion)
 	}
 	if semver.Compare("v"+old, "v"+SchemaVersion) == 0 {
 		return core, VerifySchema(db)

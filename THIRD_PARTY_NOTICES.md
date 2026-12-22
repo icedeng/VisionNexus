@@ -27,6 +27,7 @@ ONVIF 反向音频与录像回放使用 gortsplib、mediacommon 及 Pion RTP 等
 | 组件与版本 | 原许可中的版权署名 | 许可原文 |
 | --- | --- | --- |
 | [beevik/etree v1.1.0](https://github.com/beevik/etree/tree/v1.1.0) | 2015–2019 Brett Vickers | [BSD 2-Clause](third_party/licenses/beevik-etree.txt) |
+| [Microsoft/go-winio v0.6.2](https://github.com/Microsoft/go-winio/tree/v0.6.2) | 2015 Microsoft | [MIT](third_party/licenses/go-winio.txt) |
 | [ixugo/goddd v1.7.8](https://github.com/ixugo/goddd/tree/v1.7.8) | 2024 ixugo | [MIT](third_party/licenses/ixugo-goddd.txt) |
 | [ixugo/netpulse v0.1.3](https://github.com/ixugo/netpulse/tree/v0.1.3) | 2025 ixugo | [MIT](third_party/licenses/ixugo-netpulse.txt) |
 

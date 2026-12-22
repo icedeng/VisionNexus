@@ -99,7 +99,7 @@ func setupRouter(r *gin.Engine, uc *Usecase) {
 			"X-Real-IP", "X-Request-ID", "X-Request-Start", "X-Request-Time",
 		},
 		AllowCredentials: true,
-		ExposeHeaders:    []string{"ETag"},
+		ExposeHeaders:    []string{"ETag", "X-Content-SHA256"},
 		MaxAge:           12 * time.Hour,
 		AllowOriginFunc: func(_ string) bool {
 			return true
@@ -162,6 +162,7 @@ func setupRouter(r *gin.Engine, uc *Usecase) {
 	uc.ConfigAPI.uc = uc
 	registerConfig(r, uc.ConfigAPI, auth)
 	registerSms(r, uc.SMSAPI, auth)
+	uc.UserAPI.onLogin = uc.upgrade.OnLogin
 	RegisterUser(r, uc.UserAPI, auth)
 
 	registerWS(r, uc)

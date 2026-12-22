@@ -35,6 +35,13 @@ func TestAppUpgradeRequiresLocalAdminHeaderToken(t *testing.T) {
 		want               int
 	}{
 		{"GET", "/app/upgrade/status", "", 401},
+		{"GET", "/app/upgrade/environment", "", 401},
+		{"GET", "/app/upgrade/notice", "", 401},
+		{"POST", "/app/upgrade/notice", "Bearer " + token("viewer"), 403},
+		{"GET", "/app/upgrade/notice", "Bearer " + token("operator"), 200},
+		{"PUT", "/app/upgrade/policy", "", 401},
+		{"POST", "/app/upgrade/installations", "Bearer " + token("viewer"), 403},
+		{"GET", "/app/upgrade/environment", "Bearer " + token("operator"), 200},
 		{"POST", "/app/upgrade/packages", "", 401},
 		{"POST", "/app/upgrade/install", "", 401},
 		{"GET", "/app/version/check", "", 401},
@@ -65,7 +72,11 @@ func TestAppUpgradeProxyDoesNotForwardCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/install" || r.Header.Get("Authorization") != "" {
+		if r.URL.Path == "/status" && r.Header.Get("Authorization") == "" {
+			_, _ = w.Write([]byte(`{"agent_version":"v2.0.0","available":true}`))
+			return
+		}
+		if r.URL.Path != "/installations" || r.Header.Get("Authorization") != "" || r.Header.Get("X-Upgrade-Actor") != "operator" || r.Header.Get("Idempotency-Key") != "request-12345678" {
 			t.Error("unsafe proxy target or leaked JWT")
 		}
 		b, _ := io.ReadAll(r.Body)
@@ -83,8 +94,17 @@ func TestAppUpgradeProxyDoesNotForwardCredentials(t *testing.T) {
 	r := gin.New()
 	uc.registerAppUpgrade(r)
 	token, _ := web.NewToken(web.NewClaimsData().SetUsername("operator"), "secret", web.WithExpiresAt(time.Now().Add(time.Hour)))
-	req := httptest.NewRequest("POST", "/app/upgrade/install", strings.NewReader(`{"package_id":"abc"}`))
+	legacy := httptest.NewRequest("POST", "/app/upgrade/install", strings.NewReader(`{"package_id":"abc"}`))
+	legacy.Header.Set("Authorization", "Bearer "+token)
+	rejected := httptest.NewRecorder()
+	r.ServeHTTP(rejected, legacy)
+	if rejected.Code != 409 {
+		t.Fatal("旧接口绕过了兼容检查")
+	}
+	req := httptest.NewRequest("POST", "/app/upgrade/installations", strings.NewReader(`{"package_id":"abc"}`))
 	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("X-Upgrade-Actor", "fake")
+	req.Header.Set("Idempotency-Key", "request-12345678")
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	if w.Code != 202 || !strings.Contains(w.Body.String(), "queued") {

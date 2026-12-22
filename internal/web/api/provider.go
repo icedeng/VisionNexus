@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -30,6 +31,7 @@ import (
 	"github.com/icedeng/VisionNexus/internal/core/sms"
 	"github.com/icedeng/VisionNexus/internal/data"
 	"github.com/icedeng/VisionNexus/internal/push"
+	"github.com/icedeng/VisionNexus/internal/upgrader"
 	"github.com/icedeng/VisionNexus/pkg/gbs"
 	"github.com/icedeng/VisionNexus/plugin/stat"
 	"github.com/ixugo/goddd/domain/uniqueid"
@@ -65,6 +67,8 @@ var (
 )
 
 type Usecase struct {
+	upgrade       *upgrader.Center
+	upgradeUntil  atomic.Int64
 	monitor       onvifMonitor
 	AccessGateway *agplatform.Module
 	Conf          *conf.Bootstrap
@@ -119,6 +123,7 @@ func NewHTTPHandler(uc *Usecase) http.Handler {
 	go func() {
 		defer close(done)
 		var workers sync.WaitGroup
+		workers.Go(func() { uc.upgrade.Run(ctx) })
 		workers.Go(func() { stat.LoadTopContext(ctx, system.Getwd()) })
 		workers.Go(func() { sampleGoroutines(ctx) })
 		workers.Go(func() { uc.runONVIFEvents(ctx) })
@@ -133,7 +138,7 @@ func NewHTTPHandler(uc *Usecase) http.Handler {
 		workers.Go(func() { <-ctx.Done(); closeTransport() })
 		workers.Wait()
 	}()
-	h := &captureHandler{Handler: handler, cancel: cancel, done: done}
+	h := &captureHandler{Handler: uc.withUpgradeGate(handler), cancel: cancel, done: done}
 	if uc.Conf.Media.GBSnapshotListenPort > 0 {
 		h.upload = uc.GB28181API.snapshotUploadHandler()
 	}

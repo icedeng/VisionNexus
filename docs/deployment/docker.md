@@ -9,7 +9,7 @@
 - 下文 `192.0.2.20` 是文档示例，执行前替换为设备和媒体服务可达的宿主机 IPv4。先规划端口和防火墙。三种方式使用相同的默认端口，不能直接在同一台机器同时启动。
 - `build` 和 `init` 相互独立。已在构建机准备同版本、同架构镜像时，在目标机用 `docker load -i` 导入后跳过 `build`。`up` 只使用本地镜像。不要把发布用的签名升级包当作首次安装镜像。
 
-离线传输示例，以下两条 `save` 按需选一条，在构建机完成相应 `build` 后执行。传输并校验归档后，在目标机执行 `docker load -i 对应文件名`。生产启用签名升级时另行传输 `build/linux_amd64/visionnexus-upgrader`，保留相对路径和执行权限。
+离线传输示例，以下两条 `save` 按需选一条，在构建机完成相应 `build` 后执行。传输并校验归档后，在目标机执行 `docker load -i 对应文件名`。启用签名升级时另行传输与宿主机架构匹配的 `build/linux_<架构>/visionnexus-upgrader`，保留相对路径和执行权限。
 
 ```sh
 v=$(cat VERSION)
@@ -61,7 +61,7 @@ sudo /srv/visionnexus/maintenance.sh backup
 sudo systemctl enable --now visionnexus-backup.timer visionnexus-monitor.timer
 ```
 
-`prepare-host.sh` 安装运维脚本、systemd 单元和日志轮转规则。它不会迁移磁盘、修改防火墙或自动启用服务。需要网页升级时，按[签名升级](upgrade.md)在安装时传入验签公钥，并在 `check` 前启动升级代理。该功能限 Linux amd64。另见[数据盘、定时器与恢复](backup-restore.md)。
+`prepare-host.sh` 安装运维脚本、systemd 单元和日志轮转规则。它不会迁移磁盘、修改防火墙或自动启用服务。需要网页升级时，按[签名升级](upgrade.md)在安装时传入验签公钥，并在 `check` 前启动升级代理。Linux amd64 和 arm64 均需按[平台代理指南](upgrade-platforms.md)完成演练与登记。另见[数据盘、定时器与恢复](backup-restore.md)。
 
 ## 登录、检查和日常操作
 

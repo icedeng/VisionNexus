@@ -24,6 +24,7 @@ type UserAPI struct {
 	secret        *Secret
 	credentialsMu *sync.RWMutex
 	sockets       *adminSockets
+	onLogin       func()
 }
 
 type Secret struct {
@@ -182,6 +183,9 @@ func (api UserAPI) login(c *gin.Context, in *loginInput) (*loginOutput, error) {
 	signed, err := web.NewToken(data, api.conf.Server.HTTP.JwtSecret, expires)
 	if err != nil {
 		return nil, reason.ErrServer.WithMsg("生成token失败: " + err.Error())
+	}
+	if api.onLogin != nil {
+		api.onLogin()
 	}
 	return &loginOutput{User: credentials.Username, Token: signed}, nil
 }

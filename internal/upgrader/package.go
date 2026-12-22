@@ -1,4 +1,4 @@
-// Package upgrader 实现仅限签名应用镜像的宿主机升级，不执行发布包中的脚本。
+// Package upgrader 实现签名应用产物的宿主机升级，不执行发布包中的脚本。
 package upgrader
 
 import (
@@ -17,9 +17,11 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
-	"strconv"
+	"slices"
 	"strings"
 	"time"
+
+	"golang.org/x/mod/semver"
 )
 
 const MaxUpload int64 = 2 << 30
@@ -30,6 +32,7 @@ var idPattern = regexp.MustCompile(`^[a-f0-9]{32}$`)
 var digestPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 type Manifest struct {
+	Proof
 	Format          int      `json:"format"`
 	Product         string   `json:"product"`
 	Version         string   `json:"version"`
@@ -51,6 +54,7 @@ type Release struct {
 }
 
 type Task struct {
+	TaskAudit
 	ID              string      `json:"id"`
 	PackageID       string      `json:"package_id"`
 	Version         string      `json:"version"`
@@ -91,14 +95,49 @@ func ReadPublicKey(path string) (ed25519.PublicKey, error) {
 }
 
 func (m Manifest) Validate() error {
-	if m.Format != 1 || m.Product != "visionnexus-docker" || m.OS != "linux" || m.Architecture != "amd64" || m.Migration {
-		return errors.New("发布包类型、架构不匹配，或包含不支持的数据库迁移")
-	}
-	if !versionPattern.MatchString(m.Version) || m.Image != "visionnexus-v1-service:"+m.Version || !strings.HasPrefix(m.ImageID, "sha256:") || !digestPattern.MatchString(strings.TrimPrefix(m.ImageID, "sha256:")) || !digestPattern.MatchString(m.ImageSHA256) || m.ImageSize <= 0 || m.ImageSize > MaxImage || len(m.Notes) > 16000 || len(m.FromVersions) == 0 || len(m.FromVersions) > 100 {
+	if !versionPattern.MatchString(m.Version) || !semver.IsValid(m.Version) || !digestPattern.MatchString(m.ImageSHA256) || m.ImageSize <= 0 || m.ImageSize > MaxImage || len(m.Notes) > 16000 || len(m.FromVersions) == 0 || len(m.FromVersions) > 100 {
 		return errors.New("发布清单字段无效")
 	}
+	switch m.Format {
+	case 1:
+		if m.Product != "visionnexus-docker" || m.OS != "linux" || m.Architecture != "amd64" || m.Migration || m.ArtifactType != "" {
+			return errors.New("旧版发布包仅支持不含迁移的 Linux amd64 独立应用镜像")
+		}
+	case 2:
+		_, err := time.Parse(time.RFC3339, m.PublishedAt)
+		if err != nil || m.Product != "visionnexus" || !slices.Contains([]string{"amd64", "arm64"}, m.Architecture) ||
+			!slices.Contains([]string{"native", "service", "quick"}, m.ArtifactType) || !slices.Contains([]string{"normal", "data", "major"}, m.Grade) ||
+			m.Build == "" || len(m.Build) > 128 || m.KeyID == "" || m.Size != m.ImageSize || m.SHA256 != m.ImageSHA256 ||
+			!semver.IsValid(m.MinAgentVersion) || len(m.SchemaFrom) == 0 || len(m.SchemaFrom) > 100 ||
+			m.Impact == "" || len(m.Impact) > 4096 {
+			return errors.New("格式 2 发布元数据不完整或无效")
+		}
+		for _, v := range append(slices.Clone(m.SchemaFrom), m.SchemaTo) {
+			if !versionPattern.MatchString("v"+v) || !semver.IsValid("v"+v) {
+				return errors.New("结构版本无效")
+			}
+		}
+		if m.Grade == "normal" && (m.Migration || !m.NoAutoMigrate || !m.RollbackCompatible || len(m.SchemaFrom) != 1 || m.SchemaFrom[0] != m.SchemaTo) {
+			return errors.New("普通更新不允许结构或不可逆变更")
+		}
+	default:
+		return errors.New("未知发布格式，请先检查升级代理版本")
+	}
+	if m.ArtifactType == "native" {
+		if !slices.Contains([]string{"linux", "windows", "darwin"}, m.OS) || m.Image != "" || m.ImageID != "" || !digestPattern.MatchString(m.FilesSHA256) {
+			return errors.New("原生发布清单无效")
+		}
+	} else {
+		repo := "visionnexus-v1-service"
+		if m.ArtifactType == "quick" {
+			repo = "visionnexus"
+		}
+		if m.OS != "linux" || m.Image != repo+":"+m.Version || !strings.HasPrefix(m.ImageID, "sha256:") || !digestPattern.MatchString(strings.TrimPrefix(m.ImageID, "sha256:")) {
+			return errors.New("发布镜像或平台无效")
+		}
+	}
 	for _, v := range m.FromVersions {
-		if !versionPattern.MatchString(v) {
+		if !versionPattern.MatchString(v) || !semver.IsValid(v) {
 			return errors.New("兼容版本无效")
 		}
 	}
@@ -124,22 +163,7 @@ func (m Manifest) CanInstall(current string) bool {
 	if m.ReplacesVersion == current && len(m.FromVersions) == 1 && m.Version != current {
 		return true
 	}
-	parts := func(v string) []int {
-		v = strings.SplitN(strings.TrimPrefix(v, "v"), "-", 2)[0]
-		x := strings.Split(v, ".")
-		result := make([]int, 3)
-		for i := range result {
-			result[i], _ = strconv.Atoi(x[i])
-		}
-		return result
-	}
-	a, b := parts(m.Version), parts(current)
-	for i := range a {
-		if a[i] != b[i] {
-			return a[i] > b[i]
-		}
-	}
-	return false
+	return semver.IsValid(m.Version) && semver.IsValid(current) && semver.Compare(m.Version, current) > 0
 }
 
 // Extract 仅允许三个普通文件，限制解压量；不信任文件名、符号链接或包内脚本。
@@ -180,8 +204,8 @@ func Extract(reader io.Reader, dir string, pub ed25519.PublicKey) (Manifest, err
 		}
 	}
 	// 读取gzip校验尾部，拒绝被截断的压缩流。
-	if _, err := io.Copy(io.Discard, io.LimitReader(z, 1<<20)); err != nil {
-		return m, err
+	if n, err := io.Copy(io.Discard, io.LimitReader(z, (1<<20)+1)); err != nil || n > 1<<20 {
+		return m, errors.New("压缩流损坏或尾部超限")
 	}
 	if len(seen) != 3 {
 		return m, errors.New("发布包缺少清单、签名或镜像")
@@ -207,6 +231,9 @@ func Verify(dir string, pub ed25519.PublicKey) (Manifest, error) {
 	if err := dec.Decode(&m); err != nil {
 		return m, err
 	}
+	if dec.Decode(new(any)) != io.EOF || m.Format == 2 && m.KeyID != KeyID(pub) {
+		return m, errors.New("发布清单或签名标识无效")
+	}
 	if err := m.Validate(); err != nil {
 		return m, err
 	}
@@ -222,6 +249,9 @@ func Verify(dir string, pub ed25519.PublicKey) (Manifest, error) {
 	}
 	if n != m.ImageSize || hex.EncodeToString(h.Sum(nil)) != m.ImageSHA256 {
 		return m, errors.New("镜像大小或 SHA256 不匹配")
+	}
+	if m.ArtifactType == "native" {
+		return m, checkNative(dir, m, "")
 	}
 	if err := verifyImageArchive(dir, m); err != nil {
 		return m, err
@@ -243,6 +273,7 @@ func verifyImageArchive(dir string, m Manifest) error {
 	}
 	seenManifest := false
 	configHashes := map[string]string{}
+	platformOK := map[string]bool{}
 	for {
 		h, err := tr.Next()
 		if err == io.EOF {
@@ -275,7 +306,15 @@ func verifyImageArchive(dir string, m Manifest) error {
 				return errors.New("镜像配置无法读取")
 			}
 			digest := sha256.Sum256(data)
+			if _, exists := configHashes[h.Name]; exists {
+				return errors.New("镜像归档包含重复配置")
+			}
 			configHashes[h.Name] = hex.EncodeToString(digest[:])
+			var cfg struct {
+				Architecture, OS string
+				Config           struct{ Labels map[string]string }
+			}
+			platformOK[h.Name] = json.Unmarshal(data, &cfg) == nil && cfg.Architecture == m.Architecture && cfg.OS == m.OS && cfg.Config.Labels["org.opencontainers.image.version"] == m.Version
 		}
 	}
 	if len(manifests) != 1 || len(manifests[0].RepoTags) != 1 || manifests[0].RepoTags[0] != m.Image {
@@ -283,8 +322,8 @@ func verifyImageArchive(dir string, m Manifest) error {
 	}
 	config := manifests[0].Config
 	digest := strings.TrimSuffix(path.Base(config), ".json")
-	if !digestPattern.MatchString(digest) || (config != digest+".json" && config != "blobs/sha256/"+digest) || configHashes[config] != digest {
-		return errors.New("镜像配置缺失或配置文件摘要不匹配")
+	if !digestPattern.MatchString(digest) || (config != digest+".json" && config != "blobs/sha256/"+digest) || configHashes[config] != digest || !platformOK[config] {
+		return errors.New("镜像配置、平台、版本或配置摘要不匹配")
 	}
 	return nil
 }
@@ -317,12 +356,7 @@ func atomicWrite(path string, b []byte) error {
 	if err := os.Rename(f.Name(), path); err != nil {
 		return err
 	}
-	d, err := os.Open(filepath.Dir(path))
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	return d.Sync()
+	return syncDirectory(filepath.Dir(path))
 }
 
 func packageDir(root, id string) (string, error) {

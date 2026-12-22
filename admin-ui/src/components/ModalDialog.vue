@@ -2,7 +2,7 @@
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { X } from '@lucide/vue'
 
-const props = defineProps<{ open: boolean; title: string; description?: string; size?: 'wide'; scrollBody?: boolean; protectClose?: boolean }>()
+const props = defineProps<{ open: boolean; title: string; description?: string; size?: 'wide' | 'drawer'; scrollBody?: boolean; protectClose?: boolean }>()
 const emit = defineEmits<{ close: [] }>()
 const confirming = ref(false)
 const continueButton = ref<HTMLButtonElement>()
@@ -74,7 +74,7 @@ onBeforeUnmount(() => {
 <template>
   <Teleport to="body">
     <Transition name="palette">
-      <div v-if="open" class="modal-backdrop" role="presentation" @mousedown.self="requestClose">
+      <div v-if="open" class="modal-backdrop" :class="{ 'drawer-backdrop': size === 'drawer' }" role="presentation" @mousedown.self="requestClose">
         <section ref="panel" class="modal" :class="{ 'modal-wide': size === 'wide', 'modal-scroll-body': scrollBody }" role="dialog" aria-modal="true" :aria-label="title" @mousedown.stop>
           <div class="modal-head">
             <div><h2>{{ title }}</h2><p v-if="description">{{ description }}</p></div>
@@ -95,6 +95,9 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.drawer-backdrop { padding: 0; justify-items: end; }
+.drawer-backdrop .modal { width: min(480px, 100vw); height: 100dvh; max-height: none; border-radius: 0; }
+.drawer-backdrop .modal-body { flex-grow: 1; }
 .modal-scroll-body { display: flex; flex-direction: column; overflow: hidden; }
 .modal-scroll-body > .modal-head, .modal-scroll-body > .modal-foot { flex-shrink: 0; }
 .modal-body { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }

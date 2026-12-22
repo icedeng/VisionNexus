@@ -1,12 +1,10 @@
-//go:build unix
-
 package upgrader
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -16,18 +14,33 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
+	"reflect"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
+type execution interface {
+	inspect(context.Context) (Site, error)
+	backup(context.Context, *Task) error
+	prepare(context.Context, *Task, Manifest, string) error
+	switchVersion(context.Context, *Task, Manifest) error
+	canRollback(context.Context, *Task) error
+	rollback(context.Context, *Task) error
+}
+
 type Agent struct {
+	Deployment Deployment
+	backend    execution
+	token      string
+	tickets    map[string]ticket
+
 	Root, StateDir, LockPath string
 	PublicKey                ed25519.PublicKey
 	HealthURL                string
 	mu                       sync.Mutex
+	planMu                   sync.Mutex
+	acceptMu                 sync.Mutex // 受理与查重串行，安装本身在后台执行
 	// runner用于离线故障注入；生产始终使用exec.CommandContext，不运行shell。
 	runner func(context.Context, io.Reader, io.Writer, ...string) ([]byte, error)
 }
@@ -37,13 +50,54 @@ func active(phase string) bool {
 }
 
 func (a *Agent) Init() error {
-	for _, dir := range []string{a.StateDir, filepath.Join(a.StateDir, "catalog"), filepath.Join(a.StateDir, "tasks")} {
+	for _, dir := range []string{a.StateDir, filepath.Join(a.Root, "backups"), filepath.Join(a.StateDir, "socket"), filepath.Join(a.StateDir, "catalog"), filepath.Join(a.StateDir, "tasks")} {
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			return err
 		}
 	}
-	if _, err := a.checkedTask(); err != nil {
+	a.backend = a
+	a.tickets = make(map[string]ticket)
+	if err := a.loadDeployment(); err != nil {
 		return err
+	}
+	tokenPath := filepath.Join(a.StateDir, "socket", "probe.token")
+	b, err := os.ReadFile(tokenPath)
+	if errors.Is(err, os.ErrNotExist) {
+		b = []byte(newID() + newID())
+		err = atomicWrite(tokenPath, b)
+	}
+	if err != nil || !digestPattern.Match(b) {
+		return errors.New("无法初始化升级探测凭据")
+	}
+	a.token = string(b)
+	current, err := a.checkedTask()
+	if err != nil {
+		return err
+	}
+	// 任务文件先落盘。若进程在更新 current.json 之前中断，以同一任务的持久阶段为准。
+	tasks, err := a.history()
+	if err != nil {
+		return err
+	}
+	for _, task := range tasks {
+		if current != nil && task.ID == current.ID && task.UpdatedAt.After(current.UpdatedAt) {
+			current = &task
+			if err := atomicJSON(filepath.Join(a.StateDir, "current.json"), current); err != nil {
+				return err
+			}
+		}
+	}
+	for _, task := range tasks {
+		if current != nil && task.ID == current.ID || !active(task.Phase) && task.Phase != "manual_recovery" && task.Phase != "rollback_failed" {
+			continue
+		}
+		if current != nil && (active(current.Phase) || current.Phase == "manual_recovery" || current.Phase == "rollback_failed") {
+			return errors.New("存在多个未完成的任务，请人工核实")
+		}
+		current = &task
+		if err := atomicJSON(filepath.Join(a.StateDir, "current.json"), current); err != nil {
+			return err
+		}
 	}
 	return a.recoverInterrupted()
 }
@@ -80,25 +134,18 @@ func (a *Agent) save(t *Task, phase, message string) error {
 	return atomicJSON(filepath.Join(a.StateDir, "current.json"), t)
 }
 
-func (a *Agent) lock() (*os.File, error) {
-	f, err := os.OpenFile(a.LockPath, os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return nil, err
-	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		f.Close()
-		return nil, errors.New("另一个发布任务正在执行")
-	}
-	return f, nil
-}
-func unlock(f *os.File) { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN); _ = f.Close() }
-
 func (a *Agent) run(ctx context.Context, input io.Reader, output io.Writer, args ...string) ([]byte, error) {
 	if a.runner != nil {
 		return a.runner(ctx, input, output, args...)
 	}
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
 	cmd.Dir = a.Root
+	for _, e := range os.Environ() {
+		key := strings.ToUpper(e)
+		if !strings.HasPrefix(key, "VISIONNEXUS_") && !strings.HasPrefix(key, "DB_") && !strings.HasPrefix(key, "COMPOSE_") {
+			cmd.Env = append(cmd.Env, e)
+		}
+	}
 	cmd.Stdin = input
 	// stdout只在pg_dump时直接落盘；错误输出不回传凭据或服务环境。
 	if output != nil {
@@ -112,156 +159,6 @@ func (a *Agent) run(ctx context.Context, input io.Reader, output io.Writer, args
 func (a *Agent) docker(ctx context.Context, args ...string) ([]byte, error) {
 	return a.run(ctx, nil, nil, append([]string{"docker"}, args...)...)
 }
-func (a *Agent) compose(ctx context.Context) error {
-	_, err := a.docker(ctx, "compose", "-p", "visionnexus-v1", "--env-file", ".env", "-f", "docker-compose.yml", "up", "-d", "--no-deps", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "180", "visionnexus")
-	return err
-}
-func (a *Agent) health() (string, error) {
-	client := http.Client{Timeout: 5 * time.Second}
-	resp, err := client.Get(a.HealthURL)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return "", errors.New("健康接口失败")
-	}
-	var out struct {
-		Version string `json:"version"`
-	}
-	err = json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&out)
-	return out.Version, err
-}
-func (a *Agent) dependencies(ctx context.Context) (string, error) {
-	b, err := a.docker(ctx, "inspect", "visionnexus-v1-postgres-1", "visionnexus-v1-zlm-1", "--format", "{{.Id}}|{{.State.StartedAt}}")
-	return string(b), err
-}
-
-func (a *Agent) configDigests() (map[string]string, error) {
-	out := map[string]string{}
-	for _, name := range []string{"docker-compose.yml", "data/configs/config.toml", "data/zlm-config/config.ini"} {
-		b, err := os.ReadFile(filepath.Join(a.Root, name))
-		if err != nil {
-			return nil, err
-		}
-		h := sha256.Sum256(b)
-		out[name] = hex.EncodeToString(h[:])
-	}
-	return out, nil
-}
-
-func sameConfig(a, b map[string]string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for k, v := range a {
-		if b[k] != v {
-			return false
-		}
-	}
-	return true
-}
-
-func (a *Agent) backup(ctx context.Context, t *Task) error {
-	dir := filepath.Join(a.Root, "backups", "web-"+t.ID)
-	if err := os.Mkdir(dir, 0700); err != nil {
-		return err
-	}
-	t.Backup = "web-" + t.ID
-	for _, name := range []string{".env", "docker-compose.yml", "data/configs", "data/zlm-config"} {
-		// configs内的媒体目录是独立大卷，不进入配置备份。
-		if _, err := os.Stat(filepath.Join(a.Root, name)); err != nil {
-			return err
-		}
-	}
-	f, err := os.OpenFile(filepath.Join(dir, "config.tar.gz"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		return err
-	}
-	_, err = a.run(ctx, nil, f, "tar", "--exclude=data/configs/recordings", "--exclude=data/configs/downloads", "--exclude=data/configs/events", "--exclude=data/configs/cover", "-czf", "-", ".env", "docker-compose.yml", "data/configs", "data/zlm-config")
-	err = errors.Join(err, f.Sync(), f.Close())
-	if err != nil {
-		return errors.New("配置备份失败")
-	}
-	env, err := os.ReadFile(filepath.Join(a.Root, ".env"))
-	if err != nil {
-		return err
-	}
-	if err := atomicWrite(filepath.Join(dir, ".env"), env); err != nil {
-		return err
-	}
-	dump, err := os.OpenFile(filepath.Join(dir, "visionnexus.dump"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		return err
-	}
-	_, err = a.run(ctx, nil, dump, "docker", "exec", "visionnexus-v1-postgres-1", "sh", "-c", `exec pg_dump -U "${POSTGRES_USER:?}" -d "${POSTGRES_DB:?}" -Fc --no-owner --no-acl`)
-	err = errors.Join(err, dump.Sync(), dump.Close())
-	if err != nil {
-		return errors.New("数据库备份失败")
-	}
-	input, err := os.Open(filepath.Join(dir, "visionnexus.dump"))
-	if err != nil {
-		return err
-	}
-	defer input.Close()
-	if _, err = a.run(ctx, input, nil, "docker", "exec", "-i", "visionnexus-v1-postgres-1", "pg_restore", "--list"); err != nil {
-		return errors.New("数据库备份校验失败")
-	}
-	return nil
-}
-
-func (a *Agent) rollback(ctx context.Context, t *Task) error {
-	if t.Backup != "web-"+t.ID || !idPattern.MatchString(t.ID) {
-		return errors.New("回滚备份标识无效")
-	}
-	// 只恢复应用标签；数据库无迁移，不自动覆盖正在使用的数据库及配置。
-	b, err := os.ReadFile(filepath.Join(a.Root, "backups", t.Backup, ".env"))
-	if err != nil {
-		return err
-	}
-	if err := atomicWrite(filepath.Join(a.Root, ".env"), b); err != nil {
-		return err
-	}
-	if err := a.compose(ctx); err != nil {
-		return err
-	}
-	v, err := a.health()
-	if err != nil || v != t.PreviousVersion {
-		return errors.New("旧版本健康检查失败")
-	}
-	image, err := a.docker(ctx, "inspect", "visionnexus-v1-visionnexus-1", "--format", "{{.Image}}")
-	if err != nil || strings.TrimSpace(string(image)) != t.PreviousImage {
-		return errors.New("旧镜像校验失败")
-	}
-	return nil
-}
-
-func (a *Agent) recoverInterrupted() error {
-	t := a.readTask()
-	if t == nil || !active(t.Phase) {
-		return nil
-	}
-	f, err := a.lock()
-	if err != nil {
-		return err
-	}
-	defer unlock(f)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-	if t.Phase == "installing" || t.Phase == "checking" || t.Phase == "rolling_back" {
-		image, err := a.docker(ctx, "inspect", "visionnexus-v1-visionnexus-1", "--format", "{{.Image}}")
-		current := strings.TrimSpace(string(image))
-		if err != nil || (current != t.TargetImage && current != t.PreviousImage) {
-			return a.save(t, "rollback_failed", "升级服务中断，现有镜像已变化，请人工检查")
-		}
-		if err := a.rollback(ctx, t); err != nil {
-			return a.save(t, "rollback_failed", "中断恢复失败，请人工检查备份和服务")
-		}
-		return a.save(t, "rolled_back", "升级服务重启，已恢复升级前版本")
-	}
-	return a.save(t, "failed", "升级服务重启，安装尚未开始，请重新发起")
-}
-
 func newID() string {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -270,292 +167,343 @@ func newID() string {
 	return hex.EncodeToString(b[:])
 }
 
-func (a *Agent) install(t *Task, release Release, lock *os.File) {
+type ticket struct {
+	Preflight
+	Actor, Deployment, Digest string
+	Site                      Site
+}
+
+func (a *Agent) deploymentHash() string { b, _ := json.Marshal(a.Deployment); return Digest(b) }
+func (a *Agent) blocked() bool {
+	t := a.readTask()
+	return t != nil && (active(t.Phase) || t.Phase == "manual_recovery" || t.Phase == "rollback_failed")
+}
+func (a *Agent) probe(ctx context.Context, action string) (Probe, error) {
+	var p Probe
+	endpoint := strings.TrimSuffix(a.HealthURL, "/health") + "/app/upgrade/probe"
+	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, strings.NewReader(action))
+	if err != nil {
+		return p, err
+	}
+	req.Header.Set("X-Upgrade-Probe", a.token)
+	res, err := localHTTP.Do(req)
+	if err != nil {
+		return p, errors.New("应用探测接口暂不可用")
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 || json.NewDecoder(io.LimitReader(res.Body, 65536)).Decode(&p) != nil || p.Version == "" || p.Build == "" {
+		return p, errors.New("无法核实运行构建、数据库及业务状态")
+	}
+	return p, nil
+}
+
+var localHTTP = &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+func (a *Agent) preflight(ctx context.Context, id, actor string, auto bool) (ticket, Release) {
+	f := ticket{Actor: actor, Deployment: a.deploymentHash(), Preflight: Preflight{PackageID: id, Backup: filepath.Join(a.Root, "backups", "web-<任务编号>"), Blocked: []string{}}}
+	var rel Release
+	fail := func(msg string) (ticket, Release) { f.Blocked = append(f.Blocked, msg); return f, rel }
+	if !a.Deployment.Verified {
+		return fail("部署尚未登记或未通过该平台验收")
+	}
+	if a.blocked() {
+		return fail("有任务执行中或需人工恢复")
+	}
+	dir, err := packageDir(a.StateDir, id)
+	if err != nil {
+		return fail("发布包编号无效")
+	}
+	m, err := Verify(dir, a.PublicKey)
+	if err != nil {
+		return fail("签名包或摘要复核失败")
+	}
+	rel = Release{id, m}
+	f.Digest = m.SHA256
+	f.TargetVersion = m.Version
+	f.Impact = m.Impact
+	p, err := a.probe(ctx, "read")
+	if err != nil {
+		return fail(err.Error())
+	}
+	f.Target = p.Target
+	f.Activity = p.Activity
+	if p.Mode != a.Deployment.Mode || p.OS != a.Deployment.OS || p.Architecture != a.Deployment.Architecture {
+		return fail("应用平台与代理登记不一致")
+	}
+	if reason := m.Block(p.Target, auto); reason != "" {
+		return fail(reason)
+	}
+	if reason := p.Activity.Block(auto); reason != "" {
+		return fail(reason)
+	}
+	f.Site, err = a.backend.inspect(ctx)
+	if err != nil {
+		return fail("部署检查失败，" + err.Error())
+	}
+	if f.Site.Schema != p.Schema || f.Site.Database != p.Database || f.Site.Image == "" {
+		return fail("代理与应用读取的数据库结构或部署状态不一致")
+	}
+	f.ID = newID()
+	f.ExpiresAt = time.Now().UTC().Add(5 * time.Minute)
+	return f, rel
+}
+func (f ticket) changes(next ticket) string {
+	switch {
+	case time.Now().After(f.ExpiresAt):
+		return "预检已过期"
+	case len(next.Blocked) > 0:
+		return strings.Join(next.Blocked, "，")
+	case f.Digest != next.Digest || f.TargetVersion != next.TargetVersion:
+		return "发布包摘要或目标已变化"
+	case f.Deployment != next.Deployment:
+		return "部署登记已变化"
+	case f.Schema != next.Schema:
+		return "数据库结构已变化"
+	case f.Target != next.Target:
+		return "运行构建或应用环境已变化"
+	case f.Activity != next.Activity:
+		return "现场业务状态已变化"
+	case f.Site != next.Site:
+		return "配置、镜像、挂载或依赖已变化"
+	}
+	return ""
+}
+func (a *Agent) verifyBeforeSwitch(ctx context.Context, t *Task, m Manifest) error {
+	site, err := a.backend.inspect(ctx)
+	if err != nil || site != t.Before {
+		return errors.New("切换前配置、挂载、结构或依赖发生变化")
+	}
+	p, err := a.probe(ctx, "freeze")
+	if err != nil {
+		return err
+	}
+	if t.DeploymentHash != a.deploymentHash() || p.Version != t.PreviousVersion || p.Build != t.PreviousBuild || p.Activity != t.Activity || p.Mode != a.Deployment.Mode || p.Database != site.Database || p.Schema != site.Schema || m.Block(p.Target, t.PolicyVersion > 0) != "" || p.Activity.Block(t.PolicyVersion > 0) != "" {
+		return errors.New("切换前运行环境、数据库或业务发生变化")
+	}
+	if t.PolicyVersion > 0 && !a.authorized(t, p, time.Now()) {
+		return errors.New("维护窗口不足或策略已变更，停止自动安装")
+	}
+	return nil
+}
+func (a *Agent) healthy(ctx context.Context, t *Task, old bool) bool {
+	version, build, image := t.Version, t.Build, t.TargetImage
+	if old {
+		version, build, image = t.PreviousVersion, t.PreviousBuild, t.PreviousImage
+	}
+	check := func() bool {
+		p, err := a.probe(ctx, "read")
+		if err != nil || p.Version != version || p.Build != build || !p.Activity.Known || p.Schema != t.Schema || p.RequiredSchema != t.Schema || p.Database != t.Before.Database || p.Mode != a.Deployment.Mode || p.OS != a.Deployment.OS || p.Architecture != a.Deployment.Architecture || !old && p.Guard != t.Schema {
+			return false
+		}
+		req, err := http.NewRequestWithContext(ctx, "GET", a.HealthURL, nil)
+		if err != nil {
+			return false
+		}
+		res, err := localHTTP.Do(req)
+		if err != nil {
+			return false
+		}
+		defer res.Body.Close()
+		var health struct {
+			Version string
+			GitHash string `json:"git_hash"`
+		}
+		if res.StatusCode != 200 || json.NewDecoder(io.LimitReader(res.Body, 65536)).Decode(&health) != nil || health.Version != version || health.GitHash != build {
+			return false
+		}
+		req, err = http.NewRequestWithContext(ctx, "GET", strings.TrimSuffix(a.HealthURL, "/health")+"/web/", nil)
+		if err != nil {
+			return false
+		}
+		res, err = localHTTP.Do(req)
+		if err != nil {
+			return false
+		}
+		defer res.Body.Close()
+		html, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+		if err != nil || res.StatusCode != 200 || !bytes.Contains(html, []byte("<html")) {
+			return false
+		}
+		return true
+	}
+	for !check() {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(2 * time.Second):
+		}
+	}
+	after, err := a.backend.inspect(ctx)
+	env := t.TargetEnv
+	if old {
+		env = t.Before.Env
+	}
+	return err == nil && after.Image == image && after.Schema == t.Schema && after.Config == t.Before.Config && after.Dependencies == t.Before.Dependencies && after.Env == env && after.Database == t.Before.Database
+}
+func (a *Agent) restore(t *Task, message string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	if !a.Deployment.Verified || t.DeploymentHash != a.deploymentHash() || t.Schema == "" || t.Before.Schema != t.Schema || t.Backup != "web-"+t.ID || a.backend.canRollback(ctx, t) != nil {
+		_ = a.save(t, "manual_recovery", message+"，无法确认部署归属、数据或配置兼容性，未执行回退，请人工恢复")
+		return
+	}
+	if a.save(t, "rolling_back", message+"，正在恢复旧版本") != nil {
+		return
+	}
+	if a.backend.rollback(ctx, t) != nil || !a.healthy(ctx, t, true) {
+		_ = a.save(t, "rollback_failed", "回滚或旧版本健康验证失败，请人工恢复")
+		return
+	}
+	_ = a.save(t, "rolled_back", message+"，旧版本和依赖已验证")
+}
+func (a *Agent) recoverInterrupted() error {
+	t := a.readTask()
+	if t == nil || !active(t.Phase) {
+		return nil
+	}
+	lock, err := a.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock(lock)
+	// 进程中断时 install 的延迟解冻不会执行。若 Compose 复用原容器，
+	// 原应用仍持有冻结租约，必须在代理恢复对外服务前主动解除。
+	defer func() {
+		if t.Phase == "failed" || t.Phase == "rolled_back" {
+			if _, err := a.probe(context.Background(), "release"); err != nil {
+				slog.Warn("中断恢复后未确认解除业务冻结，等待租约到期", "task", t.ID)
+			}
+		}
+	}()
+	if t.Phase == "installing" || t.Phase == "checking" || t.Phase == "rolling_back" {
+		a.restore(t, "代理在切换期间中断")
+		return nil
+	}
+	return a.save(t, "failed", "代理中断，尚未切换版本")
+}
+func (a *Agent) Resolve(actor, reason string) error {
+	if strings.TrimSpace(actor) == "" || strings.TrimSpace(reason) == "" {
+		return errors.New("需要处理人和恢复依据")
+	}
+	lock, err := a.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock(lock)
+	t, err := a.checkedTask()
+	if err != nil || t == nil || t.Phase != "manual_recovery" && t.Phase != "rollback_failed" {
+		return errors.New("没有可解除的恢复锁")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	probe, e := a.probe(ctx, "read")
+	site, err := a.backend.inspect(ctx)
+	if err != nil || e != nil || probe.Schema == "" || probe.Schema != site.Schema || probe.Schema != probe.RequiredSchema || !probe.Activity.Known {
+		return errors.New("恢复后数据库和服务状态未确认")
+	}
+	// 人工恢复可能使用第三个经批准的构建，按当前现场重新验证服务和前端。
+	actual := &Task{PreviousVersion: probe.Version, PreviousImage: site.Image, TaskAudit: TaskAudit{PreviousBuild: probe.Build, Before: site, Schema: site.Schema}}
+	if !a.healthy(ctx, actual, true) {
+		return errors.New("恢复后构建、前端或依赖健康检查未通过")
+	}
+	t.ResolvedBy = actor
+	t.Reason = reason
+	return a.save(t, "resolved", "运维确认恢复，当前版本 "+probe.Version)
+}
+func (a *Agent) install(t *Task, rel Release, lock *os.File) {
 	defer a.mu.Unlock()
 	defer unlock(lock)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
 	changed := false
-	step := func(phase, message string) error { return a.save(t, phase, message) }
-	fail := func(message string) {
-		if !changed {
-			_ = a.save(t, "failed", message)
-			return
+	fail := func(msg string) {
+		if changed {
+			a.restore(t, msg)
+		} else {
+			_ = a.save(t, "failed", msg)
 		}
-		_ = a.save(t, "rolling_back", message+"，正在恢复旧版本")
-		rctx, rcancel := context.WithTimeout(context.Background(), 5*time.Minute)
-		defer rcancel()
-		if err := a.rollback(rctx, t); err != nil {
-			_ = a.save(t, "rollback_failed", "自动回滚失败，请联系运维，备份编号："+t.Backup)
-			return
-		}
-		_ = a.save(t, "rolled_back", message+"，已恢复旧版本")
 	}
 	defer func() {
-		if err := recover(); err != nil {
+		if recover() != nil {
 			slog.Error("升级任务异常", "task", t.ID)
-			fail("升级任务异常中断")
+			fail("任务异常中断")
 		}
 	}()
-	if err := step("validating", "复核签名、镜像摘要和当前版本"); err != nil {
-		fail("任务记录写入失败")
+	step := func(phase, msg string) bool {
+		if a.save(t, phase, msg) != nil {
+			fail("无法保存任务阶段")
+			return false
+		}
+		return true
+	}
+	if !step("validating", "复核签名与产物摘要") {
 		return
 	}
-	dir, _ := packageDir(a.StateDir, release.ID)
+	dir, _ := packageDir(a.StateDir, rel.ID)
 	m, err := Verify(dir, a.PublicKey)
-	if err != nil {
-		fail("发布包复核失败")
+	if err != nil || !reflect.DeepEqual(m, rel.Manifest) || m.Format != 2 || m.SHA256 != t.SHA256 {
+		fail("签名清单或产物已变化")
 		return
 	}
-	if m.Version != release.Version || m.ImageID != release.ImageID {
-		fail("发布包记录与签名清单不匹配")
-		return
-	}
-	current, err := a.health()
-	if err != nil || !m.CanInstall(current) {
-		fail("当前版本不在此发布包的兼容升级范围")
-		return
-	}
-	t.PreviousVersion = current
-	old, err := a.docker(ctx, "inspect", "visionnexus-v1-visionnexus-1", "--format", "{{.Image}}")
-	if err != nil {
-		fail("读取当前应用镜像失败")
-		return
-	}
-	t.PreviousImage = strings.TrimSpace(string(old))
-	t.TargetImage = m.ImageID
-	deps, err := a.dependencies(ctx)
-	if err != nil {
-		fail("读取依赖状态失败")
-		return
-	}
-	configs, err := a.configDigests()
-	if err != nil {
-		fail("读取配置摘要失败")
-		return
-	}
-	dockerRoot, err := a.docker(ctx, "info", "--format", "{{.DockerRootDir}}")
-	var disk syscall.Statfs_t
-	if err != nil || syscall.Statfs(strings.TrimSpace(string(dockerRoot)), &disk) != nil || uint64(disk.Bavail)*uint64(disk.Bsize) < uint64(m.ImageSize*2+1<<30) {
-		fail("Docker存储空间不足或无法检查")
-		return
-	}
-	if _, err := a.run(ctx, nil, nil, "./check-storage.sh"); err != nil {
-		fail("存储检查失败")
-		return
-	}
-	if err := step("backing_up", "备份配置和数据库，校验备份可读性"); err != nil {
-		fail("任务记录写入失败")
-		return
-	}
-	if err := a.backup(ctx, t); err != nil {
-		fail("配置或数据库备份失败，未修改应用")
-		return
-	}
-	if err := atomicJSON(filepath.Join(a.Root, "backups", t.Backup, "config-digests.json"), configs); err != nil {
-		fail("保存配置摘要失败")
-		return
-	}
-	if err := step("importing", "导入已验证的应用镜像"); err != nil {
-		fail("任务记录写入失败")
-		return
-	}
-	if existing, err := a.docker(ctx, "image", "inspect", m.Image, "--format", "{{.Id}}"); err == nil {
-		if strings.TrimSpace(string(existing)) != m.ImageID {
-			fail("目标镜像标签已被其他镜像占用，禁止覆盖")
-			return
-		}
-	} else {
-		if _, err := a.docker(ctx, "load", "--input", filepath.Join(dir, "image.tar")); err != nil {
-			fail("镜像导入失败")
+	if t.PolicyVersion > 0 {
+		p, e := a.probe(ctx, "read")
+		if e != nil || !a.authorized(t, p, time.Now()) || p.Activity.Block(true) != "" {
+			_ = a.save(t, "skipped", "备份前策略、窗口或业务状态已变化")
 			return
 		}
 	}
-	data, err := a.docker(ctx, "image", "inspect", m.Image, "--format", "{{.Id}}|{{.Architecture}}|{{.Os}}")
-	if err != nil || strings.TrimSpace(string(data)) != m.ImageID+"|amd64|linux" {
-		fail("导入镜像的标识或架构不匹配")
+	if !step("backing_up", "备份配置和数据库并验证可读性") {
 		return
 	}
-	env, err := os.ReadFile(filepath.Join(a.Root, ".env"))
-	if err != nil {
-		fail("读取应用环境失败")
+	backup := func() error {
+		if a.Deployment.Backup == "sqlite" {
+			defer func() { _, _ = a.probe(context.Background(), "release") }()
+			if err := a.verifyBeforeSwitch(ctx, t, m); err != nil {
+				return err
+			}
+		}
+		return a.backend.backup(ctx, t)
+	}
+	if err := backup(); err != nil {
+		if t.PolicyVersion > 0 {
+			_ = a.save(t, "skipped", "备份或可读性验证失败，已跳过本次安装")
+		} else {
+			fail("备份或可读性验证失败")
+		}
 		return
 	}
-	before, err := os.ReadFile(filepath.Join(a.Root, "backups", t.Backup, ".env"))
-	if err != nil || string(env) != string(before) {
-		fail("环境文件在备份后发生变化，停止升级")
+	if !step("importing", "准备已验证的发布产物") {
 		return
 	}
-	tagLine := regexp.MustCompile(`(?m)^VISIONNEXUS_SERVICE_IMAGE_TAG=.*$`)
-	if len(tagLine.FindAll(env, -1)) != 1 {
-		fail("应用镜像标签配置不唯一")
+	if err := a.backend.prepare(ctx, t, m, dir); err != nil {
+		fail("准备产物失败，" + err.Error())
 		return
 	}
-	beforeSwitch, err := a.configDigests()
-	if err != nil || !sameConfig(configs, beforeSwitch) {
-		fail("配置在备份后发生变化，停止升级")
+	defer func() { _, _ = a.probe(context.Background(), "release") }()
+	if err := a.verifyBeforeSwitch(ctx, t, m); err != nil {
+		if t.PolicyVersion > 0 {
+			_ = a.save(t, "skipped", err.Error())
+		} else {
+			fail(err.Error())
+		}
 		return
 	}
-	// durable installing必须先于env切换，宿主机服务重启后才能恢复。
-	if err := step("installing", "切换应用镜像，实时预览会短暂中断"); err != nil {
-		fail("任务记录写入失败")
+	if !step("installing", "切换应用版本") {
 		return
 	}
 	changed = true
-	if err := atomicWrite(filepath.Join(a.Root, ".env"), tagLine.ReplaceAllLiteral(env, []byte("VISIONNEXUS_SERVICE_IMAGE_TAG="+m.Version))); err != nil {
-		fail("镜像标签更新失败")
+	if err := a.backend.switchVersion(ctx, t, m); err != nil {
+		fail("切换服务失败")
 		return
 	}
-	if err := a.compose(ctx); err != nil {
-		fail("应用启动失败")
+	if !step("checking", "验证构建、静态资源、数据库、媒体服务和挂载") {
 		return
 	}
-	if err := step("checking", "核对新版本健康状态及依赖服务"); err != nil {
-		fail("任务记录写入失败")
+	verify, stop := context.WithTimeout(ctx, 90*time.Second)
+	defer stop()
+	if !a.healthy(verify, t, false) {
+		fail("新版本健康检查失败")
 		return
 	}
-	v, err := a.health()
-	if err != nil || v != m.Version {
-		fail("新版本健康检查不匹配")
-		return
-	}
-	image, err := a.docker(ctx, "inspect", "visionnexus-v1-visionnexus-1", "--format", "{{.Image}}")
-	if err != nil || strings.TrimSpace(string(image)) != m.ImageID {
-		fail("运行镜像校验失败")
-		return
-	}
-	after, err := a.dependencies(ctx)
-	if err != nil || after != deps {
-		fail("依赖容器状态发生变化")
-		return
-	}
-	configAfter, err := a.configDigests()
-	if err != nil || !sameConfig(configs, configAfter) {
-		fail("升级后业务配置发生变化")
-		return
-	}
-	if err := step("succeeded", "升级完成，健康检查通过，请刷新页面加载新版本"); err != nil {
-		fail("完成记录保存失败")
-	}
-}
-
-func (a *Agent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	reply := func(status int, v any) { w.WriteHeader(status); _ = json.NewEncoder(w).Encode(v) }
-	errReply := func(status int, msg string) { reply(status, map[string]string{"msg": msg}) }
-	switch {
-	case r.Method == "GET" && r.URL.Path == "/status":
-		releases := []Release{}
-		entries, _ := os.ReadDir(filepath.Join(a.StateDir, "catalog"))
-		for _, entry := range entries {
-			if !entry.IsDir() || !idPattern.MatchString(entry.Name()) {
-				continue
-			}
-			b, err := os.ReadFile(filepath.Join(a.StateDir, "catalog", entry.Name(), "release.json"))
-			var rel Release
-			if err == nil && json.Unmarshal(b, &rel) == nil {
-				releases = append(releases, rel)
-			}
-		}
-		reply(200, map[string]any{"available": true, "source": "本平台签名发布库", "max_upload_bytes": MaxUpload, "releases": releases, "task": a.readTask()})
-	case r.Method == "POST" && r.URL.Path == "/packages":
-		if !a.mu.TryLock() {
-			errReply(409, "正在上传或安装，请稍后重试")
-			return
-		}
-		defer a.mu.Unlock()
-		if t := a.readTask(); t != nil && (active(t.Phase) || t.Phase == "rollback_failed") {
-			errReply(409, "存在未完成的升级任务")
-			return
-		}
-		if r.ContentLength <= 0 || r.ContentLength > MaxUpload {
-			errReply(413, "发布包为空或超过2GB")
-			return
-		}
-		var stat syscall.Statfs_t
-		if err := syscall.Statfs(a.StateDir, &stat); err != nil || uint64(stat.Bavail)*uint64(stat.Bsize) < uint64(MaxImage+1<<30) {
-			errReply(507, "升级磁盘至少需要7GB可用空间")
-			return
-		}
-		id := newID()
-		dir, _ := packageDir(a.StateDir, id)
-		if err := os.Mkdir(dir, 0700); err != nil {
-			errReply(500, "无法创建发布暂存目录")
-			return
-		}
-		keep := false
-		defer func() {
-			if !keep {
-				os.RemoveAll(dir)
-			}
-		}()
-		body := http.MaxBytesReader(w, r.Body, MaxUpload)
-		manifest, err := Extract(body, dir, a.PublicKey)
-		if err != nil {
-			errReply(400, err.Error())
-			return
-		}
-		rel := Release{id, manifest}
-		if err := atomicJSON(filepath.Join(dir, "release.json"), rel); err != nil {
-			errReply(500, "发布包记录保存失败")
-			return
-		}
-		keep = true
-		reply(201, rel)
-	case r.Method == "POST" && r.URL.Path == "/install":
-		if !a.mu.TryLock() {
-			errReply(409, "另一个升级任务正在执行")
-			return
-		}
-		owned := true
-		defer func() {
-			if owned {
-				a.mu.Unlock()
-			}
-		}()
-		if t := a.readTask(); t != nil && (active(t.Phase) || t.Phase == "rollback_failed") {
-			errReply(409, "存在未完成或需人工恢复的升级任务")
-			return
-		}
-		var in struct {
-			PackageID string `json:"package_id"`
-		}
-		if json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&in) != nil {
-			errReply(400, "请求无效")
-			return
-		}
-		dir, err := packageDir(a.StateDir, in.PackageID)
-		if err != nil {
-			errReply(400, "发布包不存在")
-			return
-		}
-		b, err := os.ReadFile(filepath.Join(dir, "release.json"))
-		var rel Release
-		if err != nil || json.Unmarshal(b, &rel) != nil || rel.ID != in.PackageID {
-			errReply(404, "发布包不存在")
-			return
-		}
-		current, err := a.health()
-		if err != nil || !rel.CanInstall(current) {
-			errReply(409, "当前版本不在此发布包的兼容升级范围，不能降级或重复安装")
-			return
-		}
-		lock, err := a.lock()
-		if err != nil {
-			errReply(409, "其他发布正在执行，请稍后重试")
-			return
-		}
-		t := &Task{ID: newID(), PackageID: rel.ID, Version: rel.Version, PreviousVersion: current, StartedAt: time.Now().UTC()}
-		if err := a.save(t, "queued", "升级任务已创建"); err != nil {
-			unlock(lock)
-			errReply(500, "无法保存任务")
-			return
-		}
-		owned = false
-		reply(202, t)
-		go a.install(t, rel, lock)
-	default:
-		errReply(404, "接口不存在")
-	}
+	step("succeeded", "新版本健康检查通过")
 }

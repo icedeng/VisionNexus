@@ -2,16 +2,19 @@ package main
 
 import (
 	_ "embed"
+	"encoding/json"
 	"expvar"
 	"flag"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/icedeng/VisionNexus/internal/app"
 	"github.com/icedeng/VisionNexus/internal/conf"
+	"github.com/icedeng/VisionNexus/internal/data"
 	"github.com/ixugo/goddd/pkg/system"
 )
 
@@ -56,7 +59,11 @@ import (
 // @tag.name Event
 // @tag.description AI 或业务事件查询、详情、图片访问接口。
 
+const releaseSchema = "VISIONNEXUS_SCHEMA_GUARD_V1[" + data.SchemaVersion + "]"
+
 var (
+	releaseStamp string
+	releaseInfo  = flag.Bool("release-info", false, "只读输出发布元数据")
 	//go:embed VERSION
 	defaultVersion string
 	buildVersion   string
@@ -73,6 +80,22 @@ func main() {
 	flag.Parse()
 	if buildVersion == "" {
 		buildVersion = strings.TrimSpace(defaultVersion)
+	}
+	if *releaseInfo {
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"version": buildVersion, "build": gitHash, "stamp": releaseStamp, "schema": strings.TrimSuffix(strings.TrimPrefix(releaseSchema, "VISIONNEXUS_SCHEMA_GUARD_V1["), "]"), "no_auto_migrate": true, "os": runtime.GOOS, "architecture": runtime.GOARCH})
+		return
+	}
+	if bin, err := os.Executable(); err == nil {
+		if b, e := os.ReadFile(filepath.Join(filepath.Dir(bin), "schema.guard")); e == nil {
+			if strings.TrimSpace(string(b)) != data.SchemaVersion {
+				panic("原生版本结构保护不匹配")
+			}
+			if err := os.Setenv("VISIONNEXUS_SCHEMA_GUARD", data.SchemaVersion); err != nil {
+				panic(err)
+			}
+		} else if !os.IsNotExist(e) {
+			panic(e)
+		}
 	}
 	settings := loadSettings(*configDir)
 	publishBuildInfo()

@@ -24,6 +24,7 @@ build_images() {
   esac
   cd "$root"
   make build/local GOOS=linux GOARCH="$arch" VERSION="$version"
+  CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o "build/linux_$arch/visionnexus-upgrader" ./tools/upgrade-agent
   local args=(--platform "linux/$arch" --build-arg "VERSION=$version")
   if [[ $mode == quick ]]; then
     docker build "${args[@]}" -f Dockerfile_zlm -t "visionnexus:$version" .
@@ -32,9 +33,6 @@ build_images() {
   docker build "${args[@]}" -f deployments/docker/Dockerfile.service -t "visionnexus-v1-service:$version" "build/linux_$arch"
   docker build --platform "linux/$arch" -f deployments/docker/Dockerfile.postgres -t "visionnexus-v1-postgres:$version" .
   docker build "${args[@]}" -f Dockerfile_zlm --target zlm-runtime -t "visionnexus-v1-zlm:$version" .
-  if [[ $mode == production && $arch == amd64 ]]; then
-    CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o build/linux_amd64/visionnexus-upgrader ./tools/upgrade-agent
-  fi
 }
 
 initialize() {
@@ -53,22 +51,29 @@ initialize() {
   # 独占创建。运行过的环境或初始化失败的残留目录必须人工核对，禁止覆盖。
   mkdir -m 700 "$run" || fail "运行目录无法创建或已存在，未覆盖 $run"
   cd "$run"
-  mkdir data
+  mkdir -p data upgrader/socket backups
   if [[ $mode == quick ]]; then
     cp "$root/docker-compose.yml" .
     config=data/config.toml
     printf '[http]\nport=8080\n[api]\napiDebug=0\n' >data/zlm.ini
     printf 'VISIONNEXUS_IMAGE=visionnexus:%s\n' "$version" >.env
   else
-    mkdir -p data/{configs,logs,recordings,postgres,zlm-config,fflogs} upgrader/socket backups
+    mkdir -p data/{configs,logs,recordings,postgres,zlm-config,fflogs}
     cp "$here/docker-compose.yml" .
     install -m 644 "$here/postgres-init.sh" .
     install -m 700 "$here/../scripts/check-storage.sh" .
     config=data/configs/config.toml
     printf 'VISIONNEXUS_%s_IMAGE_TAG=%s\n' SERVICE "$version" POSTGRES "$version" ZLM "$version" >.env
     printf 'VISIONNEXUS_POSTGRES_DB=vision_nexus\nVISIONNEXUS_POSTGRES_APP_USER=vision_nexus\n' >>.env
-    printf 'VISIONNEXUS_MEDIA_SDP_IP=%s\nVISIONNEXUS_UPGRADER_SOCKET=\n' "$ip" >>.env
+    printf 'VISIONNEXUS_MEDIA_SDP_IP=%s\n' "$ip" >>.env
   fi
+  printf 'VISIONNEXUS_DEPLOYMENT=%s\nVISIONNEXUS_SCHEMA_GUARD=\nVISIONNEXUS_UPGRADER_SOCKET=\n' "$mode" >>.env
+  if [[ $(uname -s) == Linux ]]; then printf 'VISIONNEXUS_UPGRADER_HOST=linux\n' >>.env; fi
+  # 初装仅生成未验收清单。实际路径、架构与绑定源在宿主机运行后只读探测。
+  local backup=postgres
+  if [[ $mode == quick ]]; then backup=sqlite; fi
+  printf '{"mode":"%s","project":"%s","service":"visionnexus","os":"linux","backup":"%s","health_url":"http://127.0.0.1:15123/health","verified":false}\n' \
+    "$mode" "$project" "$backup" >upgrader/deployment.json
   # 复用公开模板，新装默认按通道手动开启录像。
   sed -e "s/192\.0\.2\.20/$ip/g" -e "s/DefaultMode = 'always'/DefaultMode = 'none'/" \
     -e "s/Level = 'debug'/Level = 'info'/" "$root/configs/config.example.toml" >"$config"
@@ -98,6 +103,16 @@ compose() (
   for key in "${!VISIONNEXUS_@}" "${!DB_@}"; do unset "$key"; done
   docker compose -p "$project" --env-file .env -f docker-compose.yml "$@"
 )
+release_lock() {
+  if [[ $mode == production ]]; then
+    exec 9>/run/lock/visionnexus-v1-release.lock
+  elif grep -q '^VISIONNEXUS_UPGRADER_SOCKET=/' .env; then
+    exec 9>upgrader/release.lock
+  else
+    return
+  fi
+  flock -n 9 || fail '已有发布或运维操作正在执行'
+}
 case "$action" in
   check|up)
     if [[ $mode == quick ]]; then
@@ -107,25 +122,19 @@ case "$action" in
       done
     else
       ./check-storage.sh
-      if [[ $mode == production ]] && grep -q '^VISIONNEXUS_UPGRADER_SOCKET=/' .env; then
-        [[ -S upgrader/socket/agent.sock ]] || fail '请先启动签名升级代理'
-      fi
+    fi
+    if grep -q '^VISIONNEXUS_UPGRADER_SOCKET=/' .env; then
+      [[ -S upgrader/socket/agent.sock ]] || fail '请先启动签名升级代理'
     fi
     compose config --quiet
     if [[ $action == up ]]; then
-      if [[ $mode == production ]]; then
-        exec 9>/run/lock/visionnexus-v1-release.lock
-        flock -n 9 || fail '已有发布或运维操作正在执行'
-      fi
+      release_lock
       compose up -d --no-build --pull never --wait --wait-timeout 240
       compose ps
     fi ;;
   status) compose ps ;;
   logs) compose logs --tail=150 -f "${@:3}" ;;
   down)
-    if [[ $mode == production ]]; then
-      exec 9>/run/lock/visionnexus-v1-release.lock
-      flock -n 9 || fail '已有发布或运维操作正在执行'
-    fi
+    release_lock
     compose down ;;
 esac

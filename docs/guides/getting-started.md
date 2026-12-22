@@ -26,7 +26,7 @@ cd data/run
 
 服务启动后可访问 `http://127.0.0.1:15123/web/`，健康入口为 `/health`。本机二进制需要可用的媒体服务才能播放。使用外部节点时，核对媒体 API 地址、共享密钥、节点回调地址和设备可达的 SDP 地址。只开发前端时参见[管理端说明](../../admin-ui/README.md)。
 
-按需准备应用进程可执行的 `ffmpeg` 和 `ffprobe`，供实时流抓拍、事件视频取证、ONVIF 回放或部标预览使用。仓库的两个应用镜像构建文件均包含 FFmpeg。交叉构建 Windows amd64 时使用 `make build/windows`，产物为 `build/windows_amd64/visionnexus.exe` 和同目录的 `www/`。网页签名升级仅适用于 Linux amd64 生产部署。
+按需准备应用进程可执行的 `ffmpeg` 和 `ffprobe`，供实时流抓拍、事件视频取证、ONVIF 回放或部标预览使用。仓库的两个应用镜像构建文件均包含 FFmpeg。交叉构建 Windows amd64 时使用 `make build/windows`，产物为 `build/windows_amd64/visionnexus.exe` 和同目录的 `www/`。[升级中心](../deployment/upgrade.md)按部署能力提供手动维护或签名安装，启用安装前需演练并登记。
 
 ## Linux Docker 融合镜像
 

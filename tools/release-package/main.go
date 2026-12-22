@@ -18,10 +18,10 @@ import (
 	"io"
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/icedeng/VisionNexus/internal/upgrader"
 )
@@ -35,6 +35,19 @@ func main() {
 	replaces := flag.String("replaces-version", "", "仅版本编号调整时填写唯一来源版本，必须与-from一致")
 	notes := flag.String("notes", "", "更新说明")
 	out := flag.String("out", "", "输出 .visionnexus-release.tar.gz")
+	native := flag.String("native", "", "构建后的原生版本目录，含程序、www 和许可文件")
+	format := flag.Int("format", 2, "清单格式，旧代理使用 1")
+	grade := flag.String("grade", "normal", "升级等级 normal、data 或 major")
+	schemaFrom := flag.String("schema-from", "", "人工维护时指定来源结构版本，逗号分隔")
+	impact := flag.String("impact", "", "服务影响和风险")
+	catalog := flag.String("catalog", "", "复验目录下已签名包，生成手动包和通道索引")
+	renew := flag.String("renew-index", "", "从原签名发行目录续签通道索引，-out 指定全新发行目录")
+	channel := flag.String("channel", "stable", "stable 或 beta")
+	sequence := flag.Int64("sequence", 0, "签名索引递增序号")
+	expires := flag.Duration("ttl", 30*24*time.Hour, "签名索引有效期")
+	offline := flag.String("verify-package", "", "使用公钥离线复验发布包，输出已签名的清单")
+	verify := flag.String("verify-index", "", "使用公钥检查指定目录下的 index.json 和 index.sig")
+	build := flag.String("build", "", "核对构建号")
 	flag.Parse()
 	if *keyPath == "" {
 		log.Fatal("必须指定-key")
@@ -51,8 +64,28 @@ func main() {
 		fmt.Println("发布签名密钥已创建；请单独保存私钥，只向升级服务安装公钥")
 		return
 	}
-	if *image == "" || *from == "" || *out == "" {
-		log.Fatal("必须指定-image、-from、-out")
+	if *offline != "" {
+		pub, err := upgrader.ReadPublicKey(*keyPath)
+		must(err)
+		f, err := os.Open(*offline)
+		must(err)
+		defer f.Close()
+		info, err := f.Stat()
+		must(err)
+		if !info.Mode().IsRegular() || info.Size() > upgrader.MaxUpload {
+			log.Fatal("需要不超过 2 GiB 的常规文件")
+		}
+		dir, err := os.MkdirTemp("", "visionnexus-verify-*")
+		must(err)
+		defer os.RemoveAll(dir)
+		manifest, err := upgrader.Extract(f, dir, pub)
+		must(err)
+		must(json.NewEncoder(os.Stdout).Encode(manifest))
+		return
+	}
+	if *verify != "" {
+		verifyIndex(*verify, *keyPath, *channel)
+		return
 	}
 	b, err := os.ReadFile(*keyPath)
 	must(err)
@@ -66,28 +99,66 @@ func main() {
 	if !ok {
 		log.Fatal("私钥必须为Ed25519")
 	}
-	inspect, err := exec.Command("docker", "image", "inspect", *image, "--format", "{{.Id}}|{{.Architecture}}|{{.Os}}|{{index .Config.Labels \"org.opencontainers.image.version\"}}").Output()
-	must(err)
-	parts := strings.Split(strings.TrimSpace(string(inspect)), "|")
-	if len(parts) != 4 {
-		log.Fatal("镜像元数据不完整")
+	if *renew != "" {
+		renewIndex(priv, *renew, *out, *channel, *sequence, *expires)
+		return
+	}
+	if *catalog != "" {
+		signIndex(priv, *catalog, *channel, *sequence, *expires, *build)
+		return
+	}
+	if (*image == "") == (*native == "") || *out == "" || *from == "" || (*format != 1 && *format != 2) || (*format == 1 && (*native != "" || *grade != "normal" || *schemaFrom != "")) {
+		log.Fatal("请指定 -image 或 -native、-from 和 -out，并核对格式与等级")
 	}
 	dir, err := os.MkdirTemp("", "visionnexus-package-*")
 	must(err)
 	defer os.RemoveAll(dir)
 	imagePath := filepath.Join(dir, "image.tar")
-	must(exec.Command("docker", "save", "--output", imagePath, *image).Run())
-	f, err := os.Open(imagePath)
-	must(err)
-	h := sha256.New()
-	size, err := io.Copy(h, f)
-	f.Close()
-	must(err)
-	m := upgrader.Manifest{Format: 1, Product: "visionnexus-docker", Version: parts[3], Image: *image, ImageID: parts[0], Architecture: parts[1], OS: parts[2], ImageSHA256: hex.EncodeToString(h.Sum(nil)), ImageSize: size, FromVersions: strings.Split(*from, ","), Notes: *notes}
-	m.ReplacesVersion = *replaces
+	m := upgrader.Manifest{Format: *format, Product: "visionnexus-docker", FromVersions: strings.Split(*from, ","), ReplacesVersion: *replaces, Notes: *notes}
+	if *native != "" {
+		packNative(*native, imagePath, &m)
+	} else {
+		packDocker(*image, dir, imagePath, &m)
+	}
+	m.ImageSHA256, m.ImageSize = fileHash(imagePath)
+	if *format == 2 {
+		if m.Version != version() || (*build != "" && m.Build != *build) {
+			panic("产物版本或构建与发行任务不一致")
+		}
+		m.Product = "visionnexus"
+		m.KeyID = upgrader.KeyID(priv.Public().(ed25519.PublicKey))
+		m.Grade = *grade
+		m.Size = m.ImageSize
+		m.SHA256 = m.ImageSHA256
+		m.MinAgentVersion = upgrader.AgentVersion
+		m.PublishedAt = time.Now().UTC().Format(time.RFC3339)
+		m.SchemaFrom = []string{m.SchemaTo}
+		if *schemaFrom != "" {
+			m.SchemaFrom = strings.Split(*schemaFrom, ",")
+		}
+		m.RollbackCompatible = *grade == "normal"
+		m.Migration = *grade != "normal"
+		m.Impact = *impact
+		if m.Impact == "" {
+			m.Impact = "应用连接短暂中断"
+			if m.ArtifactType == "quick" {
+				m.Impact = "应用与媒体服务同时中断"
+			}
+		}
+	}
 	must(m.Validate())
+	if m.Format == 2 && m.Grade == "normal" {
+		for _, from := range m.FromVersions {
+			if !m.CanInstall(from) {
+				panic("普通更新须高于每个来源版本，重编号需单独授权")
+			}
+		}
+	}
 	body, err := json.MarshalIndent(m, "", "  ")
 	must(err)
+	if len(body) > 64<<10 {
+		panic("清单超过 64 KiB，请精简更新说明")
+	}
 	writeNew(filepath.Join(dir, "manifest.json"), body)
 	writeNew(filepath.Join(dir, "manifest.sig"), ed25519.Sign(priv, body))
 	_, err = upgrader.Verify(dir, priv.Public().(ed25519.PublicKey))
@@ -119,13 +190,13 @@ func main() {
 	info, err := os.Stat(*out)
 	must(err)
 	if info.Size() > upgrader.MaxUpload {
-		log.Fatal("压缩包超过2GB")
+		panic("压缩包超过2GB")
 	}
 	success = true
-	f, err = os.Open(*out)
+	f, err := os.Open(*out)
 	must(err)
 	defer f.Close()
-	h = sha256.New()
+	h := sha256.New()
 	_, err = io.Copy(h, f)
 	must(err)
 	fmt.Printf("%s  %s\n", hex.EncodeToString(h.Sum(nil)), *out)

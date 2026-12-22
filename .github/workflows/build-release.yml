@@ -9,6 +9,7 @@ permissions:
 
 jobs:
   build:
+    if: github.ref_name != 'channel-stable' && github.ref_name != 'channel-beta' && vars.VISIONNEXUS_SIGNED_RELEASE != 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -67,3 +68,43 @@ jobs:
             visionnexus-linux_arm64.tar.gz
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  signed-release:
+    if: github.ref_name != 'channel-stable' && github.ref_name != 'channel-beta' && vars.VISIONNEXUS_SIGNED_RELEASE == 'true'
+    runs-on: [self-hosted, visionnexus-release]
+    environment: visionnexus-release
+    concurrency:
+      group: visionnexus-signed-release
+      cancel-in-progress: false
+    env:
+      RELEASE_TARGETS: ${{ vars.RELEASE_TARGETS }}
+      RELEASE_FROM: ${{ vars.RELEASE_FROM }}
+      RELEASE_GRADE: ${{ vars.RELEASE_GRADE }}
+      RELEASE_SCHEMA_FROM: ${{ vars.RELEASE_SCHEMA_FROM }}
+      RELEASE_NOTES: ${{ github.event.release.body }}
+      RELEASE_IMPACT: ${{ vars.RELEASE_IMPACT }}
+      RELEASE_CHANNEL: ${{ github.event.release.prerelease && 'beta' || 'stable' }}
+      RELEASE_SEQUENCE: ${{ vars.RELEASE_SEQUENCE }}
+      RELEASE_DIR: ${{ vars.RELEASE_ARCHIVE }}/${{ github.sha }}
+      RELEASE_KEY: ${{ vars.RELEASE_KEY_PATH }}
+      MAC_SIGN_IDENTITY: ${{ vars.MAC_SIGN_IDENTITY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify release ref
+        run: |
+          test -n "$RELEASE_KEY" && test "$(dirname "$RELEASE_DIR")" != /
+          test "$GITHUB_REF_NAME" = "$(cat VERSION)"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Build and sign once
+        if: github.run_attempt == '1'
+        run: bash scripts/release-build.sh
+      - name: Publish or resume from retained signed assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/release-publish.py --root "$RELEASE_DIR" --key "$RELEASE_KEY.public.pem" --channel "$RELEASE_CHANNEL"
+      - name: Report incomplete distribution
+        if: failure()
+        run: echo '::error::同步未完成。核对两端状态，保留并补传同一批签名文件。'
