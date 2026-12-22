@@ -16,6 +16,8 @@ import (
 
 	"github.com/glebarez/sqlite"
 	"github.com/icedeng/VisionNexus/internal/data"
+	"github.com/icedeng/VisionNexus/internal/transport"
+	"golang.org/x/mod/semver"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
@@ -96,17 +98,32 @@ func run(ctx context.Context, path, sourceDSN string, target gorm.Dialector, che
 		return errors.New("源库没有业务表")
 	}
 	known := map[string]bool{}
-	models := data.Models()
+	// 部标表在应用启动时独立初始化，迁移时与主库共同建表、复制和校验。
+	extraModels := transport.Models()
+	models := append(data.Models(), extraModels...)
 	for _, model := range models {
 		known[model.(interface{ TableName() string }).TableName()] = true
 	}
+	sourceVersion, err := data.CheckVersion(snapshot)
+	if err != nil {
+		return err
+	}
+	retired := data.LegacyStreamTables()
 	for _, name := range tables {
+		if slices.Contains(retired, name) {
+			// 旧版尚未导入统一通道的流不能直接跳过。源库始终保持只读。
+			if semver.Compare("v"+sourceVersion, "v0.0.20") < 0 {
+				var count int64
+				if err := snapshot.Table(name).Count(&count).Error; err != nil || count != 0 {
+					return fmt.Errorf("旧表 %s 尚未确认完成通道导入，请先在同引擎副本升级", name)
+				}
+			}
+			fmt.Fprintf(out, "SKIPPED %s 已由统一通道替代\n", name)
+			continue
+		}
 		if !known[name] {
 			return fmt.Errorf("源库存在未适配表 %s，拒绝遗漏数据", name)
 		}
-	}
-	if _, err := data.CheckVersion(snapshot); err != nil {
-		return err
 	}
 	dst, closeTarget, err := open(ctx, target)
 	if err != nil {
@@ -114,7 +131,18 @@ func run(ctx context.Context, path, sourceDSN string, target gorm.Dialector, che
 	}
 	defer closeTarget()
 	copyAll := func(tx *gorm.DB) error {
-		if err := data.VerifySchema(tx); err != nil {
+		if check {
+			names, err := tableNames(tx)
+			if err != nil {
+				return err
+			}
+			for _, name := range retired {
+				if slices.Contains(names, name) {
+					return fmt.Errorf("目标库仍有已停用的旧表 %s", name)
+				}
+			}
+		}
+		if err := data.VerifySchema(tx, extraModels...); err != nil {
 			return errors.New("目标结构校验失败，请检查缺失的表、字段或索引")
 		}
 		// 按模型注册顺序先导入 events，再导入持有外键的操作、证据和报警明细。
@@ -149,7 +177,7 @@ func run(ctx context.Context, path, sourceDSN string, target gorm.Dialector, che
 		if len(existing) != 0 {
 			return errors.New("目标数据库已有表，拒绝导入，请使用独立空数据库")
 		}
-		if err := data.MigrateSchema(tx); err != nil {
+		if err := data.MigrateSchema(tx, extraModels...); err != nil {
 			return errors.New("目标建表失败，请检查数据库权限和引擎版本")
 		}
 		return nil

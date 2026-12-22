@@ -53,6 +53,7 @@ func copyTable(source, tx *gorm.DB, table string, model any, check bool, out io.
 	// 按摘要计数，重复行也必须一致。两侧均流式读取，避免保留整表内容。
 	hashes := map[string]int{}
 	count := 0
+	localRecording := tx.Name() == "sqlite" && table == "recordings"
 	for rows.Next() {
 		record, hash, err := readRow(rows, names, kinds, table)
 		if err != nil {
@@ -61,6 +62,15 @@ func copyTable(source, tx *gorm.DB, table string, model any, check bool, out io.
 		hashes[hash]++
 		count++
 		if !check {
+			// SQLite 按文本比较录像时间，写入格式要与本地录制和查询参数一致。
+			// 校验仍按 UTC 比较同一时刻。
+			if localRecording {
+				for _, name := range []string{"started_at", "ended_at"} {
+					if at, ok := record[name].(time.Time); ok {
+						record[name] = at.Local()
+					}
+				}
+			}
 			if err := tx.Table(table).Create(record).Error; err != nil {
 				return fmt.Errorf("第 %d 行写入失败，请检查字段类型、长度和唯一性", count)
 			}
@@ -133,6 +143,10 @@ func readRow(rows *sql.Rows, names []string, kinds map[string]string, sourceTabl
 	}
 	// 只转换源行，目标行按实际存储内容核对，避免旧状态被重新带回。
 	switch sourceTable {
+	case "channel_captures":
+		if url, ok := record["request_url"].(string); ok && url != "" && (record["state"] == "succeeded" || record["state"] == "failed") {
+			record["request_url"] = ""
+		}
 	case "devices", "channels":
 		if raw, ok := record["ext"].(string); ok {
 			cleaned, err := data.CleanDeviceExt(raw)

@@ -35,7 +35,7 @@ func TestRetiredAnalysisUpgrade(t *testing.T) {
 	must(db.Create(&sightcore.Binding{ChannelID: "c", SourceID: "s", Mode: "sightcore", Fence: true, Revision: 7}).Error)
 	must(db.Create(&sightcore.Binding{ChannelID: "old", SourceID: "other", Mode: "legacy_start_pending"}).Error)
 	raw := `{"enabled_ai":true,"analysis_interval":2,"zones":[],"record_mode":"ai","gb_register_call_id":"private","vendor":{"zones":[9007199254740993]}}`
-	must(db.Exec("INSERT INTO devices(id,ext) VALUES ('d',?)", []byte(raw)).Error)
+	must(db.Exec("INSERT INTO devices(id,ext,stream_mode) VALUES ('d',?,1)", []byte(raw)).Error)
 	must(db.Exec("INSERT INTO channels(id,ext) VALUES ('c','invalid')").Error)
 	if _, err := NewVersionCore(db); err == nil {
 		t.Fatal("损坏的 JSON 应阻止升级")

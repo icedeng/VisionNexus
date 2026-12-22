@@ -13,7 +13,6 @@ import (
 	"github.com/icedeng/VisionNexus/internal/core/push/store/pushdb"
 	"github.com/ixugo/goddd/domain/uniqueid"
 	"github.com/ixugo/goddd/domain/uniqueid/store/uniqueiddb"
-	"github.com/ixugo/goddd/pkg/hook"
 	"github.com/ixugo/goddd/pkg/reason"
 	"github.com/ixugo/goddd/pkg/web"
 	"gorm.io/gorm"
@@ -90,7 +89,7 @@ func TestStreamStorageLifecycle(t *testing.T) {
 	if err := pushes.Publish(ctx, start); err == nil {
 		t.Fatal("无签名推流未拒绝")
 	}
-	start.Sign = hook.MD5(start.Session + start.Secret)
+	start.Sign = pushed.PublishChannel().RTMPPublishKey(start.Secret)
 	if err := pushes.Publish(ctx, start); err != nil {
 		t.Fatal(err)
 	}
