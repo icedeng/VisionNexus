@@ -42,7 +42,7 @@ const emit = defineEmits<{ open: [id: number]; select: [id: number, checked: boo
         </div>
         <div class="event-preview-actions">
           <button type="button" class="btn btn-sm btn-primary" @click="emit('open', item.id)">查看 / 处理</button>
-          <RouterLink v-if="item.cid" class="btn btn-sm" :to="`/live?channel=${encodeURIComponent(item.cid)}`"><Play aria-hidden="true" />实时画面</RouterLink>
+          <RouterLink v-if="item.cid && item.video_path?.trim()" class="btn btn-sm" :to="`/live?channel=${encodeURIComponent(item.cid)}`"><Play aria-hidden="true" />实时画面</RouterLink>
         </div>
       </div>
     </div>

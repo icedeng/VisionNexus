@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useLeaveGuard } from '../utils/leaveGuard'
 import ListPagination from "../components/ListPagination.vue";
 import { DEFAULT_PAGE_SIZE, pageSizeFromQuery } from "../utils/pagination";
 import {
@@ -352,7 +353,7 @@ async function load() {
     size: pageSize.value,
     q: query.value,
   });
-  apps.value = (data.items || []).map(normalizeApp);
+  apps.value = (data.items || []).map(normalizeApp).sort((a,b) => Number(!!appIssue(b)) - Number(!!appIssue(a)));
   total.value = data.total;
 }
 async function loadRows() {
@@ -485,7 +486,31 @@ function toggleDevice(id: string, check: boolean) {
 function toggleMode() {
   if (form.device_access_mode === "all") chosen.value = [];
 }
+const originalApp = ref<OpenApp>();
+function appIssue(app: OpenApp) {
+  if (effectiveStatus(app) !== "enabled") return statusName(effectiveStatus(app));
+  if (!app.scopes.length || (app.device_access_mode !== "all" && !app.device_ids.length)) return "缺少授权";
+  return app.has_credential === false ? "无有效凭据" : "";
+}
+const appChanges = computed(() => {
+  const original = originalApp.value;
+  if (!original) return [];
+  const result: string[] = [];
+  function compare(label: string, before: string[], after: string[]) {
+    const added = after.filter(item => !before.includes(item));
+    const removed = before.filter(item => !after.includes(item));
+    const describe = (items: string[]) => items.slice(0, 5).map(item => scopeNames[item] || item).join("、") + (items.length > 5 ? ` 等 ${items.length} 项` : "");
+    if (added.length) result.push(`新增${label} ${describe(added)}`);
+    if (removed.length) result.push(`移除${label} ${describe(removed)}`);
+  }
+  compare("接口", original.scopes, form.scopes);
+  compare("云台动作", original.allowed_actions, form.allowed_actions);
+  if (original.device_access_mode !== form.device_access_mode) result.push(form.device_access_mode === "all" ? "开放全部设备和今后新增设备" : "收窄为指定设备");
+  if (form.device_access_mode !== "all") compare("设备", original.device_ids, chosen.value);
+  return result;
+});
 async function edit(app?: OpenApp) {
+  originalApp.value = app;
   if (blocked.value) return;
   error.value = "";
   editing.value = Boolean(app);
@@ -702,6 +727,7 @@ onBeforeUnmount(() => {
   ++routeSequence;
   ++rowsSequence;
 });
+useLeaveGuard(() => Boolean(secret.value), '一次性凭据关闭后无法再次查看。确认已保存并清除吗？', true)
 </script>
 
 <template>
@@ -815,7 +841,7 @@ onBeforeUnmount(() => {
                 <span
                   class="status"
                   :class="statusTone(effectiveStatus(app))"
-                  >{{ statusName(effectiveStatus(app)) }}</span
+                  >{{ statusName(effectiveStatus(app)) }}</span><small v-if="effectiveStatus(app) === 'enabled' && appIssue(app)" class="field-error">{{ appIssue(app) }}</small
                 >
               </td>
               <td data-label="设备访问范围">
@@ -1465,6 +1491,7 @@ onBeforeUnmount(() => {
       "
       @close="editOpen = false"
     >
+      <div v-if="appChanges.length" class="warning-box" role="status"><span>{{ appChanges.join('。') }}。保存后旧会话失效，订阅暂停，活动云台命令停止。</span></div>
       <form class="form-grid open-platform-form" @submit.prevent="save">
         <label class="form-group">
           <span class="form-label">应用名称 *</span>
@@ -1691,7 +1718,7 @@ onBeforeUnmount(() => {
     </ModalDialog>
     <ModalDialog
       :open="Boolean(secret)"
-      title="保存应用凭据"
+      protect-close title="保存应用凭据"
       description="SK 仅此一次展示。关闭后无法取回；请只保存在接入系统服务端。"
       @close="secret = null"
     >

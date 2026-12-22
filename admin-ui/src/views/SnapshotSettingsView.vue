@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useLeaveGuard } from '../utils/leaveGuard'
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { LoaderCircle, Save } from '@lucide/vue'
@@ -59,21 +60,46 @@ const advancedFields: Field[] = [
   { key: 'probe_size_bytes', label: '视频探测预算（字节）', min: 32768, max: 100000000, hint: '默认 5000000 字节。过小可能无法识别参数不完整的视频流。' },
   { key: 'jpeg_quality', label: 'JPEG 质量参数', min: 2, max: 31, hint: '默认 2；数值越小质量越高、文件通常越大。仅影响 FFmpeg 输出。' },
 ]
+const baseline = ref('')
+const dirty = computed(() => ready.value && JSON.stringify(form) !== baseline.value)
+useLeaveGuard(() => dirty.value)
+const problems = computed(() => {
+  const errors = new Map<NumericKey, string>()
+  const multi = form.ffmpeg_mode === 'multi_frame'
+  for (const field of [...executionFields, ...(multi ? multiFrameFields : []), ...advancedFields]) {
+    if (!multi && field.key === 'probe_timeout_seconds') continue
+    const value = form[field.key]
+    if (!Number.isInteger(value) || value < field.min || value > field.max) errors.set(field.key, `${field.label}需为 ${field.min}–${field.max} 的整数`)
+  }
+  if (form.ffmpeg_timeout_seconds > form.stream_timeout_seconds) errors.set('ffmpeg_timeout_seconds', '取帧超时不能超过取流总超时')
+  if (multi && form.probe_timeout_seconds > form.stream_timeout_seconds) errors.set('probe_timeout_seconds', '探测超时不能超过取流总超时')
+  if (form.rtsp_timeout_seconds > form.ffmpeg_timeout_seconds) errors.set('rtsp_timeout_seconds', 'RTSP 超时不能超过取帧超时')
+  return errors
+})
+function locate() {
+  const input = document.getElementById(`capture-${problems.value.keys().next().value}`)
+  const details = input?.closest('details')
+  if (details) details.open = true
+  input?.focus()
+}
 async function load() {
   loading.value = true
   try {
     Object.assign(form, await store.load())
+    baseline.value = JSON.stringify(form)
     ready.value = true
     error.value = ''
   } catch (cause) { error.value = errorMessage(cause, '抓拍配置读取失败') }
   finally { loading.value = false }
 }
 async function save() {
+  if (problems.value.size) return locate()
   saving.value = true
   error.value = ''
   try {
     const { data } = await api.updateSnapshotConfig(form)
     Object.assign(form, data)
+    baseline.value = JSON.stringify(form)
     store.apply(data)
     ui.toast('抓拍配置已保存')
   } catch (cause) { error.value = errorMessage(cause, '抓拍配置保存失败') }
@@ -87,7 +113,7 @@ onMounted(load)
     <div class="page-head"><div><h1 class="page-title">抓拍设置</h1><p class="page-desc">配置任务调度、取帧策略和结果查询，查看所有通道保存的抓拍图片。</p></div></div>
     <div class="card snapshot-workbench">
       <div class="resource-detail-nav snapshot-tabs" role="tablist" aria-label="抓拍管理">
-        <button v-for="(tab, index) in tabs" :id="`snapshot-tab-${tab.id}`" :key="tab.id" type="button" role="tab" :class="{ active: activeTab === tab.id }" :aria-selected="activeTab === tab.id" :aria-controls="`snapshot-panel-${tab.id}`" :tabindex="activeTab === tab.id ? 0 : -1" @click="selectTab(tab.id)" @keydown="onTabKeydown($event, index)">{{ tab.label }}</button>
+        <button v-for="(tab, index) in tabs" :id="`snapshot-tab-${tab.id}`" :key="tab.id" type="button" role="tab" :class="{ active: activeTab === tab.id }" :aria-selected="activeTab === tab.id" :aria-controls="`snapshot-panel-${tab.id}`" :tabindex="activeTab === tab.id ? 0 : -1" @click="selectTab(tab.id)" @keydown="onTabKeydown($event, index)">{{ tab.label }}<span v-if="tab.id === 'settings' && problems.size" class="field-error"> · {{ problems.size }} 项错误</span><span v-else-if="tab.id === 'settings' && dirty"> · 未保存</span></button>
       </div>
     <section v-show="activeTab === 'settings'" id="snapshot-panel-settings" class="snapshot-panel capture-settings" role="tabpanel" aria-labelledby="snapshot-tab-settings" tabindex="0">
       <p v-if="error" class="warning-box" role="alert">{{ error }} <button v-if="!ready" class="btn btn-sm" type="button" :disabled="loading" @click="load">重试</button></p>
@@ -102,7 +128,7 @@ onMounted(load)
             <p id="capture-dispatch-help" class="field-note">默认关闭，等待下一轮扫描。开启后立即通知执行，扫描周期仍用于兜底；并发已满时继续排队。</p>
           </div>
           <div class="snapshot-field-grid">
-            <label v-for="field in executionFields" :key="field.key" class="form-group"><span class="form-label">{{ field.label }}</span><input v-model.number="form[field.key]" class="input plain" type="number" :min="field.min" :max="field.max" step="1" required :aria-describedby="`capture-${field.key}-help`" /><small :id="`capture-${field.key}-help`">{{ field.hint }}</small></label>
+            <label v-for="field in executionFields" :key="field.key" class="form-group"><span class="form-label">{{ field.label }}</span><input v-model.number="form[field.key]" :id="`capture-${field.key}`" :aria-invalid="problems.has(field.key)" class="input plain" type="number" :min="field.min" :max="field.max" step="1" required :aria-describedby="`capture-${field.key}-help`" /><small :id="`capture-${field.key}-help`" :class="{ 'field-error': problems.has(field.key) }">{{ problems.get(field.key) || field.hint }}</small></label>
           </div>
         </fieldset>
         <fieldset :disabled="!ready || loading || saving">
@@ -110,7 +136,7 @@ onMounted(load)
           <p class="section-description">支持抓拍上传的国标设备优先回传图片。设备拒绝抓拍或超时后，平台会按以下设置取帧一次。</p>
           <label class="form-group mode-field"><span class="form-label">FFmpeg 取帧模式</span><select v-model="form.ffmpeg_mode" class="select" aria-describedby="capture-mode-help"><option value="multi_frame">多帧兼容模式（默认）</option><option value="single_frame">单帧快速模式</option></select><small id="capture-mode-help">{{ form.ffmpeg_mode === 'multi_frame' ? '沿用原多帧处理：先探测视频流，再跳过起始帧并采样候选图片，耗时相对较长。' : '只协商视频，以单线程解码取首帧，不预先运行 ffprobe；速度受设备起流、关键帧和网络状态影响。' }}</small></label>
           <div v-if="form.ffmpeg_mode === 'multi_frame'" class="snapshot-field-grid">
-            <label v-for="field in multiFrameFields" :key="field.key" class="form-group"><span class="form-label">{{ field.label }}</span><input v-model.number="form[field.key]" class="input plain" type="number" :min="field.min" :max="field.max" step="1" required :aria-describedby="`capture-${field.key}-help`" /><small :id="`capture-${field.key}-help`">{{ field.hint }}</small></label>
+            <label v-for="field in multiFrameFields" :key="field.key" class="form-group"><span class="form-label">{{ field.label }}</span><input v-model.number="form[field.key]" :id="`capture-${field.key}`" :aria-invalid="problems.has(field.key)" class="input plain" type="number" :min="field.min" :max="field.max" step="1" required :aria-describedby="`capture-${field.key}-help`" /><small :id="`capture-${field.key}-help`" :class="{ 'field-error': problems.has(field.key) }">{{ problems.get(field.key) || field.hint }}</small></label>
           </div>
         </fieldset>
         </div>
@@ -120,11 +146,11 @@ onMounted(load)
             <legend class="sr-only">超时、探测与图片质量</legend>
             <p class="section-description">弱网下可按实际耗时调整等待预算。缩短超时或减小探测预算，可能降低抓拍成功率；持续断流仍可能失败。</p>
             <div class="snapshot-field-grid">
-              <label v-for="field in advancedFields" :key="field.key" class="form-group"><span class="form-label">{{ field.label }}</span><input v-model.number="form[field.key]" class="input plain" type="number" :min="field.min" :max="field.max" step="1" required :disabled="field.key === 'probe_timeout_seconds' && form.ffmpeg_mode !== 'multi_frame'" :title="field.key === 'probe_timeout_seconds' && form.ffmpeg_mode !== 'multi_frame' ? '单帧模式不运行 ffprobe' : undefined" :aria-describedby="`capture-${field.key}-help`" /><small :id="`capture-${field.key}-help`">{{ field.hint }}</small></label>
+              <label v-for="field in advancedFields" :key="field.key" class="form-group"><span class="form-label">{{ field.label }}</span><input v-model.number="form[field.key]" :id="`capture-${field.key}`" :aria-invalid="problems.has(field.key)" class="input plain" type="number" :min="field.min" :max="field.max" step="1" required :disabled="field.key === 'probe_timeout_seconds' && form.ffmpeg_mode !== 'multi_frame'" :title="field.key === 'probe_timeout_seconds' && form.ffmpeg_mode !== 'multi_frame' ? '单帧模式不运行 ffprobe' : undefined" :aria-describedby="`capture-${field.key}-help`" /><small :id="`capture-${field.key}-help`" :class="{ 'field-error': problems.has(field.key) }">{{ problems.get(field.key) || field.hint }}</small></label>
             </div>
           </fieldset>
         </details>
-        <div class="capture-settings-footer"><p>保存到当前节点配置文件，无需重启。执行参数用于后续任务；扫描和本管理端轮询立即更新。定时计划在各通道中配置。</p><button class="btn btn-primary" type="submit" :disabled="!ready || loading || saving"><LoaderCircle v-if="loading || saving" class="animate-spin" aria-hidden="true" /><Save v-else aria-hidden="true" />{{ saving ? '保存中' : '保存配置' }}</button></div>
+        <div class="capture-settings-footer"><button v-if="problems.size" type="button" class="form-problem" @click="locate">{{ problems.size }} 项错误 · {{ problems.values().next().value }}，点击定位</button><span v-else-if="error && ready" class="field-error" role="alert">{{ error }}</span><p>保存到当前节点配置文件，无需重启。执行参数用于后续任务；扫描和本管理端轮询立即更新。定时计划在各通道中配置。</p><button class="btn btn-primary" type="submit" :disabled="problems.size > 0 || !ready || loading || saving"><LoaderCircle v-if="loading || saving" class="animate-spin" aria-hidden="true" /><Save v-else aria-hidden="true" />{{ saving ? '保存中' : '保存配置' }}</button></div>
       </form>
     </section>
     <section v-show="activeTab === 'history'" id="snapshot-panel-history" class="snapshot-panel snapshot-history" role="tabpanel" aria-labelledby="snapshot-tab-history" tabindex="0"><SnapshotWorkspace v-if="historyVisited" /></section>

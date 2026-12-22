@@ -8,6 +8,7 @@ const { outputText } = ts.transpileModule(
 );
 const {
   calendarCells,
+  eventSegments,
   recordingDateRange,
   recordingMediaPath,
   recordingTime,
@@ -25,14 +26,15 @@ test("完整月历保留月份边界，周一起始，支持闰年和跨年", ()
   assert.ok(calendarCells("2026-12").includes("2026-12-31"));
   assert.equal(calendarCells("2027-01").filter(Boolean).length, 31);
 });
-test("日期范围按本地自然日/月，包含末毫秒且不越界", () => {
+test("平台录像按本地自然日或月查询，相邻区间共用零点边界", () => {
   const day = recordingDateRange("2026-11-03");
   assert.equal(new Date(day.start_ms).getHours(), 0);
-  assert.equal(localDateInput(new Date(day.end_ms)), "2026-11-03");
+  assert.equal(localDateInput(new Date(day.end_ms - 1)), "2026-11-03");
+  assert.equal(day.end_ms, recordingDateRange("2026-11-04").start_ms);
   const month = recordingDateRange("2026-12", true);
   assert.equal(localDateInput(new Date(month.start_ms)), "2026-12-01");
-  assert.equal(localDateInput(new Date(month.end_ms)), "2026-12-31");
-  assert.equal(localDateInput(new Date(month.end_ms + 1)), "2027-01-01");
+  assert.equal(localDateInput(new Date(month.end_ms - 1)), "2026-12-31");
+  assert.equal(month.end_ms, recordingDateRange("2027-01", true).start_ms);
   assert.equal(
     recordingTime("2026-11-03 14:39:19"),
     new Date(2026, 10, 3, 14, 39, 19).getTime()
@@ -52,4 +54,13 @@ test("回放编码原始文件路径，拒绝目录穿越和外部地址", () =>
     "rtp\\file.mp4",
   ])
     assert.throws(() => recordingMediaPath(path));
+});
+
+test("事件匹配忽略已删除片段，边界归入下一段并按时间寻找前后最近录像", () => {
+  const left = { start_ms: 10, end_ms: 20 }, right = { start_ms: 20, end_ms: 30 };
+  assert.equal(eventSegments([left, right], 20).match, right);
+  const gap = eventSegments([{ start_ms: 50, end_ms: 60 }, { ...right, delete_flag: true }, left, { start_ms: 40, end_ms: 45 }], 24);
+  assert.equal(gap.match, undefined);
+  assert.equal(gap.before, left);
+  assert.equal(gap.after.start_ms, 40);
 });

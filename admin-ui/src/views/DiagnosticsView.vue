@@ -30,6 +30,7 @@ const devicesLoading = ref(false);
 const loading = ref(false);
 const running = ref(false);
 const loadError = ref("");
+const targetError = ref("");
 const metrics = ref<GbMetrics>({});
 const metricsAvailable = ref(false);
 const lastResult = ref("尚未在本次会话执行探测");
@@ -38,8 +39,7 @@ let deviceSearchTimer: number | undefined;
 let deviceLoadSequence = 0;
 const selected = computed(
   () =>
-    devices.value.find((item) => item.id === selectedId.value) ||
-    devices.value[0]
+    devices.value.find((item) => item.id === selectedId.value)
 );
 const capabilityDefinitions = [
   ["BasicParam 查询", "2014+", "config_query"],
@@ -153,7 +153,7 @@ async function loadDevicePage(requestedPage = 1) {
     devicePage.value = requestedPage;
     deviceTotal.value = Number(data?.total ?? devices.value.length);
     if (!devices.value.some((item) => item.id === selectedId.value)) {
-      selectedId.value = devices.value[0]?.id || "";
+      selectedId.value = "";
     }
   } catch (cause) {
     if (sequence === deviceLoadSequence) loadError.value = errorMessage(cause, "诊断设备加载失败");
@@ -162,8 +162,16 @@ async function loadDevicePage(requestedPage = 1) {
   }
 }
 
+let loadSequence = 0;
 async function load() {
+  const sequence = ++loadSequence;
+  ++deviceLoadSequence;
+  window.clearTimeout(deviceSearchTimer);
+  devicesLoading.value = false;
+  const routeId = String(route.query.device || "");
   loading.value = true;
+  selectedId.value = "";
+  targetError.value = "";
   loadError.value = "";
   metrics.value = {};
   metricsAvailable.value = false;
@@ -172,23 +180,26 @@ async function load() {
       api.devices({ type: "GB28181", page: 1, size: devicePageSize.value }),
       api.gbMetrics(),
     ]);
+    if (sequence !== loadSequence) return;
     if (deviceResult.status === "rejected") throw deviceResult.reason;
     const initialItems = deviceResult.value.data?.items || [];
     devices.value = initialItems.filter(isGbDevice);
     devicePage.value = 1;
     deviceTotal.value = Number(deviceResult.value.data?.total ?? initialItems.length);
-    const routeId = String(route.query.device || "");
+
     if (routeId && !devices.value.some((item) => item.id === routeId)) {
       try {
         const { data } = await api.device(routeId);
-        if (isGbDevice(data)) devices.value = [data, ...devices.value];
-      } catch {
-        // 路由指定设备可能已删除，回退到首个可用设备。
+        if (sequence !== loadSequence) return;
+        if (data.id === routeId && isGbDevice(data)) devices.value = [data, ...devices.value];
+      } catch (cause) {
+        if (sequence !== loadSequence) return;
+        targetError.value = errorMessage(cause, "设备不存在或暂时不可用");
       }
     }
-    selectedId.value = devices.value.some((item) => item.id === routeId)
-      ? routeId
-      : devices.value[0]?.id || "";
+    if (routeId && !devices.value.some(item => item.id === routeId)) {
+      targetError.value = `无法定位设备 ${routeId}，${targetError.value || "请核对设备协议"}。请重试或手动选择。`;
+    } else selectedId.value = routeId || devices.value[0]?.id || "";
     if (metricsResult.status === "fulfilled") {
       metrics.value = metricsResult.value.data;
       metricsAvailable.value = true;
@@ -199,30 +210,35 @@ async function load() {
       )}`;
     }
   } catch (cause) {
-    loadError.value = errorMessage(cause, "诊断数据加载失败");
+    if (sequence !== loadSequence) return;
+    loadError.value = `${routeId ? `无法读取设备 ${routeId}。` : ""}${errorMessage(cause, "诊断数据加载失败")}`;
   } finally {
-    loading.value = false;
+    if (sequence === loadSequence) loading.value = false;
   }
 }
 
 async function run() {
-  if (!selected.value) return;
+  if (!selected.value?.is_online || running.value || loading.value || devicesLoading.value) return;
+  const target = selected.value.id;
   running.value = true;
   try {
-    await api.optionsProbe(selected.value.id);
-    const { data } = await api.devicePtzProbe(selected.value.id, {
+    await api.optionsProbe(target);
+    if (target !== selectedId.value) return;
+    const { data } = await api.devicePtzProbe(target, {
       action: "stop",
       speed: 30,
       timeout: 5,
     });
+    if (target !== selectedId.value) return;
     lastResult.value = `OPTIONS 成功；PTZ ${String(
       (data as { success_count?: number }).success_count ?? "—"
     )} 路通过`;
     ui.toast("OPTIONS 与 PTZ 能力探测已完成");
-    const { data: refreshed } = await api.device(selected.value.id);
+    const { data: refreshed } = await api.device(target);
     const index = devices.value.findIndex((item) => item.id === refreshed.id);
     if (index >= 0) devices.value[index] = refreshed;
   } catch (cause) {
+    if (target !== selectedId.value) return;
     lastResult.value = errorMessage(cause, "探测失败");
     ui.toast(lastResult.value);
   } finally {
@@ -230,8 +246,12 @@ async function run() {
   }
 }
 
-watch(selectedId, () => { lastResult.value = "尚未在本次会话执行探测"; });
+watch(() => route.query.device, load);
+watch(selectedId, () => { if (selectedId.value) targetError.value = ""; lastResult.value = "尚未在本次会话执行探测"; });
 watch(deviceQuery, () => {
+  ++deviceLoadSequence;
+  selectedId.value = "";
+  devicesLoading.value = true;
   window.clearTimeout(deviceSearchTimer);
   deviceSearchTimer = window.setTimeout(() => {
     loadError.value = "";
@@ -239,7 +259,7 @@ watch(deviceQuery, () => {
   }, 350);
 });
 onMounted(load);
-onBeforeUnmount(() => window.clearTimeout(deviceSearchTimer));
+onBeforeUnmount(() => { ++loadSequence; ++deviceLoadSequence; selectedId.value = ""; window.clearTimeout(deviceSearchTimer); });
 </script>
 
 <template>
@@ -253,9 +273,10 @@ onBeforeUnmount(() => window.clearTimeout(deviceSearchTimer));
       </div>
       <div class="head-actions">
         <RouterLink class="btn" to="/gb28181-capabilities"><ShieldCheck />四版本能力</RouterLink>
+        <span v-if="selected" class="section-note">{{ selected.name || selected.id }} · OPTIONS 与云台停止指令探测</span>
         <button
             class="btn btn-primary"
-            :disabled="running || devicesLoading || !selected || !selected.is_online"
+            :disabled="running || loading || devicesLoading || !selected || !selected.is_online"
             :title="selected && !selected.is_online ? '设备离线时无法执行能力探测' : undefined"
         @click="run"
       >
@@ -265,6 +286,7 @@ onBeforeUnmount(() => window.clearTimeout(deviceSearchTimer));
       </button>
       </div>
     </header>
+    <div v-if="targetError" class="warning-box mb-4" role="alert">{{ targetError }}<button class="btn btn-sm" @click="load">重试</button></div>
     <div v-if="loadError" class="warning-box mb-4" role="alert">
       <ShieldAlert /><span>{{ loadError }}</span
       ><button class="btn btn-sm ml-auto" @click="load">重试</button>
@@ -281,10 +303,11 @@ onBeforeUnmount(() => window.clearTimeout(deviceSearchTimer));
         /></label>
         <select
             v-model="selectedId"
-            :disabled="running || devicesLoading"
+            :disabled="running || loading || devicesLoading"
             class="select"
             aria-label="选择诊断设备"
           >
+            <option value="" disabled>请选择诊断设备</option>
             <option v-for="item in devices" :key="item.id" :value="item.id">
               {{ item.name || item.device_id || item.id }}
             </option>
@@ -298,7 +321,7 @@ onBeforeUnmount(() => window.clearTimeout(deviceSearchTimer));
         ><span
           class="status"
           :class="selected?.is_online ? 'online' : 'offline'"
-          >{{ selected?.is_online ? "设备在线" : "设备离线" }}</span
+          >{{ !selected ? "未选择设备" : selected.is_online ? "设备在线" : "设备离线" }}</span
         ><span class="toolbar-spacer" /><span class="section-note" aria-live="polite">{{
           lastResult
         }}</span>
@@ -308,7 +331,7 @@ onBeforeUnmount(() => window.clearTimeout(deviceSearchTimer));
         <LoaderCircle class="mx-auto mb-2 animate-spin" />正在加载设备档案…
       </div>
       <div v-else-if="!devices.length" class="empty-state">
-        当前环境没有 GB28181 设备。
+        {{ deviceQuery ? "没有匹配的国标设备，请调整关键词。" : "当前环境没有 GB28181 设备。" }}
       </div>
     </section>
     <section class="grid four-col mb-4">
@@ -364,15 +387,6 @@ onBeforeUnmount(() => window.clearTimeout(deviceSearchTimer));
           {{ metricsAvailable ? `${metrics.annex_g_inbound_requests || 0} 请求 · ${metrics.annex_g_inbound_rejected || 0} 拒绝 · ${metrics.annex_g_inbound_rate_limited || 0} 限流 · ${metrics.annex_g_business_failures || 0} 业务失败 · ${metrics.annex_g_pending || 0} 在途` : "指标暂不可用" }}
         </p>
       </article>
-    </section>
-    <section class="card card-pad verification-gates mb-4">
-      <div class="card-head"><div><h2 class="card-title">生产验收阶段门</h2><p class="card-sub">自动化证据之外，以下项目必须在目标环境留存真实结果。</p></div><ShieldAlert /></div>
-      <div class="gate-grid">
-        <div><span class="protocol-tag amber">媒体</span><strong>RTP / RTCP 抓包</strong><small>四版本 UDP、2016/2022 TCP、SSRC 与来源地址隔离。</small><RouterLink to="/media-servers">查看媒体边界</RouterLink></div>
-        <div><span class="protocol-tag amber">级联</span><strong>真实上下级与三级路径</strong><small>注册、订阅、查询、控制、媒体与报警全链路。</small><RouterLink to="/sip-settings#upstreams">查看上级配置</RouterLink></div>
-        <div><span class="protocol-tag amber">安全</span><strong>证书与信令摘要</strong><small>真实 CA/CRL、Date + Note 算法、编码与独立 seed。</small><RouterLink to="/sip-settings#security">查看安全配置</RouterLink></div>
-        <div><span class="protocol-tag amber">外部系统</span><strong>附录 G 互通与性能</strong><small>接处警、卡口、城市信息系统以及限流和审计。</small><RouterLink to="/gb28181-capabilities">查看业务审计</RouterLink></div>
-      </div>
     </section>
     <section class="grid equal-col diagnostics-comparison">
       <article class="card table-card">
@@ -477,6 +491,15 @@ onBeforeUnmount(() => window.clearTimeout(deviceSearchTimer));
         </dl>
       </article>
     </section>
+    <details class="card card-pad verification-gates mt-4"><summary>生产验收说明</summary>
+      <div class="card-head"><div><h2 class="card-title">生产验收阶段门</h2><p class="card-sub">自动化证据之外，以下项目必须在目标环境留存真实结果。</p></div><ShieldAlert /></div>
+      <div class="gate-grid">
+        <div><span class="protocol-tag amber">媒体</span><strong>RTP / RTCP 抓包</strong><small>四版本 UDP、2016/2022 TCP、SSRC 与来源地址隔离。</small><RouterLink to="/media-servers">查看媒体边界</RouterLink></div>
+        <div><span class="protocol-tag amber">级联</span><strong>真实上下级与三级路径</strong><small>注册、订阅、查询、控制、媒体与报警全链路。</small><RouterLink to="/sip-settings#upstreams">查看上级配置</RouterLink></div>
+        <div><span class="protocol-tag amber">安全</span><strong>证书与信令摘要</strong><small>真实 CA/CRL、Date + Note 算法、编码与独立 seed。</small><RouterLink to="/sip-settings#security">查看安全配置</RouterLink></div>
+        <div><span class="protocol-tag amber">外部系统</span><strong>附录 G 互通与性能</strong><small>接处警、卡口、城市信息系统以及限流和审计。</small><RouterLink to="/gb28181-capabilities">查看业务审计</RouterLink></div>
+      </div>
+    </details>
   </main>
 </template>
 

@@ -49,6 +49,14 @@ const canInstall = (release: Release) => {
   }
   return false;
 };
+function installLabel(release: Release) {
+  const current = health.value.version;
+  if (canInstall(release)) return '可安装';
+  if (!current) return '尚未读取当前版本';
+  if (release.version === current) return '当前版本';
+  if (!release.from_versions.includes(current)) return `不支持从 ${current} 升级`;
+  return '目标版本未高于当前版本';
+}
 const phaseText: Record<string, string> = { queued: '等待执行', validating: '校验', backing_up: '备份', importing: '准备镜像', installing: '安装', checking: '健康检查', rolling_back: '正在回滚', succeeded: '升级成功', rolled_back: '已回滚', rollback_failed: '需人工恢复', failed: '安装前失败' };
 let timer: ReturnType<typeof setTimeout> | undefined;
 let disposed = false;
@@ -154,7 +162,7 @@ onBeforeUnmount(() => { disposed = true; if (timer) clearTimeout(timer); uploadA
         <label v-for="release in releases" :key="release.id" class="upgrade-release" :class="{ selected: selected === release.id }">
           <input v-model="selected" type="radio" name="release" :value="release.id" :disabled="blocked || starting || uploading" />
           <span><strong>{{ release.version }}</strong><small>{{ release.notes || '未提供更新说明。' }}</small><small>兼容来源：{{ release.from_versions.join('、') }} · linux/{{ release.architecture }}</small><small v-if="release.replaces_version">版本编号调整：{{ release.replaces_version }} → {{ release.version }}</small></span>
-          <span class="status" :class="canInstall(release) ? 'online' : ''">{{ canInstall(release) ? '可安装' : release.version === health.version ? '当前版本' : '不适用' }}</span>
+          <span class="status" :class="canInstall(release) ? 'online' : ''">{{ installLabel(release) }}</span>
         </label>
       </div>
       <div class="upgrade-install-bar"><span class="card-sub">安装前自动备份配置和数据库。切换期间页面会自动重连。</span><button class="btn btn-primary" :disabled="!chosen || !canInstall(chosen) || blocked || uploading || starting || !!unavailable" @click="confirming = false; confirmOpen = true">{{ busy ? '升级执行中' : '安装所选版本' }}</button></div>

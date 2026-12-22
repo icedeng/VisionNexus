@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useLeaveGuard } from '../utils/leaveGuard'
 import { computed, reactive, watch } from 'vue'
 import {
   AudioLines,
@@ -11,7 +12,6 @@ import {
   RotateCcw,
   Save,
   Settings2,
-  SlidersHorizontal,
   Stamp,
 } from '@lucide/vue'
 import {
@@ -47,18 +47,31 @@ const advancedOptionsValid = computed(() =>
   isEasyPlayerAdvancedOptions(form.advancedOptions)
 )
 const posterUrlValid = computed(() => isEasyPlayerPosterUrl(form.posterUrl))
-const canSave = computed(() =>
-  advancedOptionsValid.value &&
-  posterUrlValid.value &&
-  form.bufferTime >= 0 && form.bufferTime <= 30 &&
-  form.loadTimeOut >= 1 && form.loadTimeOut <= 120 &&
-  form.loadTimeReplay >= -1 && form.loadTimeReplay <= 99 &&
-  form.watermark.fontSize >= 10 && form.watermark.fontSize <= 48 &&
-  form.watermark.opacity >= 0.05 && form.watermark.opacity <= 1 &&
-  form.fullscreenWatermark.fontSize >= 10 && form.fullscreenWatermark.fontSize <= 48 &&
-  form.fullscreenWatermark.opacity >= 0.05 && form.fullscreenWatermark.opacity <= 0.8 &&
-  form.fullscreenWatermark.angle >= -60 && form.fullscreenWatermark.angle <= 60
-)
+const dirty = computed(() => JSON.stringify(form) !== JSON.stringify(playerSettings.settings))
+useLeaveGuard(() => dirty.value)
+const problems = computed(() => {
+  const errors = new Map<string, string>()
+  function check(id: string, label: string, value: number, min: number, max: number, step = 1) {
+    if (!Number.isFinite(value) || value < min || value > max || Math.abs(value / step - Math.round(value / step)) > 1e-6)
+      errors.set(id, `${label}需为 ${min}–${max}，步长 ${step}`)
+  }
+  check('bufferTime', '缓冲时间', form.bufferTime, 0, 30, 0.1)
+  check('loadTimeOut', '加载超时', form.loadTimeOut, 1, 120)
+  check('loadTimeReplay', '重试次数', form.loadTimeReplay, -1, 99)
+  if (!posterUrlValid.value) errors.set('posterUrl', '请检查封面地址')
+  for (const key of ['watermark', 'fullscreenWatermark'] as const) {
+    const value = form[key], full = key === 'fullscreenWatermark'
+    if (!value.enabled) continue
+    const label = full ? '全屏水印' : '常规水印'
+    check(`${key}.fontSize`, `${label}字号`, value.fontSize, 10, 48)
+    check(`${key}.opacity`, `${label}不透明度`, value.opacity, 0.05, full ? 0.8 : 1, 0.05)
+  }
+  if (form.fullscreenWatermark.enabled) check('fullscreenWatermark.angle', '水印角度', form.fullscreenWatermark.angle, -60, 60)
+  if (!advancedOptionsValid.value) errors.set('advancedOptions', '请检查高级 JSON 参数')
+  return errors
+})
+const canSave = computed(() => !problems.value.size)
+function locate() { document.getElementById(`player-${problems.value.keys().next().value}`)?.focus() }
 
 function syncForm() {
   Object.assign(form, cloneEasyPlayerSettings(playerSettings.settings))
@@ -93,6 +106,7 @@ watch(() => playerSettings.revision, syncForm)
         <p class="page-desc">配置 EasyPlayer 的协议优先级、解码、缓冲、封面与水印。保存后当前浏览器中新建或重载的播放器立即采用这些参数。</p>
       </div>
       <div class="head-actions">
+        <button v-if="!canSave" type="button" class="form-problem" @click="locate">{{ problems.size }} 项错误 · {{ problems.values().next().value }}，点击定位</button><span v-else-if="dirty" role="status">本浏览器有尚未应用的修改</span>
         <button class="btn" type="button" @click="restoreDefaults"><RotateCcw />恢复默认</button>
         <button class="btn btn-primary" type="button" :disabled="!canSave" @click="save"><Save />保存并应用</button>
       </div>
@@ -132,17 +146,17 @@ watch(() => playerSettings.revision, syncForm)
           </label>
           <label class="form-group">
             <span class="form-label">最小缓冲（秒）</span>
-            <input v-model.number="form.bufferTime" class="input plain w-full" type="number" min="0" max="30" step="0.1" />
+            <input v-model.number="form.bufferTime" id="player-bufferTime" class="input plain w-full" type="number" min="0" max="30" step="0.1" />
             <span class="form-help">数值越低延迟越小，但弱网更容易卡顿。</span>
           </label>
           <label class="form-group">
             <span class="form-label">加载超时（秒）</span>
-            <input v-model.number="form.loadTimeOut" class="input plain w-full" type="number" min="1" max="120" step="1" />
+            <input v-model.number="form.loadTimeOut" id="player-loadTimeOut" class="input plain w-full" type="number" min="1" max="120" step="1" />
             <span class="form-help">超时后播放器会按重连次数自动恢复。</span>
           </label>
           <label class="form-group">
             <span class="form-label">超时重连次数</span>
-            <input v-model.number="form.loadTimeReplay" class="input plain w-full" type="number" min="-1" max="99" step="1" />
+            <input v-model.number="form.loadTimeReplay" id="player-loadTimeReplay" class="input plain w-full" type="number" min="-1" max="99" step="1" />
             <span class="form-help"><code>-1</code> 表示持续重连。</span>
           </label>
           <div class="player-settings-summary" aria-label="当前播放策略摘要">
@@ -161,7 +175,7 @@ watch(() => playerSettings.revision, syncForm)
         <div class="player-appearance-grid">
           <label class="form-group player-appearance-cover">
             <span class="form-label">默认封面地址</span>
-            <input v-model.trim="form.posterUrl" class="input plain w-full" type="text" inputmode="url" maxlength="2048" placeholder="https://example.com/player-cover.jpg" :aria-invalid="!posterUrlValid" />
+            <input v-model.trim="form.posterUrl" id="player-posterUrl" class="input plain w-full" type="text" inputmode="url" maxlength="2048" placeholder="https://example.com/player-cover.jpg" :aria-invalid="!posterUrlValid" />
             <span class="form-help">可填写 HTTP(S) 或以 <code>/</code> 开头的同源静态路径；留空则不展示默认封面。</span>
             <span v-if="!posterUrlValid" class="player-field-error" role="alert"><CircleAlert />默认封面仅支持 HTTP(S) 地址或同源绝对路径。</span>
           </label>
@@ -206,8 +220,8 @@ watch(() => playerSettings.revision, syncForm)
               <label class="form-group player-watermark-wide"><span class="form-label">水印文字</span><input v-model.trim="form.watermark.text" class="input plain w-full" type="text" maxlength="100" placeholder="例如：视枢 VisionNexus" :disabled="!form.watermark.enabled" /></label>
               <label class="form-group"><span class="form-label">位置</span><select v-model="form.watermark.position" class="input plain w-full" :disabled="!form.watermark.enabled"><option value="top-left">左上角</option><option value="top-right">右上角</option><option value="bottom-left">左下角</option><option value="bottom-right">右下角</option></select></label>
               <label class="form-group"><span class="form-label">颜色</span><input v-model="form.watermark.color" class="player-color-input" type="color" :disabled="!form.watermark.enabled" /><span class="form-help mono">{{ form.watermark.color }}</span></label>
-              <label class="form-group"><span class="form-label">字号</span><input v-model.number="form.watermark.fontSize" class="input plain w-full" type="number" min="10" max="48" step="1" inputmode="numeric" :disabled="!form.watermark.enabled" /></label>
-              <label class="form-group"><span class="form-label">不透明度</span><input v-model.number="form.watermark.opacity" class="input plain w-full" type="number" min="0.05" max="1" step="0.05" inputmode="decimal" :disabled="!form.watermark.enabled" /></label>
+              <label class="form-group"><span class="form-label">字号</span><input v-model.number="form.watermark.fontSize" id="player-watermark.fontSize" class="input plain w-full" type="number" min="10" max="48" step="1" inputmode="numeric" :disabled="!form.watermark.enabled" /></label>
+              <label class="form-group"><span class="form-label">不透明度</span><input v-model.number="form.watermark.opacity" id="player-watermark.opacity" class="input plain w-full" type="number" min="0.05" max="1" step="0.05" inputmode="decimal" :disabled="!form.watermark.enabled" /></label>
             </div>
           </section>
           <section class="player-watermark-panel" aria-labelledby="player-fullscreen-watermark-title">
@@ -218,9 +232,9 @@ watch(() => playerSettings.revision, syncForm)
             <div class="player-watermark-fields">
               <label class="form-group player-watermark-wide"><span class="form-label">水印文字</span><input v-model.trim="form.fullscreenWatermark.text" class="input plain w-full" type="text" maxlength="100" placeholder="例如：仅限授权人员使用" :disabled="!form.fullscreenWatermark.enabled" /></label>
               <label class="form-group"><span class="form-label">颜色</span><input v-model="form.fullscreenWatermark.color" class="player-color-input" type="color" :disabled="!form.fullscreenWatermark.enabled" /><span class="form-help mono">{{ form.fullscreenWatermark.color }}</span></label>
-              <label class="form-group"><span class="form-label">字号</span><input v-model.number="form.fullscreenWatermark.fontSize" class="input plain w-full" type="number" min="10" max="48" step="1" inputmode="numeric" :disabled="!form.fullscreenWatermark.enabled" /></label>
-              <label class="form-group"><span class="form-label">不透明度</span><input v-model.number="form.fullscreenWatermark.opacity" class="input plain w-full" type="number" min="0.05" max="0.8" step="0.05" inputmode="decimal" :disabled="!form.fullscreenWatermark.enabled" /></label>
-              <label class="form-group"><span class="form-label">旋转角度</span><input v-model.number="form.fullscreenWatermark.angle" class="input plain w-full" type="number" min="-60" max="60" step="1" inputmode="numeric" :disabled="!form.fullscreenWatermark.enabled" /></label>
+              <label class="form-group"><span class="form-label">字号</span><input v-model.number="form.fullscreenWatermark.fontSize" id="player-fullscreenWatermark.fontSize" class="input plain w-full" type="number" min="10" max="48" step="1" inputmode="numeric" :disabled="!form.fullscreenWatermark.enabled" /></label>
+              <label class="form-group"><span class="form-label">不透明度</span><input v-model.number="form.fullscreenWatermark.opacity" id="player-fullscreenWatermark.opacity" class="input plain w-full" type="number" min="0.05" max="0.8" step="0.05" inputmode="decimal" :disabled="!form.fullscreenWatermark.enabled" /></label>
+              <label class="form-group"><span class="form-label">旋转角度</span><input v-model.number="form.fullscreenWatermark.angle" id="player-fullscreenWatermark.angle" class="input plain w-full" type="number" min="-60" max="60" step="1" inputmode="numeric" :disabled="!form.fullscreenWatermark.enabled" /></label>
             </div>
           </section>
         </div>
@@ -246,7 +260,7 @@ watch(() => playerSettings.revision, syncForm)
         </div>
         <label class="form-group">
           <span class="form-label">额外 JSON 配置</span>
-          <textarea v-model.trim="form.advancedOptions" class="input plain player-json-input" rows="7" spellcheck="false" aria-describedby="advanced-options-help" :aria-invalid="!advancedOptionsValid" />
+          <textarea v-model.trim="form.advancedOptions" id="player-advancedOptions" class="input plain player-json-input" rows="7" spellcheck="false" aria-describedby="advanced-options-help" :aria-invalid="!advancedOptionsValid" />
           <span id="advanced-options-help" class="form-help">示例：<code>{ "controlAutoHide": true, "loadingText": "连接中" }</code></span>
           <span v-if="!advancedOptionsValid" class="player-field-error" role="alert"><CircleAlert />请输入合法的 JSON 对象，例如 <code>{}</code>。</span>
         </label>
@@ -254,6 +268,7 @@ watch(() => playerSettings.revision, syncForm)
       </section>
 
       <footer class="settings-savebar player-settings-savebar">
+        <button v-if="!canSave" type="button" class="form-problem" @click="locate">{{ problems.size }} 项错误 · {{ problems.values().next().value }}，点击定位</button><span v-else-if="dirty" role="status">本浏览器有尚未应用的修改</span>
         <span><AudioLines aria-hidden="true" />保存后，实时监控与通道详情中的播放器会自动重新创建并加载新参数。</span>
         <button class="btn btn-primary" :disabled="!canSave"><Save />保存并应用</button>
       </footer>

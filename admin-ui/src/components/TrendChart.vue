@@ -7,6 +7,7 @@ import { CanvasRenderer } from 'echarts/renderers'
 
 echarts.use([GridComponent, TooltipComponent, LineChart, CanvasRenderer])
 const el = shallowRef<HTMLDivElement>()
+let observer: ResizeObserver | undefined
 let chart: echarts.ECharts | undefined
 let motionPreference: MediaQueryList | undefined
 let reduceMotion = false
@@ -24,9 +25,9 @@ function render() {
     animationDuration: reduceMotion ? 0 : 220,
     grid: { left: 4, right: 8, top: 12, bottom: 2, containLabel: true },
     tooltip: { trigger: 'axis', backgroundColor: '#171e21', borderColor: '#334047', textStyle: { color: '#e9edf0', fontSize: 11 } },
-    xAxis: { type: 'category', boundaryGap: false, data: props.labels, axisLabel: { color: '#66737b', fontSize: 9 }, axisLine: { lineStyle: { color: '#283236' } }, axisTick: { show: false } },
-    yAxis: { type: 'value', splitLine: { lineStyle: { color: 'rgba(188,209,217,.07)' } }, axisLabel: { color: '#66737b', fontSize: 9 }, axisLine: { show: false } },
-    series: [{ type: 'line', data: props.values, smooth: .28, symbol: 'none', lineStyle: { width: 2, color: '#80f0d0' }, areaStyle: { color: 'rgba(128,240,208,.06)' } }],
+    xAxis: { type: 'category', boundaryGap: false, data: props.labels, axisLabel: { color: '#66737b', fontSize: 12 }, axisLine: { lineStyle: { color: '#b8bec8' } }, axisTick: { show: false } },
+    yAxis: { type: 'value', splitLine: { lineStyle: { color: 'rgba(184,190,200,.4)' } }, axisLabel: { color: '#66737b', fontSize: 12 }, axisLine: { show: false } },
+    series: [{ type: 'line', data: props.values, smooth: .28, symbol: 'none', lineStyle: { width: 2, color: '#1668dc' }, areaStyle: { color: 'rgba(22,104,220,.08)' } }],
   })
 }
 function resize() { chart?.resize() }
@@ -36,10 +37,11 @@ onMounted(() => {
   reduceMotion = motionPreference.matches
   motionPreference.addEventListener('change', onMotionPreferenceChange)
   render()
-  window.addEventListener('resize', resize)
+  observer = new ResizeObserver(resize)
+  if (el.value) observer.observe(el.value)
 })
 onBeforeUnmount(() => {
-  window.removeEventListener('resize', resize)
+  observer?.disconnect()
   motionPreference?.removeEventListener('change', onMotionPreferenceChange)
   chart?.dispose()
 })

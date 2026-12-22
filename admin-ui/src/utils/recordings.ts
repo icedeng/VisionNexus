@@ -23,12 +23,13 @@ export function calendarCells(month: string): (string | null)[] {
       : null;
   });
 }
+/** 平台录像按左闭右开区间查询，结束时间为下一自然日或月的零点。 */
 export function recordingDateRange(value: string, wholeMonth = false) {
   const start = new Date(`${wholeMonth ? `${value}-01` : value}T00:00:00`);
   const end = new Date(start);
   if (wholeMonth) end.setMonth(end.getMonth() + 1);
   else end.setDate(end.getDate() + 1);
-  return { start_ms: start.getTime(), end_ms: end.getTime() - 1 };
+  return { start_ms: start.getTime(), end_ms: end.getTime() };
 }
 /** 编码各路径段，保留目录结构；不接受父目录、绝对地址及反斜杠。 */
 export function recordingMediaPath(path: string) {
@@ -40,4 +41,18 @@ export function recordingMediaPath(path: string) {
   )
     throw new Error("录像文件路径无效");
   return `/static/recordings/${segments.map(encodeURIComponent).join("/")}`;
+}
+
+// 采用与录像查询一致的左闭右开区间，不依赖服务端返回顺序。
+export function eventSegments<T extends { start_ms: number; end_ms: number; delete_flag?: boolean }>(items: T[], time: number) {
+  let before: T | undefined, after: T | undefined, match: T | undefined
+  for (const item of items) {
+    if (item.delete_flag || item.end_ms <= item.start_ms) continue
+    if (item.end_ms <= time) {
+      if (!before || item.end_ms > before.end_ms) before = item
+    } else if (item.start_ms > time) {
+      if (!after || item.start_ms < after.start_ms) after = item
+    } else if (!match || item.start_ms > match.start_ms) match = item
+  }
+  return { before, after, match }
 }

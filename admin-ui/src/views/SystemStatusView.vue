@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useSamples } from "../utils/samples";
 import { computed, onMounted, ref } from "vue";
 import {
   Activity,
@@ -14,7 +15,7 @@ import {
   Server,
   ShieldAlert,
 } from "@lucide/vue";
-import { api, apiUrl, errorMessage } from "../services/api";
+import { api, apiUrl, collectPages, errorMessage } from "../services/api";
 import { goroutineMetric } from "../utils/runtimeMetrics";
 import type {
   ApiMetrics,
@@ -32,6 +33,7 @@ import {
 
 const loading = ref(false);
 const loadError = ref("");
+const { read, samples, stale } = useSamples();
 const database = ref<DatabaseStatus>();
 const databaseNames = { sqlite: "SQLite", postgres: "PostgreSQL", mysql: "MySQL" };
 const health = ref<HealthInfo>({});
@@ -78,32 +80,22 @@ const statusPercent = (prefix: string) =>
     .reduce((sum, [, value]) => sum + Number(value), 0) /
     responseTotal.value) *
   100;
+const hasResponses = computed(() => !!metrics.value.total_responses && !!metrics.value.status_code_top10?.length);
 async function load() {
+  if (loading.value) return;
   loading.value = true;
   loadError.value = "";
   try {
     const results = await Promise.allSettled([
-      api.health(),
-      api.metrics(),
-      api.stats(),
-      api.mediaServers({ page: 1, size: 100 }),
-      api.databaseStatus(),
+      read("核心服务", api.health(), ({data}) => { health.value = data; }),
+      read("接口指标", api.metrics(), ({data}) => { metrics.value = data; }),
+      read("系统资源", api.stats(), ({data}) => { stats.value = data; }),
+      read("媒体节点", collectPages(api.mediaServers), (data) => { media.value = data.items || []; }),
+      read("数据库", api.databaseStatus(), ({data}) => { database.value = data; }),
     ]);
-    const [
-      healthResponse,
-      metricResponse,
-      statResponse,
-      mediaResponse,
-      databaseResponse,
-    ] = results;
-    if (healthResponse.status === "fulfilled") health.value = healthResponse.value.data || {};
-    if (metricResponse.status === "fulfilled") metrics.value = metricResponse.value.data || {};
-    if (statResponse.status === "fulfilled") stats.value = statResponse.value.data || {};
-    if (mediaResponse.status === "fulfilled") media.value = mediaResponse.value.data?.items || [];
-    database.value = databaseResponse.status === "fulfilled" ? databaseResponse.value.data : undefined;
     const failures = results.filter((item) => item.status === "rejected");
     if (failures.length) {
-      loadError.value = `部分系统指标加载失败（${failures.length}/${results.length}）：${errorMessage(failures[0].reason)}`;
+      loadError.value = `${stale.value}：${errorMessage(failures[0].reason)}`;
     }
   } catch (cause) {
     loadError.value = errorMessage(cause, "系统指标加载失败");
@@ -135,26 +127,26 @@ onMounted(load);
     <section class="metric-line mb-4">
       <div class="metric-item">
         <div class="metric-label"><span>CPU</span><Cpu /></div>
-        <div class="metric-value">{{ cpu.toFixed(1) }}%</div>
-        <div class="metric-foot">实时系统采样</div>
+        <div class="metric-value">{{ stats.cpu?.length ? cpu.toFixed(1) + "%" : "—" }}</div>
+        <div class="metric-foot">{{ samples["系统资源"]?.time || "等待采样" }}</div>
       </div>
       <div class="metric-item">
         <div class="metric-label"><span>内存</span><MemoryStick /></div>
-        <div class="metric-value">{{ memory.toFixed(1) }}%</div>
+        <div class="metric-value">{{ stats.mem?.length ? memory.toFixed(1) + "%" : "—" }}</div>
         <div class="metric-foot">
           运行时 {{ formatBytes(metrics.sys_alloc) }}
         </div>
       </div>
       <div class="metric-item">
         <div class="metric-label"><span>磁盘</span><HardDrive /></div>
-        <div class="metric-value">{{ diskPercent.toFixed(1) }}%</div>
+        <div class="metric-value">{{ disk?.total ? diskPercent.toFixed(1) + "%" : "—" }}</div>
         <div class="metric-foot">
           {{ formatBytes(disk?.used) }} / {{ formatBytes(disk?.total) }}
         </div>
       </div>
       <div class="metric-item">
         <div class="metric-label"><span>网络</span><Network /></div>
-        <div class="metric-value">{{ network.toFixed(1) }}</div>
+        <div class="metric-value">{{ stats.net?.length ? network.toFixed(1) : "—" }}</div>
         <div class="metric-foot">Mbps 总吞吐</div>
       </div>
     </section>
@@ -163,7 +155,7 @@ onMounted(load);
         <div class="card-head">
           <div>
             <h2 class="card-title">服务与构建</h2>
-            <p class="card-sub">来自 /health</p>
+            <p class="card-sub">核心服务 · {{ samples["核心服务"]?.time || "等待采样" }}</p>
           </div>
           <Box />
         </div>
@@ -198,7 +190,7 @@ onMounted(load);
         <div class="card-head">
           <div>
             <h2 class="card-title">依赖服务</h2>
-            <p class="card-sub">核心链路状态</p>
+            <p class="card-sub">媒体节点 · {{ samples["媒体节点"]?.time || "等待采样" }}</p>
           </div>
           <Server />
         </div>
@@ -211,14 +203,14 @@ onMounted(load);
                 >{{ item.id }} ·
                 {{ relativeTime(item.last_keepalive_at) }}心跳</small
               ></span
-            ><span class="status" :class="item.status ? 'online' : 'offline'">{{
-              item.status ? "在线" : "离线"
+            ><span class="status" :class="item.disabled ? '' : item.status ? 'online' : 'offline'">{{
+              item.disabled ? "已停用" : item.status ? "在线" : "离线"
             }}</span>
           </div>
           <div class="step-item">
             <span class="step-index"><Database /></span>
             <span>
-              <strong>业务数据库{{ database ? ` · ${databaseNames[database.driver]}` : "" }}</strong>
+              <strong>业务数据库 · {{ samples["数据库"]?.time || "等待采样" }}{{ database ? ` · ${databaseNames[database.driver]}` : "" }}</strong>
               <template v-if="database?.connected">
                 <small>结构版本 {{ database.schema_version || "读取失败" }} · 连接耗时 {{ database.latency_ms.toFixed(2) }} ms</small>
                 <small>连接 {{ database.open }}/{{ database.max_open || "不限" }} · 使用中 {{ database.in_use }} · 空闲 {{ database.idle }}</small>
@@ -264,7 +256,7 @@ onMounted(load);
             <LoaderCircle class="mx-auto mb-2 animate-spin" />正在加载指标…
           </div>
           <div v-else-if="!endpoints.length" class="empty-state">
-            暂无 API 请求统计。
+            {{ samples["接口指标"]?.time ? "暂无 API 请求统计。" : "接口指标暂不可用。" }}
           </div>
         </div>
       </article>
@@ -272,7 +264,7 @@ onMounted(load);
         <div class="card-head">
           <div>
             <h2 class="card-title">运行时指标</h2>
-            <p class="card-sub">API、GC 与协程</p>
+            <p class="card-sub">API、GC 与协程 · {{ samples["接口指标"]?.time || "等待采样" }}</p>
           </div>
           <Activity />
         </div>
@@ -282,21 +274,21 @@ onMounted(load);
             <div class="progress">
               <i :style="{ width: `${Math.min(100, statusPercent('2'))}%` }" />
             </div>
-            <span>{{ statusPercent("2").toFixed(1) }}%</span>
+            <span>{{ hasResponses ? statusPercent("2").toFixed(1) + "%" : "—" }}</span>
           </div>
           <div class="health-row">
             <span>4xx 响应</span>
             <div class="progress warn">
               <i :style="{ width: `${Math.min(100, statusPercent('4'))}%` }" />
             </div>
-            <span>{{ statusPercent("4").toFixed(1) }}%</span>
+            <span>{{ hasResponses ? statusPercent("4").toFixed(1) + "%" : "—" }}</span>
           </div>
           <div class="health-row">
             <span>5xx 响应</span>
             <div class="progress danger">
               <i :style="{ width: `${Math.min(100, statusPercent('5'))}%` }" />
             </div>
-            <span>{{ statusPercent("5").toFixed(1) }}%</span>
+            <span>{{ hasResponses ? statusPercent("5").toFixed(1) + "%" : "—" }}</span>
           </div>
           <div class="health-row">
             <span>协程</span>
@@ -306,7 +298,7 @@ onMounted(load);
           <div class="health-row">
             <span>GC 次数</span>
             <span class="health-note">进程启动以来</span>
-            <strong>{{ metrics.num_gc || 0 }}</strong>
+            <strong>{{ metrics.num_gc ?? "—" }}</strong>
           </div>
         </div>
         <a
