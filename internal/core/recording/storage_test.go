@@ -51,10 +51,20 @@ func TestNodeRecordingStorageAndIdempotence(t *testing.T) {
 			input.CID = "ch1"
 			input.App = "rtp"
 			input.Stream = "ch1"
-			input.StartedAt = orm.Time{Time: time.Now().Truncate(time.Second)}
+			input.StartedAt = orm.Time{Time: time.Now().UTC().Truncate(time.Second)}
+			input.EndedAt = input.StartedAt
+			if _, err := core.CreateRecording(t.Context(), &input); err == nil {
+				t.Fatal("空时间区间被接受")
+			}
+			input.EndedAt.Time = input.StartedAt.Add(time.Minute)
+			input.Duration = 60
 			first, err := core.CreateRecording(t.Context(), &input)
 			if err != nil {
 				t.Fatal(err)
+			}
+			hits, err := core.RecordingsInRange(t.Context(), input.CID, input.StartedAt.UnixMilli(), input.EndedAt.UnixMilli())
+			if err != nil || len(hits) != 1 || hits[0].ID != first.ID || !hits[0].StartedAt.Equal(input.StartedAt.Time) {
+				t.Fatal("UTC 输入的录像无法按原始时间范围查回", err)
 			}
 			second, err := core.CreateRecording(t.Context(), &input)
 			if err != nil || second.ID != first.ID {

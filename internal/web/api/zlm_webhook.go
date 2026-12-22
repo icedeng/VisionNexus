@@ -142,6 +142,11 @@ func (w WebHookAPI) onPublish(c *gin.Context, in *onPublishInput) (*onPublishOut
 	ch, _ := w.ipcCore.GetChannelByAppStreamOrID(ctx, in.App, in.Stream)
 	driver := w.protocols[hookChannelType(ch, in.Stream)]
 	publisher, ok := driver.(ipc.OnPublisher)
+	// 编码器只能发布已建档的 RTMP 通道，其他协议的内部收流仍由原驱动处理。
+	if (strings.EqualFold(in.Schema, "rtmp") || strings.EqualFold(in.Schema, "rtmps")) && (ch == nil || ch.GetType() != ipc.TypeRTMP || !ok) {
+		result.DefaultOutput = DefaultOutput{Code: 1, Msg: "推流通道不存在或不可用"}
+		return result, nil
+	}
 	if !ok {
 		return result, nil
 	}
@@ -393,7 +398,7 @@ func (w WebHookAPI) onRecordMP4(c *gin.Context, in *onRecordMP4Input) (DefaultOu
 		"start_time", in.StartTime,
 	)
 
-	if in.FileSize < 0 || in.TimeLen < 0 || math.IsNaN(in.TimeLen) || math.IsInf(in.TimeLen, 0) || in.StartTime <= 0 {
+	if in.FileSize <= 0 || in.TimeLen <= 0 || math.IsNaN(in.TimeLen) || math.IsInf(in.TimeLen, 0) || in.StartTime <= 0 {
 		return DefaultOutput{}, fmt.Errorf("invalid recording metadata")
 	}
 

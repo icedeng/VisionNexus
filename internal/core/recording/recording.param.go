@@ -41,9 +41,10 @@ type TimelineInput struct {
 
 // MonthlyStatsInput 月度统计查询参数
 type MonthlyStatsInput struct {
-	CID   string `form:"cid"`   // 通道 ID（可选，不传则查所有通道）
-	Year  int    `form:"year"`  // 年份，如 2024
-	Month int    `form:"month"` // 月份，1-12
+	CID      string `form:"cid"`       // 通道 ID（可选，不传则查所有通道）
+	Year     int    `form:"year"`      // 年份，如 2024
+	Month    int    `form:"month"`     // 月份，1-12
+	TimeZone string `form:"time_zone"` // 可选 IANA 时区，默认服务本地时区
 }
 
 // MonthlyStatsOutput 月度统计输出

@@ -124,9 +124,30 @@ func (a RecordingAPI) serveRecordingFile(c *gin.Context) {
 	c.File(filePath)
 }
 
+// 保留原字符串字段，补充与时间轴一致的绝对时间，避免浏览器按本地时区误读。
+type recordingItem struct {
+	*recording.Recording
+	StartMs int64 `json:"start_ms"`
+	EndMs   int64 `json:"end_ms"`
+}
+
+func newRecordingItem(row *recording.Recording) recordingItem {
+	return recordingItem{Recording: row, StartMs: row.StartedAt.UnixMilli(), EndMs: row.EndedAt.UnixMilli()}
+}
+
 // listRecordings 分页查询录像列表
-func (a RecordingAPI) listRecordings(c *gin.Context, in *recording.FindRecordingInput) (any, error) {
-	return pageResult(a.recordingCore.ListRecordings(web.WithContext(c.Request), in))
+func (a RecordingAPI) listRecordings(c *gin.Context, in *recording.FindRecordingInput) (SwaggerRecordingsResponse, error) {
+	rows, total, err := a.recordingCore.ListRecordings(web.WithContext(c.Request), in)
+	if err != nil {
+		return SwaggerRecordingsResponse{}, err
+	}
+	items := make([]recordingItem, len(rows))
+	for i, row := range rows {
+		items[i] = newRecordingItem(row)
+	}
+	return SwaggerRecordingsResponse{
+		Items: items, Total: total, RecordingEnabled: a.recordingCore.IsEnabled(),
+	}, nil
 }
 
 // getTimeline 获取时间轴数据
@@ -135,8 +156,12 @@ func (a RecordingAPI) getTimeline(c *gin.Context, in *recording.TimelineInput) (
 	return gin.H{"items": items}, err
 }
 
-func (a RecordingAPI) getRecording(c *gin.Context, in *recordingIDInput) (*recording.Recording, error) {
-	return a.recordingCore.GetRecording(c.Request.Context(), in.ID)
+func (a RecordingAPI) getRecording(c *gin.Context, in *recordingIDInput) (recordingItem, error) {
+	row, err := a.recordingCore.GetRecording(c.Request.Context(), in.ID)
+	if err != nil {
+		return recordingItem{}, err
+	}
+	return newRecordingItem(row), nil
 }
 
 func (a RecordingAPI) updateRecording(c *gin.Context, in *updateRecordingInput) (*recording.Recording, error) {
@@ -167,22 +192,13 @@ func (a RecordingAPI) serveRecordingByID(c *gin.Context, download bool) {
 		c.JSON(http.StatusNotFound, gin.H{"code": 1, "msg": "recording not found"})
 		return
 	}
-	file, err := a.recordingCore.ResolveRecordingPath(c.Request.Context(), rec)
-	if err != nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"code": 1, "msg": err.Error()})
-		return
-	}
-	info, err := os.Stat(file)
+	file, err := a.recordingCore.RecordingFile(c.Request.Context(), rec)
 	if err != nil {
 		if os.IsNotExist(err) {
 			c.JSON(http.StatusNotFound, gin.H{"code": 1, "msg": "recording file not found"})
 		} else {
-			c.JSON(http.StatusServiceUnavailable, gin.H{"code": 1, "msg": "recording storage unavailable"})
+			c.JSON(http.StatusServiceUnavailable, gin.H{"code": 1, "msg": err.Error()})
 		}
-		return
-	}
-	if !info.Mode().IsRegular() {
-		c.AbortWithStatus(http.StatusNotFound)
 		return
 	}
 	if download {
@@ -237,10 +253,13 @@ func (a RecordingAPI) generateM3U8WithToken(rows []*recording.Recording, _ strin
 	}
 	for index, record := range ordered {
 		// 每个 fMP4 分片的解码时间独立。
-		if index != 0 {
-			list.SetDiscontinuity()
+		if err := list.AppendSegment(&m3u8.MediaSegment{
+			URI:           fmt.Sprintf("/recordings/%d/file%s", record.ID, suffix),
+			Duration:      record.Duration,
+			Discontinuity: index > 0,
+		}); err != nil {
+			return ""
 		}
-		_ = list.Append(fmt.Sprintf("/recordings/%d/file%s", record.ID, suffix), record.Duration, "")
 	}
 	list.Close()
 	return list.String()

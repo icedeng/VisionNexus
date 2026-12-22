@@ -42,6 +42,73 @@ func TestRecordingQueries(t *testing.T) {
 				if err != nil || len(got) != 2 || !got["ch1"] || !got["pr2"] {
 					t.Fatalf("录像通道映射错误，得到 %v，错误 %v", got, err)
 				}
+				// 最大预览页可返回 10000 台设备，每台 5 个通道。
+				ids := make([]string, 50000)
+				for i := range ids {
+					ids[i] = fmt.Sprintf("missing-%d", i)
+				}
+				ids[0], ids[len(ids)-1] = "pr2", "ch1"
+				got, err = core.HasRecordings(t.Context(), ids)
+				if err != nil || len(got) != 2 || !got["ch1"] || !got["pr2"] {
+					t.Fatalf("大页预览的录像标记丢失，数量 %d，错误 %v", len(got), err)
+				}
+			})
+			t.Run("cross_midnight", func(t *testing.T) {
+				midnight := time.Date(2027, 1, 1, 0, 0, 0, 0, time.Local)
+				next := midnight.AddDate(0, 0, 1)
+				rows := []recording.Recording{
+					queryRecording("cross", midnight.Add(-30*time.Second)),
+					queryRecording("cross", midnight.Add(-time.Minute)),
+					queryRecording("cross", next),
+					queryRecording("cross", next.Add(-time.Millisecond)),
+					queryRecording("boundary", midnight.Add(-time.Minute)),
+					queryRecording("carry", midnight.Add(-time.Second)),
+					queryRecording("long", midnight.Add(-time.Hour)),
+				}
+				rows[6].EndedAt.Time = midnight.AddDate(0, 0, 3)
+				rows[6].Duration = rows[6].EndedAt.Sub(rows[6].StartedAt.Time).Seconds()
+				if err := db.Create(&rows).Error; err != nil {
+					t.Fatal(err)
+				}
+				span := web.DateFilter{StartMs: midnight.UnixMilli(), EndMs: next.UnixMilli()}
+				in := recording.FindRecordingInput{CID: "cross", DateFilter: span, PagerFilter: web.PagerFilter{Page: 1, Size: 10}}
+				list, n, err := core.ListRecordings(t.Context(), &in)
+				if err != nil || n != 2 || len(list) != 2 || list[0].ID != rows[3].ID || list[1].ID != rows[0].ID {
+					t.Errorf("跨日列表边界错误，数量 %d，错误 %v", n, err)
+				}
+				timeline, err := core.GetTimeline(t.Context(), &recording.TimelineInput{CID: in.CID, DateFilter: span})
+				if err != nil || len(timeline) != 2 || timeline[0].ID != rows[0].ID || timeline[1].ID != rows[3].ID {
+					t.Errorf("时间轴边界错误，数量 %d，错误 %v", len(timeline), err)
+				}
+				files, err := core.RecordingsInRange(t.Context(), in.CID, span.StartMs, span.EndMs)
+				if err != nil || len(files) != 2 || files[0].ID != rows[0].ID || files[1].ID != rows[3].ID {
+					t.Errorf("回放边界错误，数量 %d，错误 %v", len(files), err)
+				}
+				for _, tc := range []struct {
+					cid         string
+					year, month int
+					want        string
+				}{
+					{"cross", 2026, 12, strings.Repeat("0", 30) + "1"},
+					{"cross", 2027, 1, "11" + strings.Repeat("0", 29)},
+					{"boundary", 2027, 1, strings.Repeat("0", 31)},
+					{"carry", 2027, 1, "1" + strings.Repeat("0", 30)},
+					{"long", 2027, 1, "111" + strings.Repeat("0", 28)},
+				} {
+					stats, err := core.GetMonthlyStats(t.Context(), &recording.MonthlyStatsInput{CID: tc.cid, Year: tc.year, Month: tc.month})
+					if err != nil || stats.HasVideo != tc.want {
+						t.Errorf("%s 月历错误 %v，错误 %v", tc.cid, stats, err)
+					}
+				}
+				// 服务本地 1 月 1 日零点仍是 UTC 的 12 月 31 日。
+				utc, err := core.GetMonthlyStats(t.Context(), &recording.MonthlyStatsInput{CID: "carry", Year: 2027, Month: 1, TimeZone: "UTC"})
+				if err != nil || utc.HasVideo != strings.Repeat("0", 31) {
+					t.Fatalf("月历未使用查询时区 %v，错误 %v", utc, err)
+				}
+				in.EndMs = in.StartMs
+				if _, _, err := core.ListRecordings(t.Context(), &in); err == nil {
+					t.Fatal("未拒绝空查询区间")
+				}
 			})
 			t.Run("timeline_exceeds_1000", func(t *testing.T) {
 				start := time.Date(2026, 11, 4, 0, 0, 0, 0, time.Local)

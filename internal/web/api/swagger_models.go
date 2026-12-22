@@ -50,8 +50,9 @@ type SwaggerEventsResponse struct {
 
 // SwaggerRecordingsResponse 是录像列表响应。
 type SwaggerRecordingsResponse struct {
-	Items []*recording.Recording `json:"items"` // 录像列表
-	Total int64                  `json:"total"` // 总记录数
+	Items            []recordingItem `json:"items"`             // 录像列表
+	Total            int64           `json:"total"`             // 总记录数
+	RecordingEnabled bool            `json:"recording_enabled"` // 平台录制总开关，不代表通道正在录制
 }
 
 // SwaggerTimelineResponse 是录像时间轴响应。

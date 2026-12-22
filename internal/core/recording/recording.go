@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	_ "time/tzdata" // 兼容没有系统时区库的独立部署。
 
 	"github.com/icedeng/VisionNexus/internal/core/records"
 	"github.com/ixugo/goddd/pkg/orm"
@@ -16,16 +18,22 @@ import (
 
 type RecordingStorer interface{ records.History[Recording] }
 
+// 查询区间为 [start, end)，零点结束的文件不属于次日。参数顺序为开始、结束。
+const overlapsRecording = "ended_at > ? AND started_at < ?"
+
 // ListRecordings 分页查询录像列表，支持通道ID和时间范围筛选
 func (c Core) ListRecordings(ctx context.Context, in *FindRecordingInput) ([]*Recording, int64, error) {
-	filters := []orm.QueryOption{orm.OrderBy("started_at DESC")}
+	filters := []orm.QueryOption{orm.OrderBy("started_at DESC, id DESC")}
 	for _, field := range []struct{ condition, value string }{{"cid = ?", in.CID}, {"app = ?", in.App}, {"stream = ?", in.Stream}} {
 		if field.value != "" {
 			filters = append(filters, orm.Where(field.condition, field.value))
 		}
 	}
 	if in.StartMs > 0 && in.EndMs > 0 {
-		filters = append(filters, orm.Where("started_at >= ? AND ended_at <= ?", in.StartAt(), in.EndAt()))
+		if in.EndMs <= in.StartMs {
+			return nil, 0, reason.ErrBadRequest.WithMsg("invalid recording time range")
+		}
+		filters = append(filters, orm.Where(overlapsRecording, in.StartAt(), in.EndAt()))
 	}
 	return records.HistoryPage(ctx, c.store.Recording(), in, filters...)
 }
@@ -38,6 +46,13 @@ func (c Core) GetRecording(ctx context.Context, id int64) (*Recording, error) {
 func (c Core) CreateRecording(ctx context.Context, in *AddRecordingInput) (*Recording, error) {
 	var out Recording
 	records.Apply[Recording](ctx, in)(&out)
+
+	// 和跨库导入、日期查询使用相同的时区和精度，避免 SQLite 文本排序偏移。
+	out.StartedAt.Time = out.StartedAt.Local().Truncate(time.Microsecond)
+	out.EndedAt.Time = out.EndedAt.Local().Truncate(time.Microsecond)
+	if out.StartedAt.Unix() <= 0 || !out.EndedAt.After(out.StartedAt.Time) || out.Size <= 0 {
+		return nil, reason.ErrBadRequest.WithMsg("录像起止时间或文件大小无效")
+	}
 
 	if out.MediaServerID != "" && out.FilePath != "" {
 		key := fmt.Sprintf("%x", sha256.Sum256([]byte(out.MediaServerID+"\x00"+normalizeVhost(out.Vhost)+"\x00"+out.FilePath+"\x00"+strconv.FormatInt(out.StartedAt.Unix(), 10))))
@@ -64,7 +79,11 @@ func (c Core) DeleteRecording(ctx context.Context, id int64) (*Recording, error)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := c.removeRecordingFile(ctx, rec); err != nil {
+	path, err := c.ResolveRecordingPath(ctx, rec)
+	if err == nil {
+		_, err = removeRecordingFile(path, rec)
+	}
+	if err != nil {
 		return nil, reason.ErrServer.WithMsg("录像文件删除失败，已保留记录: " + err.Error())
 	}
 	out := *rec
@@ -88,7 +107,7 @@ func (c Core) GetTimeline(ctx context.Context, in *TimelineInput) ([]TimeRange, 
 		// 时间轴返回整个查询范围；仅逐行读取展示字段，避免分页上限及完整模型的额外内存。
 		rows, err := db.Model(&Recording{}).
 			Select("id, started_at, ended_at, duration, object_count, delete_flag").
-			Where("cid = ? AND started_at < ? AND ended_at > ?", in.CID, in.EndAt(), in.StartAt()).
+			Where("cid = ? AND "+overlapsRecording, in.CID, in.StartAt(), in.EndAt()).
 			Order("started_at ASC, id ASC").Rows()
 		if err != nil {
 			return err
@@ -118,60 +137,67 @@ func (c Core) HasRecordings(ctx context.Context, cids []string) (map[string]bool
 	if len(cids) == 0 {
 		return available, nil
 	}
-	// 只需判断录像是否存在。直接读取去重后的 cid，避免按结构体字段名推断成 c_id。
-	var found []string
+	// 大页预览最多有 5 万个通道，分批查询避免超过数据库绑定参数上限。
 	err := c.store.Recording().Session(ctx, func(tx *gorm.DB) error {
-		return tx.Model(new(Recording)).Where("cid IN ?", cids).Distinct().Pluck("cid", &found).Error
+		for batch := range slices.Chunk(cids, 900) {
+			var found []string
+			if err := tx.Model(new(Recording)).Where("cid IN ?", batch).Distinct().Pluck("cid", &found).Error; err != nil {
+				return err
+			}
+			for _, id := range found {
+				available[id] = true
+			}
+		}
+		return nil
 	})
 	if err != nil {
-		return available, err
-	}
-	for _, id := range found {
-		available[id] = true
+		return nil, err
 	}
 	return available, nil
 }
 
-// monthlyQuery 按服务时区分别计算每天的起点，跨夏令时仍使用日历日。
+// 将跨月延续的录像归到第 1 天。按起始日取最晚结束时刻，避免逐日反复扫描历史记录。
 func monthlyQuery(first time.Time, days int, cid string) (string, []any) {
-	const prefix = "SELECT "
-	const union = " UNION ALL "
-	condition := " AS day WHERE EXISTS (SELECT 1 FROM recordings WHERE started_at >= ? AND started_at < ?"
-	if cid != "" {
-		condition += " AND cid = ?"
-	}
-	condition += ")"
-
 	var query strings.Builder
-	query.Grow(days * (len(union) + len(prefix) + 2 + len(condition)))
-	args := make([]any, 0, days*3)
-	for offset := range days {
-		if offset > 0 {
-			query.WriteString(union)
-		}
-		query.WriteString(prefix)
-		query.WriteString(strconv.Itoa(offset + 1))
-		query.WriteString(condition)
-		start := first.AddDate(0, 0, offset)
-		args = append(args, orm.Time{Time: start}, orm.Time{Time: start.AddDate(0, 0, 1)})
-		if cid != "" {
-			args = append(args, cid)
-		}
+	query.WriteString("SELECT CASE")
+	args := make([]any, 0, days+2)
+	for day := 1; day < days; day++ {
+		query.WriteString(" WHEN started_at < ? THEN ")
+		query.WriteString(strconv.Itoa(day))
+		// 使用查询时区的自然日边界，绑定参数与列表一样使用服务本地时间。
+		args = append(args, first.AddDate(0, 0, day).Local())
 	}
+	query.WriteString(" ELSE " + strconv.Itoa(days) + " END AS first_day, MAX(ended_at) AS last_end FROM recordings WHERE " + overlapsRecording)
+	args = append(args, first.Local(), first.AddDate(0, 1, 0).Local())
+	if cid != "" {
+		query.WriteString(" AND cid = ?")
+		args = append(args, cid)
+	}
+	query.WriteString(" GROUP BY 1")
 	return query.String(), args
 }
 
-// GetMonthlyStats 按录像起始日期生成月度位图，首位对应当月第一天。
+// GetMonthlyStats 按录像覆盖的自然日生成月度位图，首位对应当月第一天。
 func (c Core) GetMonthlyStats(ctx context.Context, in *MonthlyStatsInput) (*MonthlyStatsOutput, error) {
 	month := time.Month(in.Month)
 	if in.Year < 1 || month < time.January || month > time.December {
 		return nil, reason.ErrBadRequest.Withf("invalid year or month")
 	}
-	first := time.Date(in.Year, month, 1, 0, 0, 0, 0, time.Local)
+	loc := time.Local
+	if in.TimeZone != "" {
+		var err error
+		loc, err = time.LoadLocation(in.TimeZone)
+		if err != nil {
+			return nil, reason.ErrBadRequest.WithMsg("invalid recording time zone")
+		}
+	}
+	first := time.Date(in.Year, month, 1, 0, 0, 0, 0, loc)
 	daysInMonth := first.AddDate(0, 1, -1).Day()
 	query, args := monthlyQuery(first, daysInMonth, in.CID)
-	// 一次查询最多返回 31 个日期。每个 EXISTS 命中首条即停止，兼容 PG、MySQL 和 SQLite。
-	var days []struct{ Day int }
+	var days []struct {
+		FirstDay int
+		LastEnd  orm.Time
+	}
 	err := c.store.Recording().Session(ctx, func(db *gorm.DB) error {
 		return db.Raw(query, args...).Scan(&days).Error
 	})
@@ -180,7 +206,9 @@ func (c Core) GetMonthlyStats(ctx context.Context, in *MonthlyStatsInput) (*Mont
 	}
 	bitmap := []byte(strings.Repeat("0", daysInMonth))
 	for _, hit := range days {
-		bitmap[hit.Day-1] = '1'
+		for i := hit.FirstDay - 1; i < daysInMonth && first.AddDate(0, 0, i).Before(hit.LastEnd.Time); i++ {
+			bitmap[i] = '1'
+		}
 	}
 	return &MonthlyStatsOutput{Year: in.Year, Month: in.Month, Days: daysInMonth, HasVideo: string(bitmap)}, nil
 }
@@ -191,7 +219,7 @@ func (c Core) RecordingsInRange(ctx context.Context, cid string, startMs, endMs 
 	}
 	var result []*Recording
 	err := c.store.Recording().Session(ctx, func(tx *gorm.DB) error {
-		return tx.Where("cid = ? AND started_at < ? AND ended_at > ?", cid, orm.Time{Time: time.UnixMilli(endMs)}, orm.Time{Time: time.UnixMilli(startMs)}).Order("started_at ASC, id ASC").Find(&result).Error
+		return tx.Where("cid = ? AND "+overlapsRecording, cid, time.UnixMilli(startMs), time.UnixMilli(endMs)).Order("started_at ASC, id ASC").Find(&result).Error
 	})
 	return result, err
 }

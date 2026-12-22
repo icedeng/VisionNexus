@@ -29,7 +29,7 @@ func (s *cleanupTestStore) List(ctx context.Context, out *[]*Recording, pager or
 	if s.listLimit > 0 && s.lists > s.listLimit {
 		return 0, errors.New("cleanup test query limit exceeded")
 	}
-	return orm.FindWithContext(ctx, s.db, out, pager, options...)
+	return orm.ListWithContext(ctx, s.db, out, pager, options...)
 }
 func (s *cleanupTestStore) Session(ctx context.Context, fns ...func(*gorm.DB) error) error {
 	if s.failDB {
@@ -314,6 +314,35 @@ func TestCleanupPreservesUnavailableNodeAndContinuesOtherNodes(t *testing.T) {
 	store.db.Model(&Recording{}).Count(&count)
 	if count != 0 {
 		t.Fatalf("恢复挂载后未完成清理: %d", count)
+	}
+}
+
+func TestCleanupKeepsUnavailableRootAndMismatchedFiles(t *testing.T) {
+	c, store := newDiskCleanupTestCore(t)
+	c.conf.RetainDays = 7
+	root := filepath.Join(c.conf.StorageDir, "recordings")
+	c.conf.StorageDir = root
+	row := Recording{MediaServerID: LocalNode, StorageRoot: root, Path: "file.mp4", Size: 10, StartedAt: orm.Time{Time: time.Now().AddDate(0, 0, -10)}}
+	if err := store.db.Create(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	c.cleanupExpiredRecordings()
+	if err := store.db.First(&Recording{}, row.ID).Error; err != nil {
+		t.Fatal("本地根目录失联时索引丢失", err)
+	}
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(root, row.Path)
+	if err := os.WriteFile(file, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c.cleanupExpiredRecordings()
+	if err := store.db.First(&Recording{}, row.ID).Error; err != nil {
+		t.Fatal("大小不符时索引丢失", err)
+	}
+	if b, err := os.ReadFile(file); err != nil || string(b) != "keep" {
+		t.Fatal("大小不符时文件丢失", err)
 	}
 }
 
