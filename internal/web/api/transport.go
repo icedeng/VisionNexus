@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -40,6 +41,9 @@ func mountTransport(r gin.IRouter, uc *Usecase) func() {
 	result := func(c *gin.Context, e error) {
 		if e != nil {
 			status := 400
+			if errors.Is(e, transport.ErrReviewChanged) {
+				status = http.StatusConflict
+			}
 			if errors.Is(e, transport.ErrDB) {
 				status = 500
 			}
@@ -48,6 +52,28 @@ func mountTransport(r gin.IRouter, uc *Usecase) func() {
 		}
 		c.Status(204)
 	}
+	g.GET("/access-events", func(c *gin.Context) {
+		page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+		size, _ := strconv.Atoi(c.DefaultQuery("size", "50"))
+		items, total, err := svc.AccessHistory(c.Request.Context(), c.Query("sim"), c.Query("filter"), page, size)
+		if err != nil {
+			result(c, err)
+			return
+		}
+		c.Header("Cache-Control", "private, no-store")
+		c.JSON(200, gin.H{"items": items, "total": total})
+	})
+	g.POST("/terminals/:sim/review", func(c *gin.Context) {
+		var in struct {
+			RequestID string `json:"request_id" binding:"required"`
+			Decision  string `json:"decision" binding:"required,oneof=approve reject"`
+		}
+		if c.ShouldBindJSON(&in) != nil {
+			c.JSON(400, gin.H{"msg": "请指定注册申请和审批操作"})
+			return
+		}
+		result(c, svc.Review(c.Request.Context(), c.Param("sim"), in.RequestID, in.Decision, c.GetString("open_admin")))
+	})
 	g.GET("/terminals", func(c *gin.Context) {
 		items, err := svc.List(c.Request.Context())
 		if err != nil {
@@ -70,12 +96,16 @@ func mountTransport(r gin.IRouter, uc *Usecase) func() {
 		if !create {
 			in.SIM = c.Param("sim")
 		}
-		result(c, svc.Save(c.Request.Context(), in.SIM, in.Name, in.Serial, *in.Channels, create))
+		result(c, svc.Save(c.Request.Context(), in.SIM, in.Name, in.Serial, *in.Channels, create, c.GetString("open_admin")))
 	}
 	g.POST("/terminals", save)
 	g.PUT("/terminals/:sim", save)
-	g.DELETE("/terminals/:sim", func(c *gin.Context) { result(c, svc.Remove(c.Request.Context(), c.Param("sim"), false)) })
-	g.POST("/terminals/:sim/reset", func(c *gin.Context) { result(c, svc.Remove(c.Request.Context(), c.Param("sim"), true)) })
+	g.DELETE("/terminals/:sim", func(c *gin.Context) {
+		result(c, svc.Remove(c.Request.Context(), c.Param("sim"), false, c.GetString("open_admin")))
+	})
+	g.POST("/terminals/:sim/reset", func(c *gin.Context) {
+		result(c, svc.Remove(c.Request.Context(), c.Param("sim"), true, c.GetString("open_admin")))
+	})
 	g.POST("/terminals/:sim/locate", func(c *gin.Context) { result(c, svc.Locate(c.Param("sim"))) })
 	g.POST("/terminals/:sim/preview", func(c *gin.Context) {
 		var in struct {

@@ -28,7 +28,7 @@ func TestTerminalLifecycle(t *testing.T) {
 			}
 			defer s.Close()
 			ctx := t.Context()
-			if err = s.Save(ctx, sim, "车辆", "JT001", 2, true); err != nil {
+			if err = s.Save(ctx, sim, "车辆", "JT001", 2, true, "admin"); err != nil {
 				t.Fatal(err)
 			}
 			link := func() func(uint16, []byte) message {
@@ -50,6 +50,13 @@ func TestTerminalLifecycle(t *testing.T) {
 					return resp
 				}
 			}
+			if link()(2, nil).body[4] == 0 {
+				t.Fatal("未鉴权心跳被接受")
+			}
+			events, count, err := s.AccessHistory(ctx, sim, "failed", 1, 1)
+			if err != nil || count != 1 || len(events) != 1 || events[0].Stage != "session" || events[0].Reason != "未鉴权即发送心跳" {
+				t.Fatal("缺少未鉴权心跳的拒绝记录", err)
+			}
 			start, size := 29, 37
 			if len(sim) == 20 {
 				start, size = 45, 76
@@ -60,6 +67,16 @@ func TestTerminalLifecycle(t *testing.T) {
 				t.Fatal("错误终端 ID 注册成功")
 			}
 			copy(reg[start:], "JT001")
+			if ack := link()(0x100, reg); len(ack.body) != 3 || ack.body[2] == 0 {
+				t.Fatal("未审批就发码")
+			}
+			pending, err := s.List(ctx)
+			if err != nil || len(pending) != 1 || pending[0].Registration == nil || pending[0].Registered {
+				t.Fatal("未进入待审批状态", err)
+			}
+			if err := s.Review(ctx, sim, pending[0].Registration.RequestID, "approve", "admin"); err != nil {
+				t.Fatal(err)
+			}
 			send := link()
 			ack := send(0x100, reg)
 			if ack.kind != 0x8100 || ack.body[2] != 0 {
@@ -75,7 +92,7 @@ func TestTerminalLifecycle(t *testing.T) {
 			if send(0x102, auth).body[4] != 0 || send(2, nil).body[4] != 0 {
 				t.Fatal("鉴权或心跳失败")
 			}
-			if s.Remove(ctx, sim, false) == nil {
+			if s.Remove(ctx, sim, false, "admin") == nil {
 				t.Fatal("不应删除在线终端")
 			}
 			pos := make([]byte, 28)
@@ -100,14 +117,14 @@ func TestTerminalLifecycle(t *testing.T) {
 			if reconnected(3, nil).body[4] != 0 || link()(0x102, auth).body[4] == 0 {
 				t.Fatal("注销后旧凭据仍然可用")
 			}
-			if err := s.Save(ctx, sim, "换车", "JT002", 0, false); err != nil {
+			if err := s.Save(ctx, sim, "换车", "JT002", 0, false, "admin"); err != nil {
 				t.Fatal(err)
 			}
 			rows, err = s.List(ctx)
 			if err != nil || rows[0].Positioned || rows[0].PositionAt != 0 || rows[0].LastSeen != 0 || rows[0].Channels != 0 || rows[0].Latitude != 0 {
 				t.Fatal("新终端保留了上一台的状态")
 			}
-			if err := s.Remove(ctx, sim, false); err != nil {
+			if err := s.Remove(ctx, sim, false, "admin"); err != nil {
 				t.Fatal(err)
 			}
 		})

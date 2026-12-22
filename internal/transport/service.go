@@ -3,14 +3,13 @@ package transport
 import (
 	"bufio"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -25,24 +24,25 @@ import (
 
 // 在线状态只认当前已经鉴权的连接，不从持久记录恢复。
 type Terminal struct {
-	SIM        string  `gorm:"column:sim;primaryKey;size:20" json:"sim"`
-	Name       string  `gorm:"size:96" json:"name"`
-	Serial     string  `gorm:"size:30" json:"serial"`
-	Channels   int     `json:"channels"`
-	Plate      string  `gorm:"size:96" json:"plate"`
-	Digest     string  `gorm:"size:64" json:"-"`
-	Peer       string  `gorm:"size:64" json:"peer"`
-	LastSeen   int64   `json:"last_seen"`
-	PositionAt int64   `json:"position_at"`
-	Positioned bool    `json:"positioned"`
-	Latitude   float64 `json:"latitude"`
-	Longitude  float64 `json:"longitude"`
-	Speed      float64 `json:"speed"`
-	Heading    int     `json:"heading"`
-	ACC        bool    `gorm:"column:acc" json:"acc"`
-	Alarm      string  `gorm:"size:8" json:"alarm"`
-	Online     bool    `gorm:"-" json:"online"`
-	Registered bool    `gorm:"-" json:"registered"`
+	SIM          string        `gorm:"column:sim;primaryKey;size:20" json:"sim"`
+	Name         string        `gorm:"size:96" json:"name"`
+	Serial       string        `gorm:"size:30" json:"serial"`
+	Channels     int           `json:"channels"`
+	Plate        string        `gorm:"size:96" json:"plate"`
+	Digest       string        `gorm:"size:64" json:"-"`
+	Peer         string        `gorm:"size:64" json:"peer"`
+	LastSeen     int64         `json:"last_seen"`
+	PositionAt   int64         `json:"position_at"`
+	Positioned   bool          `json:"positioned"`
+	Latitude     float64       `json:"latitude"`
+	Longitude    float64       `json:"longitude"`
+	Speed        float64       `json:"speed"`
+	Heading      int           `json:"heading"`
+	ACC          bool          `gorm:"column:acc" json:"acc"`
+	Alarm        string        `gorm:"size:8" json:"alarm"`
+	Online       bool          `gorm:"-" json:"online"`
+	Registered   bool          `gorm:"-" json:"registered"`
+	Registration *Registration `gorm:"-" json:"registration,omitempty"`
 }
 
 func (Terminal) TableName() string { return "jt_terminals" }
@@ -52,6 +52,8 @@ type Service struct {
 	cfg       conf.Transport
 	Warning   string
 	mu        sync.Mutex
+	logMu     sync.Mutex
+	recent    map[AccessEvent]time.Time
 	sessions  map[string]*session
 	previews  map[string]*preview
 	listeners []net.Listener
@@ -67,11 +69,16 @@ type session struct {
 	seq     uint16
 }
 
+// Models 仅列出部标持久数据，跨库工具复用此清单，无需启动监听或恢复在线会话。
+func Models() []any {
+	return []any{new(Terminal), new(Registration), new(AccessEvent)}
+}
+
 func New(db *gorm.DB, cfg conf.Transport) (*Service, error) {
 	if db == nil {
 		return nil, errors.New("部标设备数据库不可用")
 	}
-	if err := db.AutoMigrate(&Terminal{}); err != nil {
+	if err := db.AutoMigrate(Models()...); err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -149,22 +156,41 @@ func (s *Service) serve(l net.Listener, media bool) {
 	}
 }
 func (s *Service) List(ctx context.Context) ([]Terminal, error) {
-	rows := []Terminal{}
-	err := s.db.WithContext(ctx).Order("sim").Find(&rows).Error
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	rows := []Terminal{}
+	db := s.db.WithContext(ctx)
+	if err := db.Order("sim").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	var requests []Registration
+	if err := db.Find(&requests).Error; err != nil {
+		return nil, err
+	}
+	bySIM := make(map[string]*Registration, len(requests))
+	now := time.Now().Unix()
+	for i := range requests {
+		r := &requests[i]
+		if r.expired(now) {
+			r.State = "expired"
+		}
+		bySIM[r.SIM] = r
+	}
 	for i := range rows {
 		rows[i].Online = s.sessions[rows[i].SIM] != nil
 		rows[i].Registered = rows[i].Digest != ""
+		if !rows[i].Registered {
+			rows[i].Registration = bySIM[rows[i].SIM]
+		}
 	}
-	return rows, err
+	return rows, nil
 }
 
 var number = regexp.MustCompile(`^([0-9]{12}|[0-9]{20})$`)
 var serialNumber = regexp.MustCompile(`^[A-Za-z0-9_-]{1,30}$`)
 var ErrDB = errors.New("部标档案操作失败")
 
-func (s *Service) Save(ctx context.Context, id, name, serial string, channels int, create bool) error {
+func (s *Service) Save(ctx context.Context, id, name, serial string, channels int, create bool, actor string) error {
 	id = normalize(id)
 	name = strings.TrimSpace(name)
 	serial = strings.TrimSpace(serial)
@@ -175,14 +201,19 @@ func (s *Service) Save(ctx context.Context, id, name, serial string, channels in
 	defer s.mu.Unlock()
 	db := s.db.WithContext(ctx)
 	if create {
-		res := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&Terminal{SIM: id, Name: name, Serial: serial, Channels: channels})
-		if res.Error != nil {
-			return ErrDB
-		}
-		if res.RowsAffected == 0 {
-			return errors.New("该号码已建档")
-		}
-		return nil
+		return db.Transaction(func(tx *gorm.DB) error {
+			res := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&Terminal{SIM: id, Name: name, Serial: serial, Channels: channels})
+			if res.Error != nil {
+				return ErrDB
+			}
+			if res.RowsAffected == 0 {
+				return errors.New("该号码已建档")
+			}
+			if (AccessEvent{SIM: id, Actor: actor, Stage: "review", Result: "info", Reason: "已建档，等待终端注册"}).save(tx) != nil {
+				return ErrDB
+			}
+			return nil
+		})
 	}
 	var row Terminal
 	if db.Where("sim = ?", id).Take(&row).Error != nil {
@@ -211,27 +242,56 @@ func (s *Service) Save(ctx context.Context, id, name, serial string, channels in
 		changes["acc"] = false
 		changes["alarm"] = ""
 	}
-	if db.Model(&row).Updates(changes).Error != nil {
-		return ErrDB
-	}
-	return nil
+	return db.Transaction(func(tx *gorm.DB) error {
+		if row.Serial != serial {
+			if err := tx.Where("sim = ?", id).Delete(&Registration{}).Error; err != nil {
+				return ErrDB
+			}
+			if err := (AccessEvent{SIM: id, Actor: actor, Stage: "review", Result: "info", Reason: "终端 ID 已变更，需重新申请"}).save(tx); err != nil {
+				return ErrDB
+			}
+		}
+		if tx.Model(&row).Updates(changes).Error != nil {
+			return ErrDB
+		}
+		return nil
+	})
 }
-func (s *Service) Remove(ctx context.Context, id string, reset bool) error {
+func (s *Service) Remove(ctx context.Context, id string, reset bool, actor string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.sessions[id] != nil {
 		return errors.New("请先让终端离线")
 	}
-	db := s.db.WithContext(ctx).Where("sim = ?", id)
-	if reset {
-		db = db.Model(&Terminal{}).Update("digest", "")
-	} else {
-		db = db.Delete(&Terminal{})
-	}
-	if db.Error != nil || db.RowsAffected != 1 {
-		return ErrDB
-	}
-	return nil
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if tx.Where("sim = ?", id).Delete(&Registration{}).Error != nil {
+			return ErrDB
+		}
+		reason := "档案已删除"
+		if reset {
+			// 尚未发码时仅需撤销申请，避免 MySQL 将空值更新计为 0 行而回滚。
+			var row Terminal
+			if tx.Select("sim", "digest").Where("sim = ?", id).Take(&row).Error != nil {
+				return ErrDB
+			}
+			if row.Digest != "" {
+				res := tx.Model(&row).Update("digest", "")
+				if res.Error != nil || res.RowsAffected != 1 {
+					return ErrDB
+				}
+			}
+			reason = "已重置注册，需重新申请"
+		} else {
+			res := tx.Where("sim = ?", id).Delete(&Terminal{})
+			if res.Error != nil || res.RowsAffected != 1 {
+				return ErrDB
+			}
+		}
+		if (AccessEvent{SIM: id, Actor: actor, Stage: "review", Result: "info", Reason: reason}).save(tx) != nil {
+			return ErrDB
+		}
+		return nil
+	})
 }
 func (s *Service) Locate(id string) error {
 	s.mu.Lock()
@@ -254,44 +314,42 @@ func (v *session) send(kind uint16, body []byte) (uint16, error) {
 	return v.seq, err
 }
 func digest(value []byte) string { return fmt.Sprintf("%x", sha256.Sum256(value)) }
-func (s *Service) register(m message) []byte {
-	reply := be.AppendUint16(nil, m.seq)
-	serial, plate, err := m.registration()
-	if err != nil {
-		return append(reply, 4)
-	}
-	var key [16]byte
-	_, _ = rand.Read(key[:])
-	auth := []byte(hex.EncodeToString(key[:]))
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var row Terminal
-	db := s.db.WithContext(s.ctx)
-	if db.Where("sim = ? AND serial = ?", m.sim, serial).Take(&row).Error != nil || row.Serial != serial {
-		return append(reply, 4)
-	}
-	if row.Digest != "" || s.sessions[m.sim] != nil {
-		return append(reply, 3)
-	}
-	res := db.Model(&row).Where("digest = ?", "").Updates(map[string]any{"digest": digest(auth), "plate": plate, "last_seen": 0, "peer": ""})
-	if res.Error != nil || res.RowsAffected != 1 {
-		return append(reply, 4)
-	}
-	return append(append(reply, 0), auth...)
-}
 func (s *Service) authenticate(v *session, m message) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var row Terminal
 	db := s.db.WithContext(s.ctx)
-	if db.Where("sim = ?", m.sim).Take(&row).Error != nil || row.Digest == "" || subtle.ConstantTimeCompare([]byte(row.Digest), []byte(digest(m.credential()))) != 1 {
-		return false
+	event := AccessEvent{SIM: m.sim, Peer: v.ip, Stage: "auth", Result: "failed"}
+	fail := func(reason string) bool { event.Reason = reason; s.logAccess(event); return false }
+	hit := db.Where("sim = ?", m.sim).Limit(1).Find(&row)
+	if hit.Error != nil {
+		return fail("读取终端档案失败")
+	}
+	event.Unknown = hit.RowsAffected == 0
+	switch {
+	case m.kind != 0x0102:
+		event.Stage = "session"
+		if m.kind == 2 {
+			return fail("未鉴权即发送心跳")
+		}
+		return fail("未鉴权即发送业务报文")
+	case event.Unknown:
+		return fail("终端未建档，无法鉴权")
+	case row.Digest == "":
+		return fail("尚未取得鉴权码，请先完成注册")
+	case len(m.credential()) == 0:
+		return fail("鉴权报文格式错误或鉴权码为空")
+	case subtle.ConstantTimeCompare([]byte(row.Digest), []byte(digest(m.credential()))) != 1:
+		return fail("鉴权码不匹配，请核对终端保存的鉴权码")
 	}
 	if db.Model(&row).Updates(map[string]any{"peer": v.ip, "last_seen": time.Now().Unix()}).Error != nil {
-		return false
+		return fail("保存鉴权状态失败")
 	}
+	event.Result, event.Reason = "success", "鉴权成功，终端上线"
+	s.logAccess(event)
 	if old := s.sessions[m.sim]; old != nil && old != v {
 		s.endLocked(old)
+		s.logAccess(AccessEvent{SIM: old.sim, Peer: old.ip, Stage: "session", Result: "info", Reason: "旧连接已由新会话替换"})
 		old.conn.Close()
 	}
 	// 1078 帧只有 6 字节 BCD。若新的信令连接导致来源不再唯一，终止受影响的预览。
@@ -318,31 +376,55 @@ func (s *Service) signal(conn net.Conn) {
 	ip, _, _ := net.SplitHostPort(conn.RemoteAddr().String())
 	v := &session{ip: ip, conn: conn}
 	r := bufio.NewReader(conn)
-	defer func() { s.mu.Lock(); s.endLocked(v); s.mu.Unlock() }()
+	closed := "终端连接已断开"
+	defer func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.sessions[v.sim] == v {
+			s.endLocked(v)
+			s.logAccess(AccessEvent{SIM: v.sim, Peer: v.ip, Stage: "session", Result: "info", Reason: closed})
+		}
+	}()
 	authenticated := false
 	deadline := time.Now().Add(15 * time.Second)
 	for {
 		_ = conn.SetReadDeadline(deadline)
 		m, err := readMessage(r)
 		if err != nil {
+			if errors.Is(err, os.ErrDeadlineExceeded) {
+				closed = "终端心跳超时"
+			}
+			if errors.Is(err, invalid) {
+				closed = "报文格式或校验错误，连接已关闭"
+				if !authenticated {
+					s.logAccess(AccessEvent{SIM: v.sim, Peer: ip, Stage: "session", Result: "failed", Reason: closed})
+				}
+			}
 			return
 		}
 		if v.sim == "" {
 			v.sim = m.sim
 		}
 		if v.sim != m.sim {
+			closed = "同一连接的终端号码发生变化，连接已关闭"
+			if !authenticated {
+				s.logAccess(AccessEvent{SIM: v.sim, Peer: ip, Stage: "session", Result: "failed", Reason: closed})
+			}
 			return
 		}
 		if !authenticated && m.kind == 0x0100 {
-			resp := s.register(m)
-			if _, err = v.send(0x8100, resp); err != nil || resp[2] != 0 {
+			resp := s.register(m, ip)
+			if _, err = v.send(0x8100, resp); err != nil && resp[2] == 0 {
+				s.logAccess(AccessEvent{SIM: v.sim, Peer: ip, Stage: "register", Result: "failed", Reason: "注册应答发送失败，请核实后重置注册"})
+			}
+			if err != nil || resp[2] != 0 {
 				return
 			}
 			continue
 		}
 		code := byte(0)
 		if !authenticated {
-			authenticated = m.kind == 0x0102 && s.authenticate(v, m)
+			authenticated = s.authenticate(v, m)
 			if !authenticated {
 				code = 1
 			}
@@ -403,6 +485,7 @@ func (s *Service) report(v *session, m message) byte {
 		return 1
 	}
 	if m.kind == 3 {
+		s.logAccess(AccessEvent{SIM: v.sim, Peer: v.ip, Stage: "session", Result: "info", Reason: "终端主动注销，鉴权码已失效"})
 		s.endLocked(v)
 	}
 	return 0
