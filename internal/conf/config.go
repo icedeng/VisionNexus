@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
@@ -97,11 +98,12 @@ type ServerEvent struct {
 }
 
 type ServerHTTP struct {
-	Port      int         `comment:"http 端口"`                // 服务器端口号
-	Timeout   Duration    `comment:"请求超时时间"`                 // 请求超时时间
-	JwtSecret string      `comment:"jwt 秘钥，空串时，每次启动程序将随机赋值"` // JWT密钥
-	PProf     ServerPPROF // Pprof配置
-	AuthURL   string      `comment:"第三方认证服务地址，空串则不启用，post 请求返回 200 表示认证通过，填写本服务 /health 表示免鉴权但不安全!"`
+	Port                int            `comment:"http 端口"`                // 服务器端口号
+	Timeout             Duration       `comment:"请求超时时间"`                 // 请求超时时间
+	JwtSecret           string         `comment:"jwt 秘钥，空串时，每次启动程序将随机赋值"` // JWT密钥
+	PProf               ServerPPROF    // Pprof配置
+	AuthURL             string         `comment:"第三方认证服务地址，空串则不启用，post 请求返回 200 表示认证通过，填写本服务 /health 表示免鉴权但不安全!"`
+	MediaTrustedProxies []netip.Prefix `comment:"播放代理可信前置代理 CIDR，留空不采信转发头" json:"-"`
 }
 
 // ServerPPROF 控制诊断入口；启用后同时校验真实连接来源和管理员 Bearer 身份。
@@ -919,6 +921,10 @@ type SIPLog struct {
 }
 
 type Media struct {
+	RTMPPublishHost                string `comment:"编码器可达的推流域名或 IP，不含协议和端口"`
+	RTMPPublishPort                int    `comment:"RTMP 对外端口"`
+	RTMPSPublishEnabled            bool   `comment:"提供 RTMPS 推流地址，需预先配置 TLS 入口"`
+	RTMPSPublishPort               int    `comment:"RTMPS 对外端口"`
 	IP                             string `comment:"媒体服务器 IP"`
 	HTTPPort                       int    `comment:"媒体服务器 HTTP 端口"`
 	Secret                         string `comment:"媒体服务器密钥"`

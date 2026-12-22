@@ -31,10 +31,12 @@ import (
 	"github.com/icedeng/VisionNexus/internal/data"
 	"github.com/icedeng/VisionNexus/internal/push"
 	"github.com/icedeng/VisionNexus/pkg/gbs"
+	"github.com/icedeng/VisionNexus/plugin/stat"
 	"github.com/ixugo/goddd/domain/uniqueid"
 	"github.com/ixugo/goddd/domain/uniqueid/store/uniqueiddb"
 	"github.com/ixugo/goddd/domain/version/versionapi"
 	"github.com/ixugo/goddd/pkg/orm"
+	"github.com/ixugo/goddd/pkg/system"
 	"gorm.io/gorm"
 )
 
@@ -116,6 +118,8 @@ func NewHTTPHandler(uc *Usecase) http.Handler {
 	go func() {
 		defer close(done)
 		var workers sync.WaitGroup
+		workers.Go(func() { stat.LoadTopContext(ctx, system.Getwd()) })
+		workers.Go(func() { sampleGoroutines(ctx) })
 		workers.Add(1)
 		go func() { defer workers.Done(); sightcore.Run(ctx) }()
 		workers.Add(1)

@@ -8,7 +8,7 @@ import (
 	"gorm.io/gorm"
 )
 
-// Table 保留 FindWithContext 的分页逻辑。各领域自行提供特殊写入和统计。
+// Table 保留 ListWithContext 的分页逻辑。各领域自行提供特殊写入和统计。
 type Table[T any] struct{ db *gorm.DB }
 
 func New[T any](db *gorm.DB) Table[T] { return Table[T]{db: db} }
@@ -17,7 +17,7 @@ func New[T any](db *gorm.DB) Table[T] { return Table[T]{db: db} }
 func Handle[T any](table Table[T]) *gorm.DB { return table.db }
 
 func (t Table[T]) List(ctx context.Context, rows *[]*T, page orm.Pager, filters ...orm.QueryOption) (int64, error) {
-	return orm.FindWithContext(ctx, t.db, rows, page, filters...)
+	return orm.ListWithContext(ctx, t.db, rows, page, filters...)
 }
 func (t Table[T]) Get(ctx context.Context, row *T, filters ...orm.QueryOption) error {
 	return orm.FirstWithContext(ctx, t.db, row, filters...)

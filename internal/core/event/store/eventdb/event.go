@@ -23,7 +23,7 @@ func NewEvent(db *gorm.DB) Event {
 
 // List implements event.EventStorer.
 func (d Event) List(ctx context.Context, bs *[]*event.Event, page orm.Pager, opts ...orm.QueryOption) (int64, error) {
-	return orm.FindWithContext(ctx, d.db, bs, page, opts...)
+	return orm.ListWithContext(ctx, d.db, bs, page, opts...)
 }
 
 // Get implements event.EventStorer.

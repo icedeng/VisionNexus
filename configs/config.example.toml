@@ -43,6 +43,8 @@
     JwtSecret = ''
     # 第三方认证服务地址，空串则不启用，post 请求返回 200 表示认证通过，填写本服务 /health 表示免鉴权但不安全!
     AuthURL = ''
+    # 仅用于 /proxy/sms/ 播放。前置代理须覆盖转发头，同机 Nginx 可填 ['127.0.0.1/32', '::1/128']。
+    MediaTrustedProxies = []
 
     [Server.HTTP.PProf]
       # 性能诊断接口默认关闭；启用后需要管理员 Bearer 令牌。
@@ -230,6 +232,12 @@
     RotationSize = 50
 
 [Media]
+  # 默认节点推流入口。启用时同时填写编码器可达的域名或 IP 与映射后的 TCP 端口。
+  RTMPPublishHost = ''
+  RTMPPublishPort = 0
+  # 如已在媒体服务或网关配置 TLS 证书和监听，可启用并填写独立对外端口。
+  RTMPSPublishEnabled = false
+  RTMPSPublishPort = 0
   # 媒体服务器 IP
   IP = '127.0.0.1'
   # 媒体服务器 HTTP 端口

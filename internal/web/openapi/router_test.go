@@ -293,3 +293,23 @@ func TestPublicDocumentationConfigDoesNotExposeSecrets(t *testing.T) {
 		}
 	}
 }
+
+func TestAppListCredentialSummary(t *testing.T) {
+	_, service, principal, _ := apiFixture(t)
+	r := gin.New()
+	New(service).admin(r.Group("/admin/open-platform"))
+	check := func(active bool) {
+		t.Helper()
+		out := httptest.NewRecorder()
+		r.ServeHTTP(out, httptest.NewRequest("GET", "/admin/open-platform/apps?q=api-test", nil))
+		body := out.Body.String()
+		if out.Code != 200 || !strings.Contains(body, fmt.Sprintf(`"has_credential":%t`, active)) || !strings.Contains(body, `"total":1`) || strings.Contains(body, principal.Credential.AccessKey) {
+			t.Fatal("应用列表的有效凭据状态或总数错误")
+		}
+	}
+	check(true)
+	if err := service.Revoke(principal.App.ID, principal.Credential.ID, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+}

@@ -11,18 +11,24 @@ pprof 默认关闭。开启 `Server.HTTP.PProf.Enabled` 后，`/debug/pprof/*` �
 
 ## 本机采集
 
-将通过平台正常登录取得的令牌放入当前终端的 `VISIONNEXUS_ADMIN_TOKEN` 环境变量，勿写入仓库、URL 或共享脚本。以下示例假设 HTTP 端口为 `15123`，按实际配置替换：
+将通过平台正常登录取得的令牌放入当前终端的 `VISIONNEXUS_ADMIN_TOKEN` 环境变量，勿写入仓库、URL 或共享脚本。在仓库根目录可使用以下快捷命令，默认连接 `127.0.0.1:15123`，可追加 `HTTP_PORT=实际端口`。按 `Ctrl+C` 结束轮询。
+
+| 命令 | 接口与前提 |
+| --- | --- |
+| `make expva/http` | 每秒读取 `/debug/vars`，需要开启诊断并允许实际来源 IP |
+| `make expva/db` | 每 5 秒读取 `/admin/database/status`，检查数据库连接和结构版本。仅需管理员认证，独立于 pprof 开关 |
+
+单次采集可通过标准输入向 curl 传递认证头，避免将令牌放入命令参数。
 
 ```sh
-curl --fail \
-  -H "Authorization: Bearer ${VISIONNEXUS_ADMIN_TOKEN}" \
-  http://127.0.0.1:15123/debug/pprof/
+printf 'Authorization: Bearer %s\n' "${VISIONNEXUS_ADMIN_TOKEN:?}" |
+  curl --fail --noproxy '*' --header @- http://127.0.0.1:15123/debug/pprof/
 
 # 采集 10 秒 CPU profile，再离线分析。
-curl --fail \
-  -H "Authorization: Bearer ${VISIONNEXUS_ADMIN_TOKEN}" \
-  'http://127.0.0.1:15123/debug/pprof/profile?seconds=10' \
-  -o /tmp/visionnexus-cpu.pprof
+printf 'Authorization: Bearer %s\n' "${VISIONNEXUS_ADMIN_TOKEN:?}" |
+  curl --fail --noproxy '*' --header @- \
+    'http://127.0.0.1:15123/debug/pprof/profile?seconds=10' \
+    -o /tmp/visionnexus-cpu.pprof
 
 go tool pprof /path/to/matching/visionnexus-binary /tmp/visionnexus-cpu.pprof
 ```

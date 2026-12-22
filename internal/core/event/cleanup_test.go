@@ -105,7 +105,7 @@ func (s *progressCleanupEventStore) List(ctx context.Context, out *[]*Event, pag
 	if s.queries > 6 {
 		return 0, errors.New("cleanup test query limit exceeded")
 	}
-	return orm.FindWithContext(ctx, s.db, out, pager, options...)
+	return orm.ListWithContext(ctx, s.db, out, pager, options...)
 }
 
 func (s *progressCleanupEventStore) Session(ctx context.Context, fns ...func(*gorm.DB) error) error {

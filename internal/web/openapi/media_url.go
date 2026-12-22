@@ -2,6 +2,7 @@ package openapi
 
 import (
 	"net"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -22,13 +23,7 @@ func (a *API) mediaBaseURL(c *gin.Context) string {
 			if !network.Contains(ip) {
 				continue
 			}
-			// 代理必须覆盖这些头；拒绝多值，避免猜测代理链中的外部入口。
-			if values := c.Request.Header.Values("X-Forwarded-Host"); len(values) == 1 && validMediaHost(values[0]) {
-				host = values[0]
-			}
-			if values := c.Request.Header.Values("X-Forwarded-Proto"); len(values) == 1 && (values[0] == "http" || values[0] == "https") {
-				scheme = values[0]
-			}
+			scheme, host = ForwardedMediaOrigin(c.Request.Header, scheme, host)
 			break
 		}
 	}
@@ -36,6 +31,17 @@ func (a *API) mediaBaseURL(c *gin.Context) string {
 		return a.S.Config.PublicBaseURL
 	}
 	return scheme + "://" + host
+}
+
+// ForwardedMediaOrigin 仅供已校验直接代理来源的调用方使用，拒绝多值或格式错误的头。
+func ForwardedMediaOrigin(header http.Header, scheme, host string) (string, string) {
+	if values := header.Values("X-Forwarded-Host"); len(values) == 1 && validMediaHost(values[0]) {
+		host = values[0]
+	}
+	if values := header.Values("X-Forwarded-Proto"); len(values) == 1 && (values[0] == "http" || values[0] == "https") {
+		scheme = values[0]
+	}
+	return scheme, host
 }
 
 func validMediaHost(host string) bool {
