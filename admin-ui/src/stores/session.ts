@@ -1,4 +1,4 @@
-import { computed, ref } from 'vue'
+import { ref } from 'vue'
 import { defineStore } from 'pinia'
 import { clearSession, currentUser, login, storeSession } from '../services/auth'
 import { errorMessage } from '../services/api'
@@ -7,7 +7,6 @@ export const useSessionStore = defineStore('session', () => {
   const user = ref(currentUser())
   const loading = ref(false)
   const error = ref('')
-  const isAuthenticated = computed(() => Boolean(localStorage.getItem('visionnexus-token')))
 
   async function signIn(username: string, password: string) {
     loading.value = true
@@ -30,5 +29,5 @@ export const useSessionStore = defineStore('session', () => {
     user.value = ''
   }
 
-  return { user, loading, error, isAuthenticated, signIn, signOut }
+  return { user, loading, error, signIn, signOut }
 })

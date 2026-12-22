@@ -28,7 +28,10 @@ async function submit() {
   passwordError.value = password.value ? '' : '请输入登录密码'
   session.error = ''
 
-  if (usernameError.value || passwordError.value) return
+  if (usernameError.value || passwordError.value) {
+    document.getElementById(usernameError.value ? 'login-username' : 'login-password')?.focus()
+    return
+  }
   try {
     await session.signIn(username.value.trim(), password.value)
     const requested = typeof route.query.redirect === 'string' ? route.query.redirect : ''

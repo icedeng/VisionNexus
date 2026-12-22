@@ -2,8 +2,15 @@
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { X } from '@lucide/vue'
 
-const props = defineProps<{ open: boolean; title: string; description?: string; size?: 'wide'; scrollBody?: boolean }>()
+const props = defineProps<{ open: boolean; title: string; description?: string; size?: 'wide'; scrollBody?: boolean; protectClose?: boolean }>()
 const emit = defineEmits<{ close: [] }>()
+const confirming = ref(false)
+const continueButton = ref<HTMLButtonElement>()
+function requestClose() {
+  if (!props.protectClose) { emit('close'); return }
+  confirming.value = true
+  void nextTick(() => continueButton.value?.focus())
+}
 const panel = ref<HTMLElement>()
 const closeButton = ref<HTMLButtonElement>()
 let previousFocus: HTMLElement | null = null
@@ -17,9 +24,12 @@ function focusFirst() {
 }
 
 function onKeydown(event: KeyboardEvent) {
+  const dialogs = document.querySelectorAll('[role="dialog"][aria-modal="true"]')
+  if (dialogs[dialogs.length - 1] !== panel.value) return
   if (event.key === 'Escape') {
     event.preventDefault()
-    emit('close')
+    if (confirming.value) { confirming.value = false; void nextTick(focusFirst) }
+    else requestClose()
     return
   }
   if (event.key !== 'Tab' || !panel.value) return
@@ -36,7 +46,9 @@ function onKeydown(event: KeyboardEvent) {
   }
 }
 
-watch(() => props.open, async (open) => {
+watch(() => props.open, async (open, previous) => {
+  if (!open && previous === undefined) return
+  confirming.value = false
   if (open) {
     previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
     previousBodyOverflow = document.body.style.overflow
@@ -51,26 +63,31 @@ watch(() => props.open, async (open) => {
     previousFocus?.focus()
     previousFocus = null
   }
-})
+}, { immediate: true })
 
 onBeforeUnmount(() => {
   document.removeEventListener('keydown', onKeydown)
-  document.body.style.overflow = previousBodyOverflow
+  if (props.open) document.body.style.overflow = previousBodyOverflow
 })
 </script>
 
 <template>
   <Teleport to="body">
     <Transition name="palette">
-      <div v-if="open" class="modal-backdrop" role="presentation" @mousedown.self="emit('close')">
+      <div v-if="open" class="modal-backdrop" role="presentation" @mousedown.self="requestClose">
         <section ref="panel" class="modal" :class="{ 'modal-wide': size === 'wide', 'modal-scroll-body': scrollBody }" role="dialog" aria-modal="true" :aria-label="title" @mousedown.stop>
           <div class="modal-head">
             <div><h2>{{ title }}</h2><p v-if="description">{{ description }}</p></div>
-            <button ref="closeButton" type="button" class="icon-btn" aria-label="关闭对话框" @click="emit('close')"><X /></button>
+            <button ref="closeButton" type="button" class="icon-btn" aria-label="关闭对话框" @click="requestClose"><X /></button>
           </div>
-          <div v-if="scrollBody" class="modal-body" role="region" :aria-label="`${title}内容`" tabindex="0"><slot /></div>
+          <div v-if="confirming" role="alert" class="warning-box">
+            <span>关闭后无法再次查看这份凭据，请确认已妥善保存。</span>
+            <button ref="continueButton" type="button" class="btn" @click="confirming = false; closeButton?.focus()">继续查看</button>
+            <button type="button" class="btn btn-danger" @click="emit('close')">确认清除</button>
+          </div>
+          <div v-else-if="scrollBody" class="modal-body" role="region" :aria-label="`${title}内容`" tabindex="0"><slot /></div>
           <slot v-else />
-          <footer v-if="$slots.footer" class="modal-foot"><slot name="footer" /></footer>
+          <footer v-if="$slots.footer && !confirming" class="modal-foot"><slot name="footer" /></footer>
         </section>
       </div>
     </Transition>

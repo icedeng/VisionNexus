@@ -6,6 +6,7 @@ const router = createRouter({
   history: createWebHashHistory(),
   scrollBehavior(to, _from, savedPosition) {
     if (savedPosition) return savedPosition
+    if (to.path === _from.path && !to.hash) return false
     if (to.hash) return { el: to.hash, top: 80 }
     return { top: 0 }
   },
@@ -17,7 +18,7 @@ const router = createRouter({
       component: () => import('../layouts/AppShell.vue'),
       children: [
         ...accessGatewayRoutes,
-        { path: 'sightcore', name: 'sightcore', component: () => import('../features/sightcore/SightCoreView.vue'), meta: { title: 'AI 分析管理', group: '平台运维' } },
+        { path: 'sightcore', name: 'sightcore', component: () => import('../features/sightcore/SightCoreView.vue'), meta: { title: 'AI 分析管理', group: '平台管理' } },
         { path: '', redirect: '/overview' },
         { path: 'overview', name: 'overview', component: () => import('../views/OverviewView.vue'), meta: { title: '运行总览', group: '工作台' } },
         { path: 'live', name: 'live', component: () => import('../views/LiveView.vue'), meta: { title: '实时监控', group: '视频值守' } },
@@ -35,18 +36,18 @@ const router = createRouter({
         { path: 'channels/:id', name: 'channel-detail', component: () => import('../views/ChannelDetailView.vue'), meta: { title: '通道详情', group: '资源管理' } },
         { path: 'push-streams', name: 'push-streams', component: () => import('../views/PushStreamsView.vue'), meta: { title: 'RTMP 推流', group: '资源管理' } },
         { path: 'pull-streams', name: 'pull-streams', component: () => import('../views/PullStreamsView.vue'), meta: { title: 'RTSP 拉流', group: '资源管理' } },
-        { path: 'media-servers', name: 'media-servers', component: () => import('../views/MediaServersView.vue'), meta: { title: '媒体节点', group: '平台运维' } },
-        { path: 'media-servers/:id', name: 'media-server-detail', component: () => import('../views/MediaServerDetailView.vue'), meta: { title: '媒体节点详情', group: '平台运维' } },
-        { path: 'open-platform', name: 'open-platform', component: () => import('../views/OpenPlatformView.vue'), meta: { title: '开放平台', group: '平台运维' } },
-        { path: 'open-platform/apps/:id', name: 'open-platform-detail', component: () => import('../views/OpenPlatformView.vue'), meta: { title: '应用详情', group: '平台运维' } },
-        { path: 'system-status', name: 'system-status', component: () => import('../views/SystemStatusView.vue'), meta: { title: '系统状态', group: '平台运维' } },
-        { path: 'snapshot-settings', name: 'snapshot-settings', component: () => import('../views/SnapshotSettingsView.vue'), meta: { title: '抓拍设置', group: '平台运维' } },
-        { path: 'player-settings', name: 'player-settings', component: () => import('../views/PlayerSettingsView.vue'), meta: { title: '播放器设置', group: '平台运维' } },
-        { path: 'sip-settings', name: 'sip-settings', component: () => import('../views/SipSettingsView.vue'), meta: { title: 'SIP 设置', group: '平台运维' } },
-        { path: 'gb28181-capabilities', name: 'gb28181-capabilities', component: () => import('../views/GBProtocolCapabilitiesView.vue'), meta: { title: '国标能力', group: '平台运维' } },
-        { path: 'gb28181-cascade', name: 'gb28181-cascade', component: () => import('../views/GBCascadeView.vue'), meta: { title: '级联平台', group: '平台运维' } },
-        { path: 'diagnostics', name: 'diagnostics', component: () => import('../views/DiagnosticsView.vue'), meta: { title: '协议诊断', group: '平台运维' } },
-        { path: 'upgrade', name: 'upgrade', component: () => import('../views/UpgradeView.vue'), meta: { title: '版本升级', group: '平台运维' } },
+        { path: 'media-servers', name: 'media-servers', component: () => import('../views/MediaServersView.vue'), meta: { title: '媒体节点', group: '平台管理' } },
+        { path: 'media-servers/:id', name: 'media-server-detail', component: () => import('../views/MediaServerDetailView.vue'), meta: { title: '媒体节点详情', group: '平台管理' } },
+        { path: 'open-platform', name: 'open-platform', component: () => import('../views/OpenPlatformView.vue'), meta: { title: '开放平台', group: '平台管理' } },
+        { path: 'open-platform/apps/:id', name: 'open-platform-detail', component: () => import('../views/OpenPlatformView.vue'), meta: { title: '应用详情', group: '平台管理' } },
+        { path: 'system-status', name: 'system-status', component: () => import('../views/SystemStatusView.vue'), meta: { title: '系统状态', group: '平台管理' } },
+        { path: 'snapshot-settings', name: 'snapshot-settings', component: () => import('../views/SnapshotSettingsView.vue'), meta: { title: '抓拍设置', group: '平台管理' } },
+        { path: 'player-settings', name: 'player-settings', component: () => import('../views/PlayerSettingsView.vue'), meta: { title: '播放器设置', group: '平台管理' } },
+        { path: 'sip-settings', name: 'sip-settings', component: () => import('../views/SipSettingsView.vue'), meta: { title: 'SIP 设置', group: '平台管理' } },
+        { path: 'gb28181-capabilities', name: 'gb28181-capabilities', component: () => import('../views/GBProtocolCapabilitiesView.vue'), meta: { title: '国标能力', group: '平台管理' } },
+        { path: 'gb28181-cascade', name: 'gb28181-cascade', component: () => import('../views/GBCascadeView.vue'), meta: { title: '级联平台', group: '平台管理' } },
+        { path: 'diagnostics', name: 'diagnostics', component: () => import('../views/DiagnosticsView.vue'), meta: { title: '协议诊断', group: '平台管理' } },
+        { path: 'upgrade', name: 'upgrade', component: () => import('../views/UpgradeView.vue'), meta: { title: '版本升级', group: '平台管理' } },
         { path: 'account', name: 'account', component: () => import('../views/AccountView.vue'), meta: { title: '账号安全', group: '个人设置' } },
       ],
     },

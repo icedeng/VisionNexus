@@ -1,4 +1,4 @@
-// HTTP 管理页面可能没有 randomUUID，getRandomValues 仍可用于生成幂等键。
+// HTTP 管理页面可能没有 randomUUID，getRandomValues 仍可用于生成请求标识。
 export function createRequestKey() {
   if (typeof globalThis.crypto.randomUUID === 'function') return globalThis.crypto.randomUUID()
   const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16))

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import ListPagination from '../../../components/ListPagination.vue'
 import { DEFAULT_PAGE_SIZE } from '../../../utils/pagination'
-import { createRequestKey } from '../requestKey'
+import { createRequestKey } from '../../../utils/requestKey'
 import { computed, reactive, ref, shallowRef, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, RefreshCw, Settings2, PlugZap } from '@lucide/vue'
