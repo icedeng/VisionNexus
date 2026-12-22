@@ -1,4 +1,4 @@
-// Package transport 处理车载终端的 JT/T 808 信令与 JT/T 1078 实时预览。
+// Package transport 处理车载终端的 JT/T 808 信令与 JT/T 1078 实时音视频、录像回放与对讲。
 package transport
 
 import (
@@ -32,8 +32,13 @@ func bcd(data []byte) (string, error) {
 	return hex.EncodeToString(data), nil
 }
 
-// 仅接收未加密的单包消息。拒绝分包，防止将片段误当作完整消息。
+// 普通消息只接受单包。录像目录分包由已鉴权会话按序号重组。
 func readMessage(r *bufio.Reader) (message, error) {
+	return (*session)(nil).readMessage(r)
+}
+
+func (v *session) readMessage(r *bufio.Reader) (message, error) {
+next:
 	var data []byte
 	started := false
 	for {
@@ -58,7 +63,7 @@ func readMessage(r *bufio.Reader) (message, error) {
 			}
 			b = 0x7c + v
 		}
-		if len(data) >= 1041 {
+		if len(data) >= 1045 {
 			return message{}, invalid
 		}
 		data = append(data, b)
@@ -74,7 +79,7 @@ func readMessage(r *bufio.Reader) (message, error) {
 		return message{}, invalid
 	}
 	attr := be.Uint16(data[2:])
-	if attr&0xbc00 != 0 {
+	if attr&0x9c00 != 0 {
 		return message{}, invalid
 	}
 	offset, header := 4, 12
@@ -84,14 +89,31 @@ func readMessage(r *bufio.Reader) (message, error) {
 		}
 		offset, header = 5, 17
 	}
-	if len(data) != header+int(attr&1023)+1 {
+	extra := 0
+	if attr&0x2000 != 0 {
+		extra = 4
+	}
+	if len(data) != header+extra+int(attr&1023)+1 {
 		return message{}, invalid
 	}
 	sim, err := bcd(data[offset : header-2])
 	if err != nil {
 		return message{}, err
 	}
-	return message{be.Uint16(data), be.Uint16(data[header-2:]), sim, data[header : len(data)-1]}, nil
+	m := message{be.Uint16(data), be.Uint16(data[header-2:]), sim, data[header+extra : len(data)-1]}
+	if extra > 0 {
+		if v == nil || v.sim != sim || m.kind != 0x1205 {
+			return message{}, invalid
+		}
+		complete, err := v.mergeCatalog(&m, be.Uint16(data[header:]), be.Uint16(data[header+2:]))
+		if err != nil {
+			return message{}, err
+		}
+		if !complete {
+			goto next
+		}
+	}
+	return m, nil
 }
 
 func (m message) encode() []byte {
@@ -149,14 +171,14 @@ func (m message) credential() []byte {
 	}
 	return m.body[1 : 1+int(m.body[0])]
 }
-func location(body []byte) (map[string]any, error) {
+func location(body []byte) (Position, error) {
 	if len(body) < 28 {
-		return nil, invalid
+		return Position{}, invalid
 	}
 	status := be.Uint32(body[4:])
 	lat, lon := float64(be.Uint32(body[8:]))/1e6, float64(be.Uint32(body[12:]))/1e6
 	if lat > 90 || lon > 180 || be.Uint16(body[20:]) > 359 {
-		return nil, invalid
+		return Position{}, invalid
 	}
 	if status&4 != 0 {
 		lat = -lat
@@ -166,19 +188,23 @@ func location(body []byte) (map[string]any, error) {
 	}
 	clock, err := bcd(body[22:28])
 	if err != nil {
-		return nil, err
+		return Position{}, err
 	}
 	stamp, err := time.ParseInLocation("20060102150405", "20"+clock, time.FixedZone("CST", 8*3600))
 	if err != nil {
-		return nil, invalid
+		return Position{}, invalid
 	}
 	for extra := body[28:]; len(extra) > 0; {
 		if len(extra) < 2 || len(extra) < int(extra[1])+2 {
-			return nil, invalid
+			return Position{}, invalid
 		}
 		extra = extra[2+int(extra[1]):]
 	}
-	return map[string]any{"position_at": stamp.Unix(), "positioned": status&2 != 0, "latitude": lat, "longitude": lon, "speed": float64(be.Uint16(body[18:])) / 10, "heading": be.Uint16(body[20:]), "acc": status&1 != 0, "alarm": fmt.Sprintf("%08X", be.Uint32(body))}, nil
+	return Position{
+		PositionAt: stamp.Unix(), Positioned: status&2 != 0, ACC: status&1 != 0,
+		Latitude: lat, Longitude: lon, Speed: float64(be.Uint16(body[18:])) / 10,
+		Heading: int(be.Uint16(body[20:])), Alarm: fmt.Sprintf("%08X", be.Uint32(body)),
+	}, nil
 }
 
 func normalize(id string) string {

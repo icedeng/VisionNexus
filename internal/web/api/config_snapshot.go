@@ -8,11 +8,15 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/icedeng/VisionNexus/internal/conf"
+	"github.com/icedeng/VisionNexus/internal/core/capture"
 	"github.com/ixugo/goddd/pkg/reason"
 )
 
 // snapshotConfig 只开放平台支持的策略与参数，不接受任意 FFmpeg 命令。
 type snapshotConfig struct {
+	RetainDays           int    `json:"retain_days"`
+	MaxMiB               int    `json:"max_mib"`
+	WarnPercent          int    `json:"warn_percent"`
 	ImmediateDispatch    bool   `json:"immediate_dispatch"`
 	FFmpegMode           string `json:"ffmpeg_mode"`
 	UploadTimeoutSeconds int    `json:"upload_timeout_seconds"`
@@ -33,6 +37,9 @@ type snapshotConfig struct {
 
 func snapshotSettings(media conf.Media) snapshotConfig {
 	value := snapshotConfig{
+		RetainDays:           media.GBSnapshotRetainDays,
+		MaxMiB:               media.GBSnapshotMaxMiB,
+		WarnPercent:          media.GBSnapshotWarnPercent,
 		ImmediateDispatch:    media.GBSnapshotImmediateDispatch,
 		FFmpegMode:           media.GBSnapshotFFmpegMode,
 		UploadTimeoutSeconds: media.GBSnapshotUploadTimeoutSeconds,
@@ -106,6 +113,9 @@ func (value snapshotConfig) validate() error {
 		name            string
 		value, min, max int
 	}{
+		{"抓拍保留天数", value.RetainDays, 0, 3650},
+		{"抓拍容量上限 MiB", value.MaxMiB, 0, 104857600},
+		{"抓拍磁盘告警百分比", value.WarnPercent, 0, 100},
 		{"设备上传等待秒数", value.UploadTimeoutSeconds, 1, 3600},
 		{"FFmpeg并发", value.FFmpegConcurrency, 1, 32},
 		{"扫描间隔毫秒", value.ScanIntervalMS, 100, 60000},
@@ -135,6 +145,9 @@ func (value snapshotConfig) validate() error {
 }
 
 func (value snapshotConfig) applyTo(media *conf.Media) {
+	media.GBSnapshotRetainDays = value.RetainDays
+	media.GBSnapshotMaxMiB = value.MaxMiB
+	media.GBSnapshotWarnPercent = value.WarnPercent
 	media.GBSnapshotImmediateDispatch = value.ImmediateDispatch
 	media.GBSnapshotFFmpegMode = value.FFmpegMode
 	media.GBSnapshotUploadTimeoutSeconds = value.UploadTimeoutSeconds
@@ -151,6 +164,11 @@ func (value snapshotConfig) applyTo(media *conf.Media) {
 	media.GBSnapshotAnalyzeDurationMS = value.AnalyzeDurationMS
 	media.GBSnapshotProbeSizeBytes = value.ProbeSizeBytes
 	media.GBSnapshotJPEGQuality = value.JPEGQuality
+}
+
+func (value snapshotConfig) applyScheduling(service *capture.Service) {
+	service.SetScheduling(time.Duration(value.ScanIntervalMS)*time.Millisecond, value.ImmediateDispatch)
+	service.SetRetention(capture.Retention{Days: value.RetainDays, MaxMiB: value.MaxMiB, WarnPercent: value.WarnPercent})
 }
 
 func (a IPCAPI) captureSettings() snapshotConfig {
@@ -232,7 +250,7 @@ func (a ConfigAPI) updateSnapshotConfig(_ *gin.Context, in *map[string]json.RawM
 			a.uc.GB28181API.snapshot.setLimit(value.FFmpegConcurrency)
 		}
 		if a.uc.GB28181API.captures != nil {
-			a.uc.GB28181API.captures.SetScheduling(time.Duration(value.ScanIntervalMS)*time.Millisecond, value.ImmediateDispatch)
+			value.applyScheduling(a.uc.GB28181API.captures)
 		}
 	}
 	return &value, nil

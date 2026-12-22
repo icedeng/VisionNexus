@@ -232,6 +232,16 @@ func TestStreamStateUsesOriginalChannelAndBinding(t *testing.T) {
 			}
 			check(adapter.OnStreamChangedOnMediaServer(ctx, "edge", "east", "cam"))
 			assertState(false, false)
+			// 拉流端重试会先触发 on_play，使用断流前的快照也不能恢复离线推流的播放状态。
+			check(core.UpdateStreamPlaying(ctx, east, "cam", true))
+			assertState(kind == ipc.TypeRTSP, false)
+			if kind == ipc.TypeRTMP {
+				check(core.UpdateStreamState(ctx, east, func(row *ipc.Channel) { row.IsOnline = true }))
+				check(core.UpdateStreamPlaying(ctx, east, "cam", true))
+				assertState(true, true)
+				check(core.BatchOfflineRTMPOnMediaServer(ctx, "edge"))
+				assertState(false, false)
+			}
 		})
 	}
 }

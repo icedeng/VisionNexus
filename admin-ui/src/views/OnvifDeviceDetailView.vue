@@ -451,6 +451,7 @@ onBeforeUnmount(() => {
         </section>
         <OnvifDeviceTools
           :key="selected"
+          :device-id="selected"
           :path="path"
           :features="features"
           :fetching="fetching"

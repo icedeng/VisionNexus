@@ -34,9 +34,10 @@ func TestChannelStreamStatusesUseLiveMediaPerNode(t *testing.T) {
 			return &zlm.GetMediaListResponse{}, nil
 		}
 		return &zlm.GetMediaListResponse{Data: []zlm.MediaItem{
-			{App: "rtp", Stream: "live", Schema: "rtsp", ReaderCount: 0},
+			{App: "rtp", Stream: "live", Schema: "rtsp", ReaderCount: 0, IsRecordingMP4: true},
 			{App: "rtp", Stream: "live", Schema: "rtmp"},
-			{App: "rtp", Stream: "history-playback-history-only"},
+			{App: "rtp", Stream: "history-playback-history-only", IsRecordingMP4: true},
+			{App: "rtp", Stream: "history-only", Vhost: "foreign", IsRecordingMP4: true},
 			{App: "rtp", Stream: "history-download-history-only"},
 			{App: "live", Stream: "source"},
 		}}, nil
@@ -44,6 +45,11 @@ func TestChannelStreamStatusesUseLiveMediaPerNode(t *testing.T) {
 	for i, want := range []string{"streaming", "idle", "idle", "unknown", "streaming", "unknown"} {
 		if got[i].StreamStatus != want {
 			t.Errorf("channel %d: got %s, want %s", i, got[i].StreamStatus, want)
+		}
+	}
+	for i, want := range []string{"recording", "idle", "idle", "unknown", "idle", "unknown"} {
+		if got[i].RecordingStatus != want {
+			t.Errorf("channel %d: recording got %s, want %s", i, got[i].RecordingStatus, want)
 		}
 	}
 	if len(calls) != 3 {

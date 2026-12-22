@@ -32,6 +32,9 @@ type MediaServer struct {
 	RecordPath        string           `gorm:"column:record_path;notNull;default:''" json:"record_path"`
 	Type              string           `gorm:"column:type;notNull;default:''" json:"type"`
 	TranscodeSuffix   string           `gorm:"column:transcode_suffix;notNull;default:''" json:"transcode_suffix"`
+
+	// 仅随本次节点连接生效，不入库、不对外序列化。
+	publishHookVerified bool
 }
 
 // TableName database table name

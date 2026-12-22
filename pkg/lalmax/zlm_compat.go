@@ -3,9 +3,9 @@ package lalmax
 import "context"
 
 const (
-	closeStreamsPath = "/index/api/close_streams"
-	startRecordPath  = "/index/api/startRecord"
-	stopRecordPath   = "/index/api/stopRecord"
+	closeStreamsPath = "close_streams"
+	startRecordPath  = "startRecord"
+	stopRecordPath   = "stopRecord"
 )
 
 // CloseStreamsRequest 描述 LALMAX ZLM 兼容接口的关闭流参数。
@@ -29,10 +29,7 @@ func (e *Engine) CloseStreams(ctx context.Context, in CloseStreamsRequest) (*Clo
 		return nil, err
 	}
 	var resp CloseStreamsResponse
-	if err := e.post(ctx, closeStreamsPath, body, &resp); err != nil {
-		return nil, err
-	}
-	if err := resp.Err(); err != nil {
+	if err := e.compat(ctx, closeStreamsPath, body, &resp); err != nil {
 		return nil, err
 	}
 	return &resp, nil
@@ -59,10 +56,7 @@ func (e *Engine) StartRecord(ctx context.Context, in StartRecordRequest) (*Start
 		return nil, err
 	}
 	var resp StartRecordResponse
-	if err := e.post(ctx, startRecordPath, body, &resp); err != nil {
-		return nil, err
-	}
-	if err := resp.Err(); err != nil {
+	if err := e.compat(ctx, startRecordPath, body, &resp); err != nil {
 		return nil, err
 	}
 	return &resp, nil
@@ -87,10 +81,7 @@ func (e *Engine) StopRecord(ctx context.Context, in StopRecordRequest) (*StopRec
 		return nil, err
 	}
 	var resp StopRecordResponse
-	if err := e.post(ctx, stopRecordPath, body, &resp); err != nil {
-		return nil, err
-	}
-	if err := resp.Err(); err != nil {
+	if err := e.compat(ctx, stopRecordPath, body, &resp); err != nil {
 		return nil, err
 	}
 	return &resp, nil

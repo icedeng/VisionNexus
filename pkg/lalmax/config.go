@@ -2,6 +2,7 @@ package lalmax
 
 import (
 	"context"
+	"errors"
 	"fmt"
 )
 
@@ -360,15 +361,24 @@ type LogConfig struct {
 }
 
 func (e *Engine) GetServerConfig(ctx context.Context) (*GetServerConfigResponse, error) {
-	config := new(ServerConfig)
-	err := e.get(ctx, "/api/config/svr_config", config)
+	var config struct {
+		CommonResp
+		Data *GetServerConfigResponse `json:"data"`
+	}
+	err := e.get(ctx, "/api/config/svr_config", &config)
+	if errors.Is(err, ErrEndpointUnavailable) {
+		return e.compatConfig(ctx)
+	}
 	if err == nil {
-		err = ErrHandle(config.Code, config.Msg)
+		err = config.Err()
 	}
 	if err != nil {
 		return nil, err
 	}
-	return &config.Data, nil
+	if config.Data == nil {
+		return nil, errors.New("lalmax: 节点配置缺失")
+	}
+	return config.Data, nil
 }
 
 func ErrHandle(code int, msg string) error {
@@ -401,9 +411,9 @@ func (e *Engine) SetServerConfigMerge(ctx context.Context, settings map[string]a
 	return e.writeConfig(ctx, configEndpoint+"?merge=true", settings)
 }
 func (e *Engine) writeConfig(ctx context.Context, path string, data map[string]any) error {
-	var reply SetServerConfigResponse
+	var reply CommonResp
 	if err := e.post(ctx, path, data, &reply); err != nil {
 		return err
 	}
-	return ErrHandle(reply.Code, reply.Msg)
+	return reply.Err()
 }

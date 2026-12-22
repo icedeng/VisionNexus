@@ -26,6 +26,7 @@ func (s *Service) Run(ctx context.Context, run func(context.Context, *Record) er
 	}
 	var wg sync.WaitGroup
 	defer wg.Wait()
+	wg.Go(func() { s.retentionLoop(ctx) })
 	slots := make(chan struct{}, 64)
 	scanInterval, _ := s.scheduling()
 	ticker := time.NewTicker(scanInterval)

@@ -6,12 +6,12 @@ import { CalendarDays, ChevronLeft, ChevronRight, Cloud, Download, HardDrive, Lo
 import { api, errorMessage } from '../services/api';
 import type { ApiChannel, ApiRecording, DeviceRecordQueryOutput } from '../types/api';
 import { formatBytes, formatDate } from '../utils/format';
-import { calendarCells, localDateInput, recordingDateRange } from '../utils/recordings';
+import { recordingLabel, calendarCells, localDateInput, recordingDateRange } from '../utils/recordings';
 import ModalDialog from './ModalDialog.vue';
 import StreamPlayer from './StreamPlayer.vue';
 
 const props = defineProps<{ channel: ApiChannel; isGb: boolean; recordMode: string; busy: boolean; historyActive: boolean }>();
-const emit = defineEmits<{ 'update:recordMode': [value: string]; save: []; 'play-device': [range: { start: number; end: number }] }>();
+const emit = defineEmits<{ 'update:recordMode': [value: string]; save: []; refresh: []; 'play-device': [range: { start: number; end: number }] }>();
 const source = ref<'cloud' | 'device'>('cloud');
 const cloudDate = ref('');
 const cloudPage = ref(1);
@@ -129,8 +129,8 @@ void loadCloud();
         </div>
       </div>
       <div class="cloud-recording-policy">
-        <div><strong>云端录制</strong><span class="status" :class="savedMode === 'always' ? 'online' : ''">{{ savedMode === 'always' ? '持续录制中' : '未开启' }}</span><p>手动开启后持续录制，关闭页面不会停止；停止后保留已有录像。</p></div>
-        <div class="cloud-policy-actions"><label class="sr-only" for="cloud-record-mode">云端录像开关</label><select id="cloud-record-mode" class="select" :value="recordMode" :disabled="busy" @change="emit('update:recordMode', ($event.target as HTMLSelectElement).value)"><option value="none">不录制</option><option value="always">持续录制</option></select><button class="btn" :class="{ 'btn-primary': modeChanged }" type="button" :disabled="busy || !modeChanged" @click="emit('save')"><LoaderCircle v-if="busy" class="animate-spin" /><Save v-else />保存设置</button></div>
+        <div><strong>云端录制</strong><span class="status" :class="channel.recording_status === 'recording' ? 'online' : ''">{{ recordingLabel(channel) }}</span><p>已保存策略为{{ savedMode === 'always' ? '持续录制' : '不录制' }}。关闭页面不改变策略，停录保留已有录像。</p></div>
+        <div class="cloud-policy-actions"><button class="btn" type="button" :disabled="busy || modeChanged" @click="emit('refresh')"><RefreshCw />刷新状态</button><label class="sr-only" for="cloud-record-mode">云端录像开关</label><select id="cloud-record-mode" class="select" :value="recordMode" :disabled="busy" @change="emit('update:recordMode', ($event.target as HTMLSelectElement).value)"><option value="none">不录制</option><option value="always">持续录制</option></select><button class="btn" :class="{ 'btn-primary': modeChanged }" type="button" :disabled="busy || !modeChanged" @click="emit('save')"><LoaderCircle v-if="busy" class="animate-spin" /><Save v-else />保存设置</button></div>
       </div>
       <form class="record-list-toolbar" @submit.prevent="changeCloudDate"><label class="record-date-field"><span>录像日期</span><input v-model="cloudDate" class="input plain" type="date" :max="today" @change="changeCloudDate" /></label><button v-if="cloudDate" class="btn" type="button" @click="cloudDate = ''; changeCloudDate()">全部日期</button><span class="record-list-summary">{{ cloudDate || '全部日期 · 最新在前' }}<span v-if="!cloudError"> · 共 {{ cloudTotal }} 段</span></span><button class="btn" type="button" :disabled="cloudLoading" @click="loadCloud"><RefreshCw :class="{ 'animate-spin': cloudLoading }" />刷新</button></form>
       <div v-if="cloudError" class="inline-resource-error" role="alert"><span>{{ cloudError }}</span><button class="btn btn-sm" @click="loadCloud">重试</button></div>

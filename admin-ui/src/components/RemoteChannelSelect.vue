@@ -147,7 +147,7 @@ async function load(requestedPage = 1) {
 }
 
 async function ensureSelected(value: string) {
-  if (!value || value === "all") {
+  if (!value || value === "all" || /^jt-(?:\d{12}|\d{20})(?:-\d+)?$/.test(value)) {
     selectedCache.value = null;
     return;
   }

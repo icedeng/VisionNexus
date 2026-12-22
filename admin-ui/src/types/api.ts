@@ -90,6 +90,7 @@ export interface ApiChannel {
   is_online?: boolean
   is_playing?: boolean
   stream_status?: 'streaming' | 'idle' | 'unknown'
+  recording_status?: 'recording' | 'idle' | 'unknown'
   type?: string
   app?: string
   stream?: string
@@ -235,6 +236,9 @@ export interface EventPolicy {
  snapshot: boolean
  record: boolean
  clip_seconds: number
+ pre_seconds?: number
+ pre_ready?: number
+ pre_capacity?: number
  cooldown_seconds: number
  revision: number
  updated_by?: string
@@ -256,11 +260,14 @@ export interface EventEvidence {
  snapshot_error?: string
  video_error?: string
  clip_seconds?: number
+ pre_seconds?: number
+ pre_recorded_seconds?: number
  created_at?: string
  started_at?: string
  finished_at?: string
 }
 export interface ApiEvent {
+ started_at_ms?: number
  historical?: boolean
  received_at?: string
  gateway_id?: string
@@ -730,6 +737,9 @@ export interface SnapshotConfig {
   analyze_duration_ms: number
   probe_size_bytes: number
   jpeg_quality: number
+  retain_days: number
+  max_mib: number
+  warn_percent: number
 }
 
 export interface CaptureRecord {

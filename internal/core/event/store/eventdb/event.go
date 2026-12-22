@@ -49,6 +49,9 @@ func (d Event) CreateIdempotent(ctx context.Context, model *event.Event) (bool, 
 	}
 	var result *gorm.DB
 	err := d.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := event.CheckAdmission(ctx, tx); err != nil {
+			return err
+		}
 		result = tx.Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: "source_key"}},
 			DoNothing: true,

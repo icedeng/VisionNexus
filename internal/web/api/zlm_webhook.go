@@ -232,9 +232,12 @@ func (w WebHookAPI) onStreamChanged(c *gin.Context, in *onStreamChangedInput) (D
 		return newDefaultOutputOK(), nil
 	}
 
-	// 流注销时停止录制
-	if err := w.recordingCore.StopRecordingOnNode(ctx, recording.ChannelInfo{MediaServerID: in.MediaServerID, Vhost: in.Vhost, App: app, Stream: stream}); err != nil {
-		w.log.WarnContext(ctx, "停止录制失败", "stream", stream, "err", err)
+	// ZLM 按输出协议分别通知注销，源释放时会自行封装 MP4 并回调 on_record_mp4。
+	// 此时再按流名停录会重复请求已释放的源，也可能误停刚重连的流。保留 Lalmax 的显式停录。
+	if in.StreamName != "" {
+		if err := w.recordingCore.StopRecordingOnNode(ctx, recording.ChannelInfo{MediaServerID: in.MediaServerID, Vhost: in.Vhost, App: app, Stream: stream}); err != nil {
+			w.log.WarnContext(ctx, "停止录制失败", "stream", stream, "err", err)
+		}
 	}
 
 	// 注销时由各协议适配器更新状态。

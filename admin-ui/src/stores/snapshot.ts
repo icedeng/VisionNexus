@@ -20,6 +20,9 @@ export const defaultSnapshotConfig: SnapshotConfig = {
   analyze_duration_ms: 5000,
   probe_size_bytes: 5000000,
   jpeg_quality: 2,
+  retain_days: 0,
+  max_mib: 0,
+  warn_percent: 0,
 }
 
 export const useSnapshotStore = defineStore('snapshot', () => {

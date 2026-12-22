@@ -46,6 +46,11 @@ const executionFields: Field[] = [
   { key: 'scan_interval_ms', label: '队列扫描间隔（ms）', min: 100, max: 60000, hint: '默认 1000ms（1 秒），也作为立即执行模式的漏通知兜底。' },
   { key: 'poll_interval_ms', label: '管理端结果轮询间隔（ms）', min: 200, max: 60000, hint: '默认 2000ms；可设为 500ms。仅影响结果展示速度，弱网失败时自动延长间隔。' },
 ]
+const retentionFields: Field[] = [
+  { key: 'retain_days', label: '保留天数', min: 0, max: 3650, hint: '从成功保存起算，0 表示不按天清理。' },
+  { key: 'max_mib', label: '图片容量上限（MiB）', min: 0, max: 104857600, hint: '包含原图和缩略图，超限时优先删除最早的图片。0 表示不限。' },
+  { key: 'warn_percent', label: '磁盘使用率告警（%）', min: 0, max: 100, hint: '达到阈值后向在线管理端发送提醒，不触发删除。0 表示关闭。' },
+]
 const multiFrameFields: Field[] = [
   { key: 'frame_count', label: '候选图片数量', min: 2, max: 30, hint: '默认最多生成 5 张，按顺序选择有效图片；最终只保存一张。' },
   { key: 'skip_frames', label: '跳过起始帧数', min: 1, max: 1000, hint: '默认跳过前 75 帧；数值越大，取图前等待越长。' },
@@ -66,7 +71,7 @@ useLeaveGuard(() => dirty.value)
 const problems = computed(() => {
   const errors = new Map<NumericKey, string>()
   const multi = form.ffmpeg_mode === 'multi_frame'
-  for (const field of [...executionFields, ...(multi ? multiFrameFields : []), ...advancedFields]) {
+  for (const field of [...retentionFields, ...executionFields, ...(multi ? multiFrameFields : []), ...advancedFields]) {
     if (!multi && field.key === 'probe_timeout_seconds') continue
     const value = form[field.key]
     if (!Number.isInteger(value) || value < field.min || value > field.max) errors.set(field.key, `${field.label}需为 ${field.min}–${field.max} 的整数`)
@@ -94,6 +99,9 @@ async function load() {
 }
 async function save() {
   if (problems.value.size) return locate()
+  const previous: SnapshotConfig = JSON.parse(baseline.value)
+  if (retentionFields.some(({ key }) => key !== 'warn_percent' && form[key] > 0 && (!previous[key] || form[key] < previous[key])) &&
+      !window.confirm('新规则对所有通道已有的抓拍图片立即生效。超期或超出容量的原图和缩略图将永久删除，确认已做好备份并保存？')) return
   saving.value = true
   error.value = ''
   try {
@@ -140,6 +148,13 @@ onMounted(load)
           </div>
         </fieldset>
         </div>
+        <fieldset :disabled="!ready || loading || saving">
+          <legend>图片保留与磁盘告警</legend>
+          <p class="section-description">保存后检查一次，此后每 5 分钟检查。任一清理条件满足时，系统将永久删除符合条件的抓拍图片与记录，事件附件独立保存。</p>
+          <div class="snapshot-field-grid">
+            <label v-for="field in retentionFields" :key="field.key" class="form-group"><span class="form-label">{{ field.label }}</span><input v-model.number="form[field.key]" :id="`capture-${field.key}`" :aria-invalid="problems.has(field.key)" class="input plain" type="number" :min="field.min" :max="field.max" step="1" required :aria-describedby="`capture-${field.key}-help`" /><small :id="`capture-${field.key}-help`" :class="{ 'field-error': problems.has(field.key) }">{{ problems.get(field.key) || field.hint }}</small></label>
+          </div>
+        </fieldset>
         <details class="capture-advanced">
           <summary>高级参数 · 超时、探测与图片质量</summary>
           <fieldset :disabled="!ready || loading || saving">

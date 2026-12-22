@@ -27,6 +27,7 @@ import {
   recordingTime,
 } from "../utils/recordings";
 import { useUiStore } from "../stores/ui";
+import { optionalTerminals, terminalChannels } from "../services/transport";
 import RemoteChannelSelect from "../components/RemoteChannelSelect.vue";
 import ModalDialog from "../components/ModalDialog.vue";
 import StreamPlayer from "../components/StreamPlayer.vue";
@@ -52,6 +53,15 @@ const loadError = ref(""),
 const recordings = ref<ApiRecording[]>([]);
 const recordingEnabled = ref<boolean>();
 const channelNames = ref<Record<string, string>>({});
+const vehicleChannels = ref<ReturnType<typeof terminalChannels>>([]);
+onMounted(async () => {
+  try {
+    const data = await optionalTerminals();
+    if (disposed || !data) return;
+    vehicleChannels.value = data.items.flatMap(terminalChannels);
+    for (const channel of vehicleChannels.value) channelNames.value[channel.id] = channel.name;
+  } catch { /* 无法读取车辆目录时，已归档片段仍可按通道 ID 查看。 */ }
+});
 const timeline = ref<TimelineRange[]>([]);
 const eventAnchor = ref<{ id: string; time: number; date: string; channel: string }>();
 const segments = computed(() => eventAnchor.value ? eventSegments(timeline.value, eventAnchor.value.time) : { match: undefined, before: undefined, after: undefined });
@@ -180,7 +190,7 @@ async function resolveChannelNames(items: ApiRecording[], selectedId?: string) {
     ...new Set(
       [...items.map((item) => item.cid), selectedId].filter(
         (id): id is string =>
-          Boolean(id) &&
+          Boolean(id) && !id?.startsWith("jt-") &&
           !channelNames.value[id!] &&
           !channelNamePending.has(id!)
       )
@@ -431,7 +441,7 @@ onMounted(async () => {
       const id = route.query.event;
       const { data } = await api.event(id);
       if (disposed || !locatingEvent) return;
-      const time = recordingTime(data.started_at || data.created_at);
+      const time = data.started_at_ms ?? recordingTime(data.started_at || data.created_at);
       if (!Number.isFinite(time) || !data.cid || data.cid !== channelFilter.value || String(data.id) !== id) {
         ui.toast("事件时间或通道不匹配，无法定位录像");
       } else {
@@ -481,9 +491,13 @@ onBeforeUnmount(() => {
         <div class="recording-filter-section">
           <h2 class="card-title">通道</h2>
           <RemoteChannelSelect
-            v-model="channelFilter"
+            :model-value="channelFilter.startsWith('jt-') ? 'all' : channelFilter"
+            @update:model-value="channelFilter = $event"
             aria-label="按通道筛选录像"
           />
+          <select v-if="vehicleChannels.length" class="select w-full mt-2" aria-label="按部标通道筛选录像" :value="channelFilter.startsWith('jt-') ? channelFilter : 'all'" @change="channelFilter = ($event.target as HTMLSelectElement).value">
+            <option value="all">部标通道筛选</option><option v-for="ch in vehicleChannels" :key="ch.id" :value="ch.id">{{ ch.name }} · {{ ch.device_id }}</option>
+          </select>
           <p class="form-help">月历标记随通道筛选更新。</p>
         </div>
         <div

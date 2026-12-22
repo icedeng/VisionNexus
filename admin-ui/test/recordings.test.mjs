@@ -12,6 +12,7 @@ const {
   recordingDateRange,
   recordingMediaPath,
   recordingTime,
+  recordingLabel,
   localDateInput,
 } = await import(
   `data:text/javascript;base64,${Buffer.from(outputText).toString("base64")}`
@@ -63,4 +64,36 @@ test("事件匹配忽略已删除片段，边界归入下一段并按时间寻�
   assert.equal(gap.match, undefined);
   assert.equal(gap.before, left);
   assert.equal(gap.after.start_ms, 40);
+});
+
+test("录像策略与媒体节点实际状态分别展示", () => {
+  const channel = { ext: { record_mode: "always" } };
+  assert.equal(recordingLabel(channel), "策略已开启，录制状态未知");
+  assert.equal(recordingLabel({ ...channel, recording_status: "idle" }), "策略已开启，当前未录制");
+  assert.equal(recordingLabel({ ...channel, recording_status: "recording" }), "正在录制");
+  assert.equal(recordingLabel({ recording_status: "recording" }), "策略已关闭，仍在录制");
+});
+
+test("录像执行失败仍回读已保存策略，回读失败时不沿用旧的录制状态", async () => {
+  const { outputText } = ts.transpileModule(
+    readFileSync(new URL("../src/services/recordingStatus.ts", import.meta.url), "utf8"),
+    { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }
+  );
+  const mod = {};
+  const api = {
+    async recordMode() { throw new Error("媒体节点未执行"); },
+    async channel(id, includeStatus) {
+      assert.equal(includeStatus, true);
+      return { data: { id, ext: { record_mode: "always" }, recording_status: "idle" } };
+    },
+  };
+  new Function("exports", "require", outputText)(mod, () => ({ api, errorMessage: e => e.message }));
+  const channel = { id: "ch1", ext: { record_mode: "none" } };
+  await assert.rejects(mod.syncRecording(channel, "always"), /媒体节点未执行/);
+  assert.equal(channel.ext.record_mode, "always");
+  assert.equal(channel.recording_status, "idle");
+  api.channel = async () => { throw new Error("连接失败"); };
+  await assert.rejects(mod.syncRecording(channel), /无法核对/);
+  assert.equal(channel.ext.record_mode, "always");
+  assert.equal(channel.recording_status, "unknown");
 });

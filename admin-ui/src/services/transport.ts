@@ -55,7 +55,15 @@ export function terminalState(t: Terminal) {
   if (!t.last_seen) return { label: '待鉴权', tone: 'pending' }
   return { label: '离线', tone: 'offline' }
 }
-export function useTerminalDirectory() {
+// 其他页面可选加载部标资源，管理员专用接口的拒绝不能让普通业务会话退出。
+export async function optionalTerminals(signal?: AbortSignal) {
+  const response = await http.get<Directory>(terminalURL, {
+    signal, validateStatus: status => status === 200 || status === 401,
+  })
+  return response.status === 200 ? response.data : undefined
+}
+
+export function useTerminalDirectory(optional = false) {
   const directory = ref<Directory>()
   const rows = computed(() => directory.value?.items || [])
   const loading = ref(true),
@@ -69,9 +77,11 @@ export function useTerminalDirectory() {
     request = current
     if (!quiet) loading.value = true
     try {
-      const { data } = await http.get<Directory>(terminalURL, { signal: current.signal })
+      const data = optional ? await optionalTerminals(current.signal)
+        : (await http.get<Directory>(terminalURL, { signal: current.signal })).data
       if (current.signal.aborted) return
       directory.value = data
+      if (!data) window.clearInterval(timer)
       error.value = ''
     } catch (e) {
       if (!current.signal.aborted) error.value = errorMessage(e, '终端目录加载失败')
@@ -91,4 +101,17 @@ export function useTerminalDirectory() {
     window.clearInterval(timer)
   })
   return { directory, rows, loading, error, load }
+}
+
+// 录像中心和视频墙使用相同的部标通道标识，保留号码前导零。
+export function terminalChannels(t: Terminal) {
+  return Array.from({ length: t.channels }, (_, i) => ({
+    id: `jt-${t.sim}-${i + 1}`,
+    did: `jt-${t.sim}`,
+    device_id: t.sim,
+    channel_id: String(i + 1),
+    name: `${t.name} · 通道 ${i + 1}`,
+    type: 'JT/T 1078',
+    is_online: t.online,
+  }))
 }

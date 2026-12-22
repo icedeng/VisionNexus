@@ -2,6 +2,7 @@ package adapter
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/icedeng/VisionNexus/internal/core/recording"
@@ -29,7 +30,7 @@ func (a *SMSAdapter) StartRecord(nodeID, vhost, app, stream, customPath string, 
 	if err != nil {
 		return err
 	}
-	_, err = a.smsCore.StartRecord(ms, zlm.StartRecordRequest{
+	reply, err := a.smsCore.StartRecord(ms, zlm.StartRecordRequest{
 		Type:       1, // MP4
 		Vhost:      vhost,
 		App:        app,
@@ -37,6 +38,9 @@ func (a *SMSAdapter) StartRecord(nodeID, vhost, app, stream, customPath string, 
 		CustomPath: customPath,
 		MaxSecond:  maxSecond,
 	})
+	if err == nil && (reply == nil || reply.Code != zlm.Success || !reply.Result) {
+		return errors.New("媒体节点未确认启动 MP4 录像")
+	}
 	return err
 }
 
@@ -46,12 +50,15 @@ func (a *SMSAdapter) StopRecord(nodeID, vhost, app, stream string) error {
 	if err != nil {
 		return err
 	}
-	_, err = a.smsCore.StopRecord(ms, zlm.StopRecordRequest{
+	reply, err := a.smsCore.StopRecord(ms, zlm.StopRecordRequest{
 		Type:   1, // MP4
 		Vhost:  vhost,
 		App:    app,
 		Stream: stream,
 	})
+	if err == nil && (reply == nil || reply.Code != zlm.Success || !reply.Result) {
+		return errors.New("媒体节点未确认停止 MP4 录像")
+	}
 	return err
 }
 

@@ -56,3 +56,11 @@ export function eventSegments<T extends { start_ms: number; end_ms: number; dele
   }
   return { before, after, match }
 }
+
+/** 媒体节点返回实时状态，策略只用于说明期望值。 */
+export function recordingLabel(channel: import('../types/api').ApiChannel) {
+  const enabled = channel.ext?.record_mode === 'always'
+  if (channel.recording_status === 'recording') return enabled ? '正在录制' : '策略已关闭，仍在录制'
+  if (channel.recording_status === 'idle') return enabled ? '策略已开启，当前未录制' : '未录制'
+  return enabled ? '策略已开启，录制状态未知' : '录制状态未知'
+}

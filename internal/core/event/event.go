@@ -52,6 +52,10 @@ func (c Core) ListEvents(ctx context.Context, in *FindEventInput) ([]*Event, int
 	} else if in.Source == "ai" {
 		query.Where("model <> ?", "AccessGateway")
 		query.Where("NOT "+alarmSource, "gb28181", "%alarm%", "%alarm%", "%报警%")
+	} else if in.Source == "onvif" {
+		query.Where("model = ?", "ONVIFAlarm")
+	} else if in.Source == "transport" {
+		query.Where("model = ?", "JT808Alarm")
 	} else if in.Source == "gateway" {
 		query.Where("model = ?", "AccessGateway")
 	}

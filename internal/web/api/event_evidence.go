@@ -24,12 +24,21 @@ func setupEventEvidence(uc *Usecase) {
 	if w == nil {
 		return
 	}
+	var buffer *preBuffer
+	if !uc.Conf.Server.Recording.Disabled {
+		limit := uc.Conf.Server.Event.PreRecordChannels
+		if limit <= 0 {
+			limit = 4
+		}
+		buffer = &preBuffer{uc: uc, limit: min(16, limit), streams: make(map[string]*preStream)}
+		w.SetPreBuffer(buffer.run, buffer.status)
+	}
 	w.SetEvidenceExecutor(func(ctx context.Context, e *event.Event, kind string, seconds int) (string, error) {
-		return uc.GB28181API.collectEventEvidence(ctx, e, kind, seconds)
+		return uc.GB28181API.collectEventEvidence(ctx, e, kind, seconds, buffer)
 	})
 }
 
-func (a IPCAPI) collectEventEvidence(ctx context.Context, e *event.Event, kind string, seconds int) (string, error) {
+func (a IPCAPI) collectEventEvidence(ctx context.Context, e *event.Event, kind string, seconds int, buffer *preBuffer) (string, error) {
 	if e.Historical {
 		return "", fmt.Errorf("历史补报、现场取证不可用")
 	}
@@ -65,26 +74,16 @@ func (a IPCAPI) collectEventEvidence(ctx context.Context, e *event.Event, kind s
 	if time.Since(e.StartedAt.Time) > 120*time.Second {
 		return "", fmt.Errorf("等待资源超出实时取证窗口，未补拍之后的画面")
 	}
-	// 复用实时取流，不改变常规录像策略，也不停止其他观看者使用的流。
-	if !ch.IsPlaying && ch.GetType() != ipc.TypeRTMP {
-		dev, err := a.ipc.GetDevice(ctx, ch.DID)
+	var pre *preStream
+	if kind == "video" && e.Evidence != nil {
+		pre = buffer.available(ch, e.Evidence.CreatedAt, e.Evidence.PreSeconds)
+	}
+	var rtsp string
+	if pre == nil {
+		rtsp, err = a.evidenceSource(ctx, ch)
 		if err != nil {
-			return "", fmt.Errorf("设备不存在")
+			return "", err
 		}
-		protocol := a.ipc.GetProtocol(ch.GetType())
-		if protocol == nil {
-			return "", fmt.Errorf("设备协议不支持取流")
-		}
-		if _, err = protocol.StartPlay(ctx, dev, ch); err != nil {
-			return "", fmt.Errorf("报警录像取流失败，请检查媒体链路")
-		}
-	}
-	rtsp, err := a.buildRTSPURL(ctx, ch.ID)
-	if err != nil {
-		return "", fmt.Errorf("无法获取报警录像媒体地址")
-	}
-	if ch.GetType() == ipc.TypeRTMP && !ch.Config.IsAuthDisabled && ch.Config.Session != "" {
-		rtsp += "?session=" + url.QueryEscape(ch.Config.Session)
 	}
 	if kind == "snapshot" {
 		settings := a.captureSettings()
@@ -123,8 +122,15 @@ func (a IPCAPI) collectEventEvidence(ctx context.Context, e *event.Event, kind s
 	runCtx, cancel := context.WithTimeout(ctx, time.Duration(seconds+30)*time.Second)
 	defer cancel()
 	// 独立文件避免 stopRecord 中断常规录像；不收集带凭据的 FFmpeg 输出。
-	cmd := exec.CommandContext(runCtx, "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-rtsp_transport", "tcp", "-timeout", "10000000", "-i", rtsp, "-t", strconv.Itoa(seconds), "-map", "0:v:0", "-an", "-vf", "scale=w='min(1280,iw)':h=-2", "-c:v", "libx264", "-preset", "veryfast", "-crf", "25", "-threads", "1", "-movflags", "+faststart", "-fs", "67108864", part)
-	if err = cmd.Run(); err != nil {
+	expected := seconds
+	if pre != nil {
+		expected += e.Evidence.PreSeconds
+		err = pre.export(runCtx, e.Evidence.CreatedAt, e.Evidence.PreSeconds, seconds, part)
+	} else {
+		cmd := exec.CommandContext(runCtx, "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-rtsp_transport", "tcp", "-timeout", "10000000", "-i", rtsp, "-t", strconv.Itoa(seconds), "-map", "0:v:0", "-an", "-vf", "scale=w='min(1280,iw)':h=-2", "-c:v", "libx264", "-preset", "veryfast", "-crf", "25", "-threads", "1", "-movflags", "+faststart", "-fs", "67108864", part)
+		err = cmd.Run()
+	}
+	if err != nil {
 		return "", fmt.Errorf("报警录像失败，请检查媒体链路及 FFmpeg；本次未保存完整片段")
 	}
 	info, err := os.Stat(part)
@@ -133,7 +139,7 @@ func (a IPCAPI) collectEventEvidence(ctx context.Context, e *event.Event, kind s
 	}
 	duration, probeErr := exec.CommandContext(runCtx, "ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", part).Output()
 	length, parseErr := strconv.ParseFloat(strings.TrimSpace(string(duration)), 64)
-	if probeErr != nil || parseErr != nil || length < float64(seconds)-1 {
+	if probeErr != nil || parseErr != nil || length < float64(expected)-1 {
 		return "", fmt.Errorf("视频片段不完整，本次未保存")
 	}
 	if err = os.Chmod(part, 0640); err != nil {
@@ -142,5 +148,33 @@ func (a IPCAPI) collectEventEvidence(ctx context.Context, e *event.Event, kind s
 	if err = os.Rename(part, target); err != nil {
 		return "", err
 	}
+	if pre != nil {
+		e.Evidence.PreRecordedSeconds = e.Evidence.PreSeconds
+	}
 	return filepath.ToSlash(relative), nil
+}
+
+func (a IPCAPI) evidenceSource(ctx context.Context, ch *ipc.Channel) (string, error) {
+	// 复用实时取流，不改变常规录像策略，也不停止其他观看者使用的流。
+	if !ch.IsPlaying && ch.GetType() != ipc.TypeRTMP {
+		dev, err := a.ipc.GetDevice(ctx, ch.DID)
+		if err != nil {
+			return "", fmt.Errorf("设备不存在")
+		}
+		protocol := a.ipc.GetProtocol(ch.GetType())
+		if protocol == nil {
+			return "", fmt.Errorf("设备协议不支持取流")
+		}
+		if _, err = protocol.StartPlay(ctx, dev, ch); err != nil {
+			return "", fmt.Errorf("报警录像取流失败，请检查媒体链路")
+		}
+	}
+	rtsp, err := a.buildRTSPURL(ctx, ch.ID)
+	if err != nil {
+		return "", fmt.Errorf("无法获取报警录像媒体地址")
+	}
+	if ch.GetType() == ipc.TypeRTMP && !ch.Config.IsAuthDisabled && ch.Config.Session != "" {
+		rtsp += "?session=" + url.QueryEscape(ch.Config.Session)
+	}
+	return rtsp, nil
 }

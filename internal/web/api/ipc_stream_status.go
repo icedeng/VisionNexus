@@ -6,13 +6,15 @@ import (
 	"time"
 
 	"github.com/icedeng/VisionNexus/internal/core/ipc"
+	"github.com/icedeng/VisionNexus/internal/core/recording"
 	"github.com/icedeng/VisionNexus/pkg/zlm"
 )
 
 // channelStreamStatus 仅用于列表响应，不将媒体节点的瞬时状态持久化。
 type channelStreamStatus struct {
 	*ipc.Channel
-	StreamStatus string `json:"stream_status,omitempty" enums:"streaming,idle,unknown"` // 仅 include_stream_status=true 返回；直播推流中、未推流或未知
+	RecordingStatus string `json:"recording_status,omitempty" enums:"recording,idle,unknown"` // 当前媒体节点 MP4 录制状态，独立于通道策略
+	StreamStatus    string `json:"stream_status,omitempty" enums:"streaming,idle,unknown"`    // 仅 include_stream_status=true 返回；直播推流中、未推流或未知
 }
 
 type liveStreamKey struct{ app, stream string }
@@ -62,7 +64,7 @@ func queryChannelStreamStatuses(ctx context.Context, items []*ipc.Channel, fetch
 	groups := make(map[string][]int)
 	keys := make([]channelStreamKey, len(items))
 	for i, ch := range items {
-		out[i] = &channelStreamStatus{Channel: ch, StreamStatus: "unknown"}
+		out[i] = &channelStreamStatus{Channel: ch, StreamStatus: "unknown", RecordingStatus: "unknown"}
 		if key, ok := liveChannelStream(ch); ok {
 			keys[i] = key
 			groups[key.node] = append(groups[key.node], i)
@@ -88,12 +90,20 @@ func queryChannelStreamStatuses(ctx context.Context, items []*ipc.Channel, fetch
 				}
 				streams := make(map[liveStreamKey]bool, len(response.Data))
 				for _, stream := range response.Data {
-					streams[liveStreamKey{stream.App, stream.Stream}] = true
+					if stream.Vhost != "" && stream.Vhost != recording.DefaultVhost {
+						continue
+					}
+					key := liveStreamKey{stream.App, stream.Stream}
+					streams[key] = streams[key] || stream.IsRecordingMP4
 				}
 				// 各节点对应互不重叠的下标；不按观看人数或历史会话判断。
 				for _, i := range groups[node] {
 					out[i].StreamStatus = "idle"
-					if streams[keys[i].liveStreamKey] {
+					out[i].RecordingStatus = "idle"
+					if active, ok := streams[keys[i].liveStreamKey]; ok {
+						if active {
+							out[i].RecordingStatus = "recording"
+						}
 						out[i].StreamStatus = "streaming"
 					}
 				}

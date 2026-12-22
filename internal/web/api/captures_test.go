@@ -44,10 +44,13 @@ func TestSnapshotConfigDefaultsPersistsAndRejectsInvalidValues(t *testing.T) {
 		}
 		return a.updateSnapshotConfig(nil, &patch)
 	}
-	if _, err := update(`{"upload_timeout_seconds":240,"ffmpeg_concurrency":4,"immediate_dispatch":true,"scan_interval_ms":1500,"poll_interval_ms":500,"ffmpeg_mode":"single_frame","stream_timeout_seconds":180,"ffmpeg_timeout_seconds":90,"rtsp_timeout_seconds":20,"probe_timeout_seconds":15,"analyze_duration_ms":8000,"probe_size_bytes":8000000,"frame_count":8,"skip_frames":100,"frame_interval_ms":500,"jpeg_quality":3}`); err != nil {
+	if _, err := update(`{"retain_days":7,"max_mib":256,"warn_percent":90,"upload_timeout_seconds":240,"ffmpeg_concurrency":4,"immediate_dispatch":true,"scan_interval_ms":1500,"poll_interval_ms":500,"ffmpeg_mode":"single_frame","stream_timeout_seconds":180,"ffmpeg_timeout_seconds":90,"rtsp_timeout_seconds":20,"probe_timeout_seconds":15,"analyze_duration_ms":8000,"probe_size_bytes":8000000,"frame_count":8,"skip_frames":100,"frame_interval_ms":500,"jpeg_quality":3}`); err != nil {
 		t.Fatal(err)
 	}
 	want := snapshotSettings(cfg.Media)
+	if want.RetainDays != 7 || want.MaxMiB != 256 || want.WarnPercent != 90 {
+		t.Fatal("图片清理配置未生效")
+	}
 	var restored conf.Bootstrap
 	if err := conf.SetupConfig(&restored, cfg.ConfigPath); err != nil {
 		t.Fatal(err)
@@ -56,7 +59,7 @@ func TestSnapshotConfigDefaultsPersistsAndRejectsInvalidValues(t *testing.T) {
 		t.Fatal("未持久化或覆盖其他配置")
 	}
 	for _, bad := range []string{
-		`{"upload_timeout_seconds":0}`, `{"upload_timeout_seconds":3601}`, `{"ffmpeg_concurrency":0}`, `{"ffmpeg_concurrency":33}`,
+		`{"retain_days":-1}`, `{"max_mib":104857601}`, `{"warn_percent":101}`, `{"upload_timeout_seconds":0}`, `{"upload_timeout_seconds":3601}`, `{"ffmpeg_concurrency":0}`, `{"ffmpeg_concurrency":33}`,
 		`{"scan_interval_ms":99}`, `{"poll_interval_ms":0}`, `{"ffmpeg_mode":"custom"}`, `{"frame_count":1}`, `{"skip_frames":-1}`,
 		`{"frame_interval_ms":0}`, `{"ffmpeg_timeout_seconds":200}`, `{"rtsp_timeout_seconds":100}`, `{"ffmpeg_mode":"multi_frame","probe_timeout_seconds":200}`,
 		`{"analyze_duration_ms":99}`, `{"probe_size_bytes":0}`, `{"jpeg_quality":32}`, `{"poll_interval_ms":null}`, `{"unknown":1}`, `{"poll_interval_ms":0.5}`,

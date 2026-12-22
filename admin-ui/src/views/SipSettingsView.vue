@@ -874,7 +874,12 @@ onUnmounted(() => {
           :to="{ name: 'sip-settings', query: route.query, hash: `#${section.id}` }"
           :class="{ active: activeSection === section.id }"
           :aria-current-value="activeSection === section.id ? 'location' : 'false'"
-        ><component :is="section.icon" aria-hidden="true" />{{ section.label }}<small v-if="sectionErrors(section.id)" class="field-error">{{ sectionErrors(section.id) }} 项错误</small><small v-else>{{ scopes[section.id] }}</small></RouterLink>
+        >
+          <component :is="section.icon" aria-hidden="true" />
+          <span>{{ section.label }}</span>
+          <small v-if="sectionErrors(section.id)" class="field-error">{{ sectionErrors(section.id) }} 项错误</small>
+          <small v-else-if="scopes[section.id]">{{ scopes[section.id] }}</small>
+        </RouterLink>
       </nav>
 
       <form hidden id="media-delay" @submit.prevent="saveMedia" />
@@ -1275,9 +1280,24 @@ onUnmounted(() => {
 .sip-section-description { max-width: 74ch; margin: 4px 0 0; color: var(--muted); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
 .sip-section-heading > .btn, .sip-section-heading > .protocol-tag { flex: 0 0 auto; }
 
-/* 桌面菜单随页面滚动停靠顶栏下方，矮窗口内可独立滚动；窄屏沿用横向导航。 */
+.settings-nav a {
+  white-space: nowrap;
+  gap: 8px;
+  min-height: 40px;
+}
+.settings-nav a > svg { flex: none; width: 16px; height: 16px; }
+.settings-nav a > small {
+  margin: 0 0 0 auto;
+  font-size: 12px;
+  font-weight: 400;
+}
+.settings-nav a:not(.active):hover { background: var(--panel-3); color: var(--ink-strong); }
+
+/* 桌面按最长一项为标题和提示留足空间，窄屏沿用横向导航。 */
 @media (min-width: 901px) {
+  .settings-layout { grid-template-columns: max-content minmax(0, 1fr); }
   .settings-nav {
+    min-width: 224px;
     position: sticky;
     top: calc(var(--topbar-height) + 16px);
     align-self: start;
@@ -1288,6 +1308,10 @@ onUnmounted(() => {
     scrollbar-width: thin;
     scrollbar-color: var(--line-strong) transparent;
   }
+}
+
+@media (max-width: 640px), (pointer: coarse) {
+  .settings-nav a { min-height: 44px; }
 }
 
 .cascade-card-head {
