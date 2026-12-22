@@ -134,7 +134,10 @@ function backToList() {
   const back = window.history.state?.back
   if (typeof back === 'string' && back.startsWith('/') && router.resolve(back).name === 'onvif-devices')
     router.back()
-  else void router.replace({ name: 'onvif-devices' })
+  else {
+    const { q, status, size, page } = route.query
+    void router.replace({ name: 'onvif-devices', query: { q, status, size, page } })
+  }
 }
 async function load(sync = false) {
   const id = selected.value
@@ -166,12 +169,19 @@ async function load(sync = false) {
       detailError.value = '部分码流没有对应通道，请同步目录。'
     if (!device.value?.is_online && !replaying.value) stopPreview()
     if (sync && !detailError.value) ui.toast(`目录已同步，共 ${streams.value.length} 路码流`)
-    if (current.value) {
+    const wanted = String(route.query.channel || active.value || '')
+    if (wanted && !streams.value.some(row => row.channel.id === wanted)) {
+      stopPreview()
+      active.value = ''
+      detailError.value = `未找到码流 ${wanted}，请同步目录或重新选择。`
+      return
+    }
+    if (current.value && active.value === wanted) {
       if (wasOffline && canPlay.value && !replaying.value && current.value.channel.is_online !== false) void play()
       return
     }
     const available = streams.value.filter((row) => row.channel.is_online !== false)
-    const requested = streams.value.find((row) => row.channel.id === route.query.channel)
+    const requested = streams.value.find((row) => row.channel.id === wanted)
     const first =
       requested || available.find((row) => row.profile?.role === 'main') || available[0] || streams.value[0]
     active.value = first?.channel.id || ''
@@ -187,7 +197,12 @@ async function load(sync = false) {
     }
   }
 }
+watch(() => route.query.channel, id => {
+  if (id && id !== active.value) { stopPreview(); active.value = ''; void load() }
+})
 function switchStream(id: string) {
+  detailError.value = ''
+
   active.value = id
   void router.replace({ query: { ...route.query, channel: id } })
   void play()
@@ -393,6 +408,7 @@ onBeforeUnmount(() => {
                 :disabled="!device.is_online"
                 @change="switchStream(($event.target as HTMLSelectElement).value)"
               >
+                <option v-if="!active" value="" disabled>请选择码流</option>
                 <option v-for="row in streams" :key="row.channel.id" :value="row.channel.id">
                   {{ streamName(row) }}
                 </option>

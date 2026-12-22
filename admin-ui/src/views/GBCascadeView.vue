@@ -179,7 +179,7 @@ onMounted(load);
             <div><dt>注册状态</dt><dd><span class="status" :class="statusTone(item)">{{ statusLabel(item) }}</span></dd></div>
             <div><dt>有效期</dt><dd>{{ formatDate(item.expires_at) }}</dd></div>
           </dl>
-          <div class="cascade-platform-last"><span>最近注册 {{ formatDate(item.last_register_at) }}</span><span v-if="item.last_error" class="cascade-error" :title="item.last_error" :aria-label="`最近错误：${item.last_error}`">{{ item.last_error }}</span><span v-else>最近心跳 {{ formatDate(item.last_keepalive_at) }}</span></div>
+          <div class="cascade-platform-last"><span>最近注册 {{ formatDate(item.last_register_at) }}</span><span v-if="item.last_error" class="cascade-error" :title="item.last_error" :aria-label="`最近错误：${item.last_error}`"><template v-if="item.last_error_at">{{ formatDate(item.last_error_at) }} · </template>{{ item.last_error }}</span><span v-else>最近心跳 {{ formatDate(item.last_keepalive_at) }}</span><RouterLink v-if="item.last_error" :to="{ path: '/sip-settings', query: { upstream: item.name }, hash: '#upstreams' }">定位配置</RouterLink></div>
         </article>
       </div>
       <footer class="cascade-panel-foot"><span><Activity />级联媒体、目录和订阅仍需真实上级平台及三级链路验收。</span><RouterLink to="/gb28181-capabilities">查看四版本能力矩阵 <ArrowRight /></RouterLink></footer>

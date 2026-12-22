@@ -51,6 +51,8 @@ test("级联平台页面已接入导航、命令面板和能力矩阵入口", ()
   const capabilities = read("views/GBProtocolCapabilitiesView.vue");
   assert.match(router, /path: 'gb28181-cascade'/);
   assert.match(shell, /name: "gb28181-cascade", label: "级联平台"/);
-  assert.match(palette, /path: '\/gb28181-cascade'/);
+  assert.match(shell, /<CommandPalette :navigation="nav"/);
+  assert.match(palette, /props\.navigation\.flatMap/);
+  assert.match(palette, /router\.resolve\(\{ name: item\.name \}\)\.fullPath/);
   assert.match(capabilities, /to="\/gb28181-cascade"/);
 });

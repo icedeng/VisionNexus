@@ -24,12 +24,19 @@ const page = ref(1);
 const size = ref(DEFAULT_PAGE_SIZE);
 const rows = computed(() => inspectionRows(props.result));
 const filterOptions = computed(() => props.filterKey ? [...new Set(rows.value.map((row) => String(inspectionValue(row, props.filterKey!) ?? '')).filter(Boolean))].sort() : []);
-const filtered = computed(() => rows.value.filter((row) => {
-  if (filter.value && String(inspectionValue(row, props.filterKey || '')) !== filter.value) return false;
-  return !query.value.trim() || JSON.stringify(row).toLowerCase().includes(query.value.trim().toLowerCase());
-}));
+const filtered = computed(() => {
+  const keyword = query.value.trim().toLowerCase();
+  if (!filter.value && !keyword) return rows.value;
+  return rows.value.filter((row) => {
+    if (filter.value && String(inspectionValue(row, props.filterKey || '')) !== filter.value) return false;
+    return !keyword || JSON.stringify(row).toLowerCase().includes(keyword);
+  });
+});
 const visible = computed(() => filtered.value.slice((page.value - 1) * size.value, page.value * size.value));
 watch([query, filter], () => { page.value = 1; });
+watch(filterOptions, (options) => {
+  if (props.result?.status === 'ok' && filter.value && !options.includes(filter.value)) filter.value = '';
+});
 const cell = (row: InspectionRow, column: InspectionColumn) => inspectionText(inspectionValue(row, column.key), column.kind);
 </script>
 
@@ -48,7 +55,7 @@ const cell = (row: InspectionRow, column: InspectionColumn) => inspectionText(in
       </div>
       <div v-if="visible.length" class="inspection-table-wrap" role="region" :aria-label="`${title}数据表`" tabindex="0">
         <table class="inspection-table"><thead><tr><th v-for="column in columns" :key="column.key" scope="col">{{ column.label }}</th><th scope="col">详情</th></tr></thead>
-          <tbody><template v-for="(row, index) in visible" :key="index"><tr><td v-for="column in columns" :key="column.key" :data-label="column.label"><span :title="cell(row, column)">{{ cell(row, column) }}</span></td><td data-label="详情"><button v-if="inspectable" class="btn btn-sm" type="button" @click="$emit('inspect', row)">实时详情</button><details class="inspection-raw"><summary>全部字段</summary><pre>{{ JSON.stringify(row, null, 2) }}</pre></details></td></tr></template></tbody>
+          <tbody><tr v-for="(row, index) in visible" :key="index"><td v-for="column in columns" :key="column.key" :data-label="column.label"><span :title="cell(row, column)">{{ cell(row, column) }}</span></td><td data-label="详情"><button v-if="inspectable" class="btn btn-sm" type="button" @click="$emit('inspect', row)">实时详情</button><details class="inspection-raw"><summary>全部字段</summary><pre>{{ JSON.stringify(row, null, 2) }}</pre></details></td></tr></tbody>
         </table>
       </div>
       <div v-else class="inspection-empty"><strong>{{ rows.length ? '没有匹配的结果' : '当前没有记录' }}</strong><p>{{ rows.length ? '请调整搜索词或分类筛选。' : '本次查询成功；节点当前未返回此类运行记录。' }}</p></div>

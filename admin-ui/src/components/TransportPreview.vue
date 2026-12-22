@@ -102,7 +102,7 @@ async function start() {
       <StreamPlayer
         v-else
         :loading="playing"
-        loading-text="等待终端上传视频…"
+        loading-text="已发起点播，等待视频首帧…"
         :error="error"
         idle-action="开始预览"
         :idle-hint="

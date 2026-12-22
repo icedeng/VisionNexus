@@ -45,6 +45,8 @@ test('码率从字节每秒转换，保留零值并区分未知与不支持的�
   assert.equal(inspectionText(12500, 'bitrate'), '100.0 Kbps')
   assert.equal(inspectionText(0, 'bitrate'), '0.0 Kbps')
   assert.equal(inspectionText(1024, 'rate'), '1 KB/s')
+  assert.equal(inspectionText(0.25, 'rate'), '<1 B/s')
+  assert.equal(inspectionText(0, 'rate'), '0 B/s')
   assert.equal(inspectionText(3661, 'duration'), '01:01:01')
   assert.equal(inspectionText(-1, 'delay'), '—')
   assert.equal(inspectionText(0, 'proxyStatus'), '在线')

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { reactive, ref } from 'vue'
+import { reactive, ref, watch } from 'vue'
 import { http } from '../services/http'
 import { errorMessage } from '../services/api'
 import { terminalURL, type Terminal } from '../services/transport'
@@ -7,14 +7,19 @@ import { useUiStore } from '../stores/ui'
 const props = defineProps<{ terminal?: Terminal }>()
 const emit = defineEmits<{ saved: [sim: string]; cancel: [] }>()
 const ui = useUiStore()
+const draft = props.terminal ? null : window.history.state
 const form = reactive({
-  sim: props.terminal?.sim || '',
+  sim: props.terminal?.sim || String(draft?.registrationSim || ''),
   name: props.terminal?.name || '',
-  serial: props.terminal?.serial || '',
+  serial: props.terminal?.serial || String(draft?.registrationSerial || ''),
   channels: props.terminal?.channels || 0,
 })
 const busy = ref(false),
   error = ref('')
+defineExpose({ busy })
+watch(() => props.terminal?.registered, registered => {
+  if (registered && props.terminal) form.serial = props.terminal.serial
+})
 async function submit() {
   if (busy.value) return
   busy.value = true
@@ -86,10 +91,10 @@ async function submit() {
       <small>从 1 开始连续编号，仅定位终端填 0。</small>
     </label>
     <p v-if="terminal && terminal.serial !== form.serial" class="warning-box form-group full">
-      更换终端 ID 将清空原车牌、最近位置和通信状态。
+      更换终端 ID 将取消当前注册申请，清空原车牌、最近位置和通信状态。
     </p>
     <p v-if="error" role="alert" class="warning-box form-group full">{{ error }}</p>
-    <div class="form-group full">
+    <div v-if="!terminal" class="form-group full">
       <div class="button-row">
         <button class="btn btn-primary" :disabled="busy">{{ busy ? '保存中…' : '保存' }}</button>
         <button type="button" class="btn" :disabled="busy" @click="emit('cancel')">取消</button>

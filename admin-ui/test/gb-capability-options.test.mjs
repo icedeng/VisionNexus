@@ -28,7 +28,8 @@ function extractQuotedKeys(source, startMarker, endMarker) {
 }
 
 test("设备能力管理项覆盖后端全部已知能力键", () => {
-  const frontendKeys = extractQuotedKeys(viewSource, "const gbCapabilityOptions", "] as const;");
+  const options = readFileSync(new URL("../src/utils/gbCapabilityOptions.ts", import.meta.url), "utf8");
+  const frontendKeys = extractQuotedKeys(options, "const gbCapabilityOptions", "] as const;");
   const backendKeys = extractQuotedKeys(
     backendSource,
     "var knownGBCapabilityNames",
@@ -64,7 +65,7 @@ test("2014 与 2016 能力的最低版本提示保持准确", () => {
 });
 
 test("国标设备列表提供四版本筛选并兼容旧版分页接口", () => {
-  assert.match(devicesSource, /const version = ref\("all"\)/);
+  assert.match(devicesSource, /const version = ref\(\["1\.0", "1\.1", "2\.0", "3\.0"\]\.includes\(String\(route\.query\.version\)\) \? String\(route\.query\.version\) : "all"\)/);
   assert.match(devicesSource, /function protocolVersion\(device: ApiDevice\)/);
   assert.match(devicesSource, /function protocolVersionLabel\(device: ApiDevice\)/);
   assert.match(devicesSource, /<strong>\{\{ protocolVersionLabel\(device\) \}\}<\/strong>/);
