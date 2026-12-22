@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useLeaveGuard } from '../utils/leaveGuard'
 import { computed, ref } from 'vue'
 import { KeyRound, LoaderCircle, LogOut, Save, ShieldAlert, ShieldCheck, UserRound } from '@lucide/vue'
 import { useRouter } from 'vue-router'
@@ -16,6 +17,9 @@ const password = ref('')
 const confirmPassword = ref('')
 const saving = ref(false)
 const formError = ref('')
+useLeaveGuard(() => Boolean(oldPassword.value || password.value || confirmPassword.value || username.value !== session.user))
+const short = computed(() => !!password.value && password.value.length < 8)
+const mismatch = computed(() => !!confirmPassword.value && password.value !== confirmPassword.value)
 const valid = computed(() => username.value.trim().length > 0 && oldPassword.value.length > 0 && password.value.length >= 8 && password.value === confirmPassword.value)
 
 async function save() {
@@ -56,8 +60,8 @@ async function logout() {
         <div class="form-grid">
           <label class="form-group full"><span class="form-label">管理员用户名</span><input v-model="username" class="input plain w-full" autocomplete="username" required /></label>
           <label class="form-group full"><span class="form-label">当前密码</span><input v-model="oldPassword" class="input plain w-full" type="password" autocomplete="current-password" required /></label>
-          <label class="form-group"><span class="form-label">新密码</span><input v-model="password" class="input plain w-full" type="password" minlength="8" autocomplete="new-password" required /></label>
-          <label class="form-group"><span class="form-label">确认新密码</span><input v-model="confirmPassword" class="input plain w-full" type="password" autocomplete="new-password" required /></label>
+          <label class="form-group"><span class="form-label">新密码</span><input v-model="password" :aria-invalid="short" aria-describedby="password-help" class="input plain w-full" type="password" minlength="8" autocomplete="new-password" required /><small id="password-help" :class="{ 'field-error': short }" aria-live="polite">至少 8 个字符{{ short ? `，还需 ${8 - password.length} 个` : '' }}</small></label>
+          <label class="form-group"><span class="form-label">确认新密码</span><input v-model="confirmPassword" :aria-invalid="mismatch" aria-describedby="confirmation-help" class="input plain w-full" type="password" autocomplete="new-password" required /><small id="confirmation-help" class="field-error" aria-live="polite">{{ mismatch ? '两次输入的密码不一致' : '' }}</small></label>
         </div>
         <div class="settings-savebar"><span>该操作会立即修改当前环境的登录凭据</span><button class="btn btn-primary" :disabled="saving || !valid"><LoaderCircle v-if="saving" class="animate-spin" /><Save v-else />{{ saving ? '正在保存…' : '保存并重新登录' }}</button></div>
       </form>

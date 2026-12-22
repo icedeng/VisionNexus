@@ -15,7 +15,9 @@ http.interceptors.request.use((config) => {
 http.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (error?.response?.status === 401) {
+    // 旧会话的请求可能在重新登录后才返回，不能清掉新令牌。
+    const token = localStorage.getItem('visionnexus-token')
+    if (error?.response?.status === 401 && (!token || error.config?.headers?.Authorization === `Bearer ${token}`)) {
       localStorage.removeItem('visionnexus-token')
       localStorage.removeItem('visionnexus-user')
       if (!window.location.hash.startsWith('#/login')) {

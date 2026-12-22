@@ -56,9 +56,25 @@ const eventBadge = computed(() =>
   eventCount.value > 99 ? "99+" : String(eventCount.value)
 );
 const eventNoticeLabel = computed(() =>
-  eventCount.value ? `${eventCount.value} 条待处理事件` : "暂无待处理事件"
+  eventNotices.failed ? (eventNotices.updated ? `上次更新 ${eventNotices.updated} · ${eventCount.value} 条待处理事件` : "待处理事件数暂不可用") :
+  !eventNotices.updated ? "正在读取待处理事件" : eventCount.value ? `${eventCount.value} 条待处理事件` : "暂无待处理事件"
 );
-const serviceConnected = computed(() => Boolean(health.value.version));
+const healthError = ref(false);
+const healthAt = ref("");
+let checkingHealth = false;
+async function refreshHealth() {
+  if (checkingHealth || document.hidden) return;
+  checkingHealth = true;
+  try {
+    const { data } = await api.health();
+    health.value = data;
+    healthError.value = !data?.version;
+    if (data?.version) healthAt.value = new Date().toLocaleTimeString("zh-CN", {hour12:false});
+  } catch { healthError.value = true; }
+  finally { checkingHealth = false; }
+}
+const serviceConnected = computed(() => !healthError.value && Boolean(health.value.version));
+const serviceLabel = computed(() => healthError.value ? "连接异常" : serviceConnected.value ? "服务正常" : "连接中");
 type NavItem = {
   name: string;
   label: string;
@@ -89,7 +105,7 @@ const nav: { label: string; collapsible?: boolean; items: NavItem[] }[] = [
     ],
   },
   {
-    label: "平台运维",
+    label: "平台管理",
     collapsible: true,
     items: [
       ...accessGatewayNavigation,
@@ -123,7 +139,7 @@ function active(name: string) {
   );
 }
 
-// 常用业务保持展开；从搜索或链接进入运维页面时展开当前分组，保留导航位置感。
+// 常用业务保持展开；从搜索或链接进入该分组页面时展开当前分组，保留导航位置感。
 watch(() => route.name, () => {
   if (nav.some(group => group.collapsible && group.items.some(item => active(item.name)))) {
     operationsOpen.value = true;
@@ -140,6 +156,7 @@ function toggleOperations() {
 }
 
 function onKeydown(event: KeyboardEvent) {
+  if (event.defaultPrevented || document.querySelector('.modal[aria-modal="true"]')) return;
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
     event.preventDefault();
     ui.openCommand();
@@ -204,15 +221,16 @@ async function logout() {
 onMounted(() => {
   window.addEventListener("keydown", onKeydown);
   document.addEventListener("pointerdown", onDocumentPointerDown);
-  api.health().then(({ data }) => { health.value = data || {}; }).catch(() => {});
+  void refreshHealth();
   void eventNotices.refresh();
   eventNoticeTimer = window.setInterval(() => {
-    if (!document.hidden) void eventNotices.refresh();
+    refreshEventNotices();
   }, 30000);
   window.addEventListener("focus", refreshEventNotices);
   document.addEventListener("visibilitychange", refreshEventNotices);
 });
 function refreshEventNotices() {
+  void refreshHealth();
   if (!document.hidden) void eventNotices.refresh();
 }
 onBeforeUnmount(() => {
@@ -261,8 +279,8 @@ onBeforeUnmount(() => {
             :class="{ 'has-active': group.items.some(item => active(item.name)) }"
             :aria-expanded="operationsOpen"
             aria-controls="operations-nav"
-            :aria-label="`${operationsOpen ? '收起' : '展开'}平台运维`"
-            title="平台运维"
+            :aria-label="`${operationsOpen ? '收起' : '展开'}${group.label}`"
+            :title="group.label"
             @click="toggleOperations"
           >
             <span>{{ group.label }}</span>
@@ -337,12 +355,12 @@ onBeforeUnmount(() => {
           :class="serviceConnected ? 'connected' : 'waiting'"
           to="/system-status"
           aria-live="polite"
-          :aria-label="`${serviceConnected ? '核心服务已连接' : '服务连接中'}，版本 ${health.version || '未知'}，${formatUptime(health.start_at)}`"
+          :aria-label="`${serviceLabel}，版本 ${health.version || '未知'}，${formatUptime(health.start_at)}`"
         >
           <span class="service-led" aria-hidden="true" />
-          <strong>{{ serviceConnected ? "服务正常" : "连接中" }}</strong>
+          <strong>{{ serviceLabel }}</strong>
           <span class="service-meta" aria-hidden="true"
-            >{{ health.version || "—" }} · {{ formatUptime(health.start_at) }}</span
+            >{{ healthError ? (healthAt ? `上次成功 ${healthAt}` : '未取得状态') : `${health.version || '—'} · ${formatUptime(health.start_at)}` }}</span
           >
         </RouterLink>
         <div class="top-actions">
@@ -407,7 +425,7 @@ onBeforeUnmount(() => {
       <RouterView />
     </section>
 
-    <CommandPalette />
+    <CommandPalette :navigation="nav" />
     <Transition name="toast">
       <div v-if="ui.isToastVisible" class="toast show" role="status">
         <span class="toast-mark"><ShieldCheck class="h-3.5 w-3.5" /></span>

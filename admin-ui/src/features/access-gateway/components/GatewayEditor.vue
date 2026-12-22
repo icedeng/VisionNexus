@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { createRequestKey } from '../requestKey'
+import { createRequestKey } from '../../../utils/requestKey'
 import { computed, onMounted, reactive, ref, shallowRef, toRaw } from 'vue'
 import { Check, FileKey, Settings2, PlugZap, Upload } from '@lucide/vue'
 import GatewayState from './GatewayState.vue'

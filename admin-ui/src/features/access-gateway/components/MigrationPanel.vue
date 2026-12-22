@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import ListPagination from '../../../components/ListPagination.vue'
 import { DEFAULT_PAGE_SIZE } from '../../../utils/pagination'
-import { createRequestKey } from '../requestKey'
+import { createRequestKey } from '../../../utils/requestKey'
 import { computed, ref, shallowRef } from 'vue'
 import ModalDialog from '../../../components/ModalDialog.vue'
 import { errorMessage } from '../../../services/api'

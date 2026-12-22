@@ -42,7 +42,7 @@ button { color: inherit; }
 input, textarea { caret-color: var(--blue); }
 input[type="checkbox"], input[type="radio"] { accent-color: var(--blue); }
 .data-table, .metric-value, .metric-item, .signal-cell { font-variant-numeric: tabular-nums; }
-button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 3px solid rgba(23, 104, 212, .2); outline-offset: 2px; }
+button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 ::selection { color: white; background: var(--blue); }
 
 .app-shell { min-height: 100vh; }
@@ -302,11 +302,13 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .gb-device-data-table th:last-child { width: 104px; }
 .gb-device-data-table td { overflow: visible; text-overflow: clip; white-space: normal; overflow-wrap: anywhere; }
 @media (min-width: 901px) {
+  .device-editable-table.gb-device-data-table th:last-child { width: 140px; }
   .gb-device-data-table th:last-child, .gb-device-data-table td:last-child { padding-inline: 16px; text-align: right; }
   .gb-device-data-table td:last-child .device-row-actions { display: flex; width: max-content; margin-left: auto; gap: 8px; }
 }
 @media (min-width: 901px) and (pointer: coarse) {
   .gb-device-data-table th:last-child { width: 128px; }
+  .device-editable-table.gb-device-data-table th:last-child { width: 180px; }
 }
 .row-title.compact { min-width: 0; }
 .row-title.compact > span:last-child { min-width: 0; }
@@ -468,8 +470,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .stream-link:hover { color: white; border-color: #5b8fc7; background: #203653; }
 .stream-link svg { width: 12px; height: 12px; }
 .stream-empty { color: #d9b56f; }
-.rec { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; color: white; background: rgba(7, 12, 20, .65); border-radius: 4px; font-size: 7px; }
-.rec::before { content: ""; width: 5px; height: 5px; background: #ef5962; border-radius: 50%; }
+.record-policy { display: inline-flex; align-items: center; padding: 3px 7px; color: white; background: rgba(7, 12, 20, .76); border-radius: 4px; font-size: 12px; }
 .control-stack { display: grid; align-content: start; grid-auto-rows: max-content; gap: 12px; }
 .ptz { position: relative; width: 150px; height: 150px; margin: 8px auto 13px; background: radial-gradient(circle, white 0 28%, transparent 29%), conic-gradient(from 45deg, #f0f3f7, white, #f0f3f7, white); border: 1px solid var(--line); border-radius: 50%; }
 .ptz button { position: absolute; width: 38px; height: 38px; display: grid; place-items: center; background: transparent; border: 0; cursor: pointer; }
@@ -487,7 +488,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .slider::before { content: ""; position: absolute; width: 15px; height: 15px; top: 3px; left: 3px; background: white; border-radius: 50%; box-shadow: 0 1px 3px rgba(0,0,0,.18); transition: .2s; }
 .switch input:checked + .slider { background: var(--blue); }
 .switch input:checked + .slider::before { transform: translateX(15px); }
-.switch input:focus-visible + .slider { outline: 3px solid rgba(23, 104, 212, .24); outline-offset: 2px; }
+.switch input:focus-visible + .slider { outline: 2px solid var(--blue); outline-offset: 2px; }
 
 .date-strip { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; margin-bottom: 18px; }
 .date-cell { min-height: 55px; color: var(--muted); background: var(--panel-2); border: 1px solid var(--line); border-radius: 7px; cursor: pointer; }
@@ -751,8 +752,13 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .access-info-grid > div { min-width: 0; padding: 11px 10px 10px 0; border-bottom: 1px solid var(--line); }
 .access-info-grid > div:nth-last-child(-n + 2) { border-bottom: 0; }
 .access-info-grid > div.wide { grid-column: 1 / -1; }
-.access-info-grid dt { color: var(--muted); font-size: 10px; }
+.access-info-grid dt { color: var(--muted); font-size: 12px; }
 .access-info-grid dd { margin: 4px 0 0; overflow-wrap: anywhere; color: var(--ink-strong); font-size: 13px; font-weight: 700; }
+.access-ip-option { display: flex; align-items: center; gap: 8px; min-height: 28px; cursor: pointer; }
+.access-ip-option input { accent-color: var(--blue); flex-shrink: 0; }
+@media (max-width: 640px), (pointer: coarse) {
+  .access-ip-option { min-height: 44px; }
+}
 .access-secret { min-height: 28px; display: flex; align-items: center; gap: 8px; }
 .access-secret > span { letter-spacing: .08em; }
 .access-secret > small { color: var(--muted); font-size: 9px; font-weight: 400; letter-spacing: 0; }
@@ -852,6 +858,11 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .command-item:hover, .command-item.active { background: var(--blue-soft); }
 .command-item.active { box-shadow: inset 3px 0 0 var(--blue); }
 .command-item svg { width: 16px; color: var(--blue); }
+.command-item span, .command-item small { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+  .command-list .command-item { grid-template-columns: 22px minmax(0, 1fr); gap: 2px 8px; padding-block: 8px; }
+  .command-item small { grid-column: 2; }
+}
 .command-item span { font-size: 13px; }.command-item small { color: var(--muted); font-size: 11px; }
 .command-foot { padding: 9px 16px; color: var(--muted); background: #fafbfd; border-top: 1px solid var(--line); font-size: 10px; }
 .toast { position: fixed; z-index: 100; right: 22px; bottom: 22px; display: flex; align-items: center; gap: 9px; max-width: 360px; padding: 11px 14px; color: #314057; background: white; border: 1px solid var(--line); border-radius: 9px; box-shadow: var(--shadow); font-size: 12px; }
@@ -1457,3 +1468,9 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   .channel-records-table td::before { content: attr(data-label); color: var(--muted); font-size: 12px; }
   .channel-records-table .btn, .channel-records-table .device-row-action { min-height: 44px; }
 }
+
+.form-problem { color: var(--red); font-size: 13px; text-align: left; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.form-group :is(input, textarea, select)[aria-invalid="true"] { border-color: var(--red); }
+.form-group :is(input, textarea, select) { scroll-margin-block: 100px; }
+.data-table { font-variant-numeric: tabular-nums; }
+tr[id^="resource-"] { scroll-margin-block: 88px; }

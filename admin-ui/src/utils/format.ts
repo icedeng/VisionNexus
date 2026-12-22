@@ -1,11 +1,13 @@
+const dateFormatter = new Intl.DateTimeFormat('zh-CN', {
+  year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+})
+
 export function formatDate(value?: string | number | Date, empty = '—') {
   if (value === undefined || value === null || value === '') return empty
   const date = value instanceof Date ? value : new Date(value)
   if (Number.isNaN(date.getTime())) return String(value)
-  return new Intl.DateTimeFormat('zh-CN', {
-    year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
-  }).format(date).replace(/\//g, '-')
+  return dateFormatter.format(date).replace(/\//g, '-')
 }
 
 export function relativeTime(value?: string | number | Date) {
@@ -20,7 +22,8 @@ export function relativeTime(value?: string | number | Date) {
 }
 
 export function formatBytes(value?: number) {
-  if (!value) return value === 0 ? '0 B' : '—'
+  if (value == null || !Number.isFinite(value) || value < 0) return '—'
+  if (value < 1) return value === 0 ? '0 B' : '<1 B'
   const units = ['B', 'KB', 'MB', 'GB', 'TB']
   const index = Math.min(Math.floor(Math.log(value) / Math.log(1024)), units.length - 1)
   return `${(value / 1024 ** index).toFixed(index > 1 ? 1 : 0)} ${units[index]}`
