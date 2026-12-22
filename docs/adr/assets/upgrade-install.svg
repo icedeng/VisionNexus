@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="500" viewBox="0 0 1040 500" role="img" aria-labelledby="title">
+<title id="title">左侧为安装前的确认弹窗，右侧为确认后升级任务的执行记录</title>
+<g font-family="Noto Sans SC, Source Han Sans CN, PingFang SC, Microsoft YaHei, sans-serif">
+<rect x="0" y="0" width="1040" height="500" rx="0" fill="#f5f7fa" stroke="none"/>
+<rect x="16" y="16" width="492" height="468" rx="6" fill="#fff" stroke="#dfe4eb"/>
+<rect x="532" y="16" width="492" height="468" rx="6" fill="#fff" stroke="#dfe4eb"/>
+<text x="40" y="55" font-size="19" fill="#1f2329" font-weight="700" text-anchor="start">确认安装 v1.0.1</text>
+<text x="485" y="54" font-size="14" fill="#606266" font-weight="400" text-anchor="end">普通更新</text>
+<path d="M16 76h492" stroke="#dfe4eb"/>
+<text x="40" y="111" font-size="14" fill="#606266" font-weight="400" text-anchor="start">应用版本</text>
+<text x="155" y="111" font-size="14" fill="#1f2329" font-weight="500" text-anchor="start">v1.0.0 → v1.0.1</text>
+<text x="40" y="148" font-size="14" fill="#606266" font-weight="400" text-anchor="start">发布包</text>
+<text x="155" y="148" font-size="14" fill="#167c4b" font-weight="500" text-anchor="start">签名已验证，摘要匹配</text>
+<text x="40" y="185" font-size="14" fill="#606266" font-weight="400" text-anchor="start">数据库结构</text>
+<text x="155" y="185" font-size="14" fill="#1f2329" font-weight="500" text-anchor="start">0.0.40，保持不变</text>
+<text x="40" y="222" font-size="14" fill="#606266" font-weight="400" text-anchor="start">当前业务</text>
+<text x="155" y="222" font-size="14" fill="#1f2329" font-weight="500" text-anchor="start">预览 0 路，录像 0 路，取证 0 项</text>
+<text x="40" y="259" font-size="14" fill="#606266" font-weight="400" text-anchor="start">备份位置</text>
+<text x="155" y="259" font-size="14" fill="#1f2329" font-weight="500" text-anchor="start">本机备份目录 · 安装前生成</text>
+<text x="40" y="296" font-size="14" fill="#606266" font-weight="400" text-anchor="start">恢复范围</text>
+<text x="155" y="296" font-size="14" fill="#1f2329" font-weight="500" text-anchor="start">可回退应用，不自动恢复数据库</text>
+<rect x="40" y="324" width="444" height="64" rx="4" fill="#fff7e6" stroke="#f5d59b"/>
+<text x="54" y="350" font-size="14" fill="#925800" font-weight="600" text-anchor="start">安装时应用将重启，管理页面可能短暂断开。</text>
+<text x="54" y="374" font-size="14" fill="#925800" font-weight="400" text-anchor="start">请确认已安排维护时间。</text>
+<path d="M16 411h492" stroke="#dfe4eb"/>
+<rect x="273" y="430" width="80" height="34" rx="4" fill="#fff" stroke="#b8bec8"/>
+<text x="313.0" y="452" font-size="14" fill="#1f2329" font-weight="600" text-anchor="middle">取消</text>
+<rect x="365" y="430" width="119" height="34" rx="4" fill="#1668dc" stroke="#1668dc"/>
+<text x="424.5" y="452" font-size="14" fill="#fff" font-weight="600" text-anchor="middle">确认安装</text>
+<text x="556" y="55" font-size="19" fill="#1f2329" font-weight="700" text-anchor="start">正在升级至 v1.0.1</text>
+<rect x="928" y="33" width="59" height="24" rx="12" fill="#eaf3ff" stroke="none"/>
+<text x="957.5" y="50" font-size="13" fill="#1668dc" font-weight="600" text-anchor="middle">执行中</text>
+<path d="M532 76h492" stroke="#dfe4eb"/>
+<text x="556" y="108" font-size="14" fill="#606266" font-weight="400" text-anchor="start">任务 UP-0008    ·    管理员    ·    02:00:00 开始</text>
+<path d="M567 156v32" stroke="#dfe4eb" stroke-width="2"/>
+<circle cx="567" cy="145" r="10" fill="#167c4b"/>
+<text x="567" y="149" font-size="12" fill="#fff" font-weight="700" text-anchor="middle">1</text>
+<text x="591" y="150" font-size="14" fill="#167c4b" font-weight="600" text-anchor="start">校验通过</text>
+<text x="717" y="150" font-size="14" fill="#606266" font-weight="400" text-anchor="start">签名、版本和运行环境匹配</text>
+<path d="M567 208v32" stroke="#dfe4eb" stroke-width="2"/>
+<circle cx="567" cy="197" r="10" fill="#167c4b"/>
+<text x="567" y="201" font-size="12" fill="#fff" font-weight="700" text-anchor="middle">2</text>
+<text x="591" y="202" font-size="14" fill="#167c4b" font-weight="600" text-anchor="start">已完成备份</text>
+<text x="717" y="202" font-size="14" fill="#606266" font-weight="400" text-anchor="start">备份编号  web-0008</text>
+<path d="M567 260v32" stroke="#dfe4eb" stroke-width="2"/>
+<circle cx="567" cy="249" r="10" fill="#167c4b"/>
+<text x="567" y="253" font-size="12" fill="#fff" font-weight="700" text-anchor="middle">3</text>
+<text x="591" y="254" font-size="14" fill="#167c4b" font-weight="600" text-anchor="start">镜像已就绪</text>
+<text x="717" y="254" font-size="14" fill="#606266" font-weight="400" text-anchor="start">已核对目标镜像标识</text>
+<path d="M567 312v32" stroke="#dfe4eb" stroke-width="2"/>
+<circle cx="567" cy="301" r="10" fill="#1668dc"/>
+<text x="567" y="305" font-size="12" fill="#fff" font-weight="700" text-anchor="middle">4</text>
+<text x="591" y="306" font-size="14" fill="#1668dc" font-weight="600" text-anchor="start">正在切换应用</text>
+<text x="717" y="306" font-size="14" fill="#606266" font-weight="400" text-anchor="start">等待服务重新连接，请勿重复安装</text>
+<circle cx="567" cy="353" r="10" fill="#606266"/>
+<text x="567" y="357" font-size="12" fill="#fff" font-weight="700" text-anchor="middle">5</text>
+<text x="591" y="358" font-size="14" fill="#606266" font-weight="600" text-anchor="start">健康检查</text>
+<text x="717" y="358" font-size="14" fill="#606266" font-weight="400" text-anchor="start">等待执行</text>
+<path d="M532 411h492" stroke="#dfe4eb"/>
+<text x="556" y="446" font-size="14" fill="#1f2329" font-weight="600" text-anchor="start">离开此页不会中止升级。</text>
+<text x="556" y="468" font-size="13" fill="#606266" font-weight="400" text-anchor="start">重新进入后，执行记录会按任务编号恢复。</text>
+</g>
+</svg>

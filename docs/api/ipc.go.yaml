@@ -363,7 +363,7 @@ paths:
             type: string
         - name: include_stream_status
           in: query
-          description: 查询媒体节点实际直播状态，结果在各通道的 stream_status 中返回
+          description: 查询媒体节点实际直播和 MP4 录制状态，结果在各通道的 stream_status 和 recording_status 中返回
           schema:
             type: boolean
             default: false
@@ -840,6 +840,11 @@ components:
         is_playing:
           type: boolean
           description: 是否播放中
+        recording_status:
+          type: string
+          readOnly: true
+          enum: [recording, idle, unknown]
+          description: 仅在 include_stream_status=true 时返回。与 ext.record_mode 策略独立，unknown 表示节点实际 MP4 录制状态无法确认
         stream_status:
           type: string
           readOnly: true

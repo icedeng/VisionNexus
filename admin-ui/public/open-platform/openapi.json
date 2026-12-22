@@ -1374,7 +1374,7 @@
             "type": "boolean"
           },
           "has_video": {
-            "description": "已有报警后视频路径；取证进行中时为false。",
+            "description": "事件已有视频附件记录。国标报警视频可能包含预录画面，不能据此判断实际预录时长。",
             "type": "boolean"
           },
           "historical": {
@@ -2173,7 +2173,7 @@
             "type": "boolean"
           },
           "has_video": {
-            "description": "已有报警后视频路径；取证进行中时为false。",
+            "description": "事件已有视频附件记录。国标报警视频可能包含预录画面，不能据此判断实际预录时长。",
             "type": "boolean"
           },
           "historical": {
@@ -13955,7 +13955,7 @@
     },
     "/openapi/v1/events/{id}/video-tickets": {
       "post": {
-        "description": "视频是报警后平台录制的片段，不是设备历史录像。purpose必填，play内联播放、download附件下载；两种票据不能互换。 文件尚未生成、已过期或不在授权设备范围返回404；票据约5分钟到期，活动连接检查撤权。",
+        "description": "仅签发本事件的视频附件票据。国标报警启用预录且缓存就绪时，片段含报警前画面。purpose 必填，play 用于内联播放，download 用于附件下载，两种票据不能互换。文件尚未生成、已过期或不在授权设备范围时返回 404。票据约 5 分钟到期，活动连接检查撤权。",
         "operationId": "post_openapi_v1_events_id_video_tickets",
         "parameters": [
           {
@@ -18411,7 +18411,7 @@
     },
     "/openmedia/v1/{kind}/{id}/{path}": {
       "get": {
-        "description": "使用票据接口返回 URL 原样访问。GET 成功返回 HLS 清单、FLV、MP4 或图片字节；不使用 JSON 成功包装。HLS 全部子资源经授权重写，不能拼接任意回源。新连接检查票据到期，活动连接约每秒检查撤权。 capture为通道永久图片、snapshot为三方抓拍任务结果，均支持直接使用API返回地址。异步snapshot未完成时409 SNAPSHOT_PENDING并带Retry-After:1，成功后同一地址取图；失败/删除/撤权后拒绝访问。 playback为独立设备录像回放流，ready/paused可播放；会话停止/到期/撤权后拒绝新请求并中断活动连接，不会自动重启流。 事件图片/视频均通过独立种类票据授权；event-video支持单段Range拖动，event-download设置附件响应头，图片权限不会授予视频权限。",
+        "description": "使用票据接口返回 URL 原样访问。GET 成功返回 HLS 清单、FLV、MP4 或图片字节；不使用 JSON 成功包装。HLS 全部子资源经授权重写，不能拼接任意回源。新连接检查票据到期，活动连接约每秒检查撤权。 capture 为按抓拍保留策略管理的通道图片，snapshot 为三方抓拍任务结果。两者均支持直接使用 API 返回地址。异步snapshot未完成时409 SNAPSHOT_PENDING并带Retry-After:1，成功后同一地址取图；失败/删除/撤权后拒绝访问。 playback为独立设备录像回放流，ready/paused可播放；会话停止/到期/撤权后拒绝新请求并中断活动连接，不会自动重启流。 事件图片/视频均通过独立种类票据授权；event-video支持单段Range拖动，event-download设置附件响应头，图片权限不会授予视频权限。",
         "operationId": "get_openmedia_v1_kind_id_path",
         "parameters": [
           {

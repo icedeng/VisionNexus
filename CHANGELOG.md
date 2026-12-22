@@ -4,6 +4,11 @@
 
 ## 未发布
 
+- [结构 `0.0.41`](docs/deployment/database.md#当前源码的升级注意事项)新增 ONVIF 后台订阅、国标报警预录计划与实际时长。后台订阅、预录和抓拍自动清理默认关闭。
+- [平台录像](docs/deployment/multi-zlm-recording.md)分开显示策略和节点实际录制状态。Lalmax 按节点提供的接口检查能力。[抓拍](docs/guides/channel-captures.md)增加按天数或容量清理及磁盘告警。
+- [部标终端](docs/guides/transport-access.md)增加轨迹回放、报警投递、视频墙、UDP 媒体、随预览录制、终端录像检索与回放、TCP 对讲。独立初始化 `jt_positions` 并纳入跨库迁移。
+- [事件中心](docs/guides/events.md)接收 ONVIF 后台消息与部标报警。国标报警支持 5–15 秒预录、5–120 秒报警后录像，可按事件时间查看已落盘的平台录像。
+
 - **升级前请备份数据库。** [结构 `0.0.40`](docs/deployment/data-compatibility-ha.md)移除旧推拉流表，保留兼容接口，校正 RTMP、RTSP 虚拟设备通道数，并清空已结束抓拍的临时取流地址。
 - 平台录像拒绝空文件和无效时段，按录像 ID 回放、下载和删除时核对文件大小。存储目录不可用或文件大小与索引不符时保留索引。
 - 恢复[部标设备](docs/guides/transport-access.md)常驻入口，增加车载终端注册鉴权、定位查询与按通道实时音视频预览。TCP 监听默认关闭。

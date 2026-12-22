@@ -66,7 +66,7 @@ RTMPSPublishPort = 0
 
 ### 复制和重置
 
-在「RTMP 推流」列表点复制图标可直接复制完整 RTMP 地址。打开「推流参数」可选择已启用的协议，并复制完整地址或分别复制 OBS 服务器地址和串流密钥。服务器地址包含 App，串流密钥包含 Stream 和原始签名参数。禁用鉴权后仅包含 Stream。当前 Lalmax 驱动没有接入鉴权回调，启用鉴权时需选用支持该回调的节点，例如 ZLM。
+在「RTMP 推流」列表点复制图标可直接复制完整 RTMP 地址。打开「推流参数」可选择已启用的协议，并复制完整地址或分别复制 OBS 服务器地址和串流密钥。服务器地址包含 App，串流密钥包含 Stream 和原始签名参数。禁用鉴权后仅包含 Stream。Lalmax 节点仅在兼容接口下发并回读确认鉴权回调、且当前连接在线时提供签名地址。接入公网前需实测错误密钥会被节点拒绝。
 
 管理端 `GET /channels` 的 `config.push_addr` 和可选的 `config.push_tls_addr` 为动态地址。地址缺失时查看 `config.push_notice`。启用 `LegacyAPI` 后，兼容接口 `/stream_pushs` 的 `push_addrs` 先列 RTMP，再列可选的 RTMPS，无有效入口时为空数组。请通过 HTTPS 管理平台，避免在日志、截图或工单中分享完整地址。
 
@@ -80,7 +80,7 @@ RTMPSPublishPort = 0
 - **启用**：重新连接媒体节点；连接失败显示离线，继续自动重连。
 - **编辑**：存在活动通道、媒体流或 RTP 接收端时拒绝编辑，避免连接参数变更影响正在使用的会话。
 - **删除**：`local` 无论状态如何都禁止删除。其他节点须已停用，无绑定、活动通道或历史录像引用。存在历史录像时不能更换 `record_path`，可调整 `record_mount_path` 恢复对[原存储卷](../deployment/multi-zlm-recording.md)的访问。删除节点只移除平台连接配置。
-- **空闲检查**：在线 ZLM 节点会查询媒体流及 RTP 服务；查询失败时拒绝修改/停用。节点离线时仍检查平台通道的活动状态。
+- **空闲检查**：在线 ZLM 和 Lalmax 节点会查询媒体流及 RTP 服务。查询失败时拒绝修改或停用。节点离线时仍检查平台通道的活动状态。
 - **回调隔离**：新回调 URL 携带 `media_server_id`，按对应节点的独立密钥校验，并核对回调体中的 `mediaServerId`。兼容不带节点参数的旧 `local` 回调；节点重启仅将该节点上的 RTMP 通道标记离线。
 
 本次管理功能不引入自动负载均衡或故障切换；各协议继续沿用已有节点选择能力。国标通道可在通道详情中绑定节点，停用节点不可作为新绑定目标。
@@ -89,16 +89,20 @@ RTMPSPublishPort = 0
 
 先核对所用版本提供的 HTTP 接口。节点能播放 RTMP 视频或返回单流状态，仍可能因缺少配置接口而一直显示离线。
 
-当前 [Lalmax 驱动](../../internal/core/sms/driver_lalmax.go)未提供推流鉴权回调、RTP 发送、RTP 语音对讲或带录像状态的媒体列表。涉及这些能力的业务需另选支持的节点。平台无法确认在线节点空闲时会拒绝编辑或停用。
+[Lalmax 驱动](../../internal/core/sms/driver_lalmax.go)优先使用原生接口。配置读取、回调下发和平台快照接口返回 HTTP 404、405 或 501 时，尝试[兼容接口](../../pkg/lalmax/compat.go)。认证失败、超时或业务拒绝不会触发切换。不同构建提供的接口不同，部署前需逐项联调。
+
+- 兼容回调接入使用 `setServerConfig` 下发节点 ID 和回调。签发鉴权地址前，要求 `getServerConfig` 回读的 `hook.enable`、`general.mediaServerId` 和 `hook.on_publish` 匹配本次连接。原生通知配置不提供这项确认。
+- 开始、停止 RTP 发送和语音对讲分别依赖兼容的 `startSendRtp`、`stopSendRtp` 和 `startSendRtpTalk`。主动 TCP 收流和 TCP 复用 RTCP 仍不支持。
+- 兼容接口的媒体列表必须为各流提供 `isRecordingMP4`，否则平台无法确认录制状态，跳过自动同步。在线节点的编辑或停用还要求 `getMediaList` 和 `listRtpServer` 均显式返回空数组。
 
 | 操作 | [视枢驱动](../../internal/core/sms/driver_lalmax.go)调用的接口 | 排查重点 |
 | --- | --- | --- |
-| 连接与心跳 | `GET /api/config/svr_config` | 检查 API 地址、端口和路径是否正确。若返回 404，先确认节点版本和反向代理路由 |
-| 配置回调与收流参数 | `POST /api/config/set_server_config?merge=true` | 由平台在连接成功后调用，会写入节点配置。核对版本是否支持合并更新 |
+| 连接与心跳 | `GET /api/config/svr_config` | 检查 API 地址、端口和路径是否正确。缺失时尝试 `POST /index/api/getServerConfig` |
+| 配置回调与收流参数 | `POST /api/config/set_server_config?merge=true` | 由平台在连接成功后调用，会写入节点配置。缺失时尝试 `POST /index/api/setServerConfig` |
 | 单流状态 | `GET /api/stat/group` | 核对应用名 `app_name` 和流名 `stream_name` |
-| 快照与关键帧 | `GET /api/stat/key_frame` | 快照带 `type=image`，关键帧不带。使用下方命令分别验证 |
+| 快照与关键帧 | `GET /api/stat/key_frame` | 快照带 `type=image`，关键帧不带。平台持有本地 RTSP 地址时，快照可转 `POST /index/api/getSnap`。原始关键帧仅由原生接口提供 |
 
-在一次 Lalmax 节点测试中（提交 `72dd671b`），单流状态查询成功，但读取配置、获取快照和获取关键帧均返回 404。该版本的 `POST /index/api/getServerConfig` 和 `POST /index/api/getSnap` 可以分别返回配置与 JPEG，但视枢的 Lalmax 驱动不会自动切换到这两个接口。对于已确认存在的测试流，若两项取帧都返回 404，请先核对路由，再排查流名。
+在一次 Lalmax 节点测试中（提交 `72dd671b`），单流状态查询成功，但读取配置、获取快照和获取关键帧均返回 404。该版本的 `POST /index/api/getServerConfig` 和 `POST /index/api/getSnap` 可以分别返回配置与 JPEG。兼容接口已通过本地模拟响应检查，仍需在目标版本复测。对于已确认存在的测试流，若两项取帧都返回 404，请先核对路由，再排查流名。
 
 ## Lalmax 实流取帧检查
 

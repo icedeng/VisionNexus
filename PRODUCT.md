@@ -25,7 +25,7 @@ Vue 3、TypeScript、Vite、Vue Router、Pinia、Axios、Tailwind CSS、Lucide I
 
 ## Positioning
 
-以 GB/T 28181 为核心，统一管理 ONVIF、RTSP、RTMP 通道，将实时播放、录像、国标报警和 AI 图片事件关联到设备与通道。车载终端通过独立的部标设备入口建档、定位和预览。
+以 GB/T 28181 为核心，统一管理 ONVIF、RTSP、RTMP 通道。车载终端在部标设备中建档，可与摄像机一起在视频墙值守。事件中心按来源汇总报警、AI 检测和网关故障，有通道归属的事件可以按发生时间查找对应的平台录像。
 
 ## Operating Context
 
@@ -36,10 +36,10 @@ Vue 3、TypeScript、Vite、Vue Router、Pinia、Axios、Tailwind CSS、Lucide I
 ## Capabilities and Constraints
 
 - [接入方式](docs/features.md#选择接入方式)覆盖四档国标、ONVIF、RTSP、RTMP 和部标终端。云台、语音、设备录像与升级受协议档案和硬件能力限制。
-- [部标设备](docs/guides/transport-access.md)支持 JT/T 808 首次注册审批、鉴权和定位，JT/T 1078 支持按通道实时预览。暂未接入平台录像和事件中心。
-- 实时监控提供多画面值守。[平台录像](docs/deployment/multi-zlm-recording.md)支持持续录制、月历、时间轴、连续回放、下载及按保留期和磁盘用量清理。[通道抓拍](docs/guides/channel-captures.md)支持即时任务和定时计划。
+- [部标设备](docs/guides/transport-access.md)支持 JT/T 808 首次注册审批、鉴权、轨迹回放和报警。JT/T 1078 支持视频墙、随预览录制、终端录像查询和回放、双向对讲。
+- 实时监控提供多画面值守。[平台录像](docs/deployment/multi-zlm-recording.md)支持持续录制、月历、时间轴、连续回放、下载及按保留期和磁盘用量清理。[通道抓拍](docs/guides/channel-captures.md)支持即时任务、定时计划、保留天数、容量限制与磁盘告警。
 - [SightCore](docs/guides/sightcore.md)独立运行推理，视枢负责通道映射、任务发布、通知和图片转存。单平台模式的 Worker 由 SightCore 控制台管理。
-- [事件中心](docs/guides/events.md)汇总国标报警与 AI 图片事件，支持报警聚合、按策略取证、批量处理、重新打开和操作留痕。ONVIF 事件只在订阅页面展示。
+- [事件中心](docs/guides/events.md)汇总国标报警、ONVIF 后台事件、部标报警、AI 图片事件与网关故障，支持批量处理、重新打开和操作留痕。国标报警支持聚合、按策略预录及取证。
 - [媒体节点](docs/guides/media-node-management.md)支持通道绑定、运行巡检和编码器推流入口配置。公网国标接入可另部署[接入网关](extensions/accessgateway/README.md)。
 - [第三方访问](docs/features.md#第三方访问)支持播放地址分享、开放平台签名调用和 ONVIF 虚拟设备服务。开放平台默认关闭，当前限单实例。
 

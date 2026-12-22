@@ -68,7 +68,7 @@ sudo systemctl enable --now visionnexus-backup.timer visionnexus-monitor.timer
 `init` 只新建一次运行目录，权限为 `0700`，遇到已有目录会退出。它基于[配置模板](../../configs/config.example.toml)生成配置，将默认录像模式改为 `none`、日志级别改为 `info`，并为管理员、SIP、媒体、JWT、RTMP、Webhook 和所需数据库账号分别生成随机值。需要自动录像时先检查存储容量和保留策略。旧运行目录不会随源码更新自动改写。
 
 1. 在运行目录的 `.env` 中安全读取 `VISIONNEXUS_ADMIN_PASSWORD`，使用 `admin` 登录 `http://主机地址:15123/web/` 后改密。网页保存的凭据优先。设备端同步平台 ID、SIP 端口和 `VISIONNEXUS_SIP_PASSWORD`。不要公开 `.env`、容器环境、完整 Compose 展开结果或日志中的凭据。
-2. `check` 校验配置文件和 Compose 解析，三服务还会检查目录和磁盘。`up` 等待健康检查。执行 `curl -fsS http://127.0.0.1:15123/health` 查看版本，在管理端核对节点在线、回调、预览和一次录像回放。首次配置 RTC 端口时媒体服务可能重启。
+2. `check` 校验配置文件和 Compose 解析，三服务还会检查目录和磁盘。`up` 等待健康检查。执行 `curl -fsS http://127.0.0.1:15123/health` 查看 `version`、`git_branch` 和 `git_hash`。同一产品版本可能对应多个构建，排障时一并记录镜像标签和构建标识。登录后按[接入后检查](../guides/getting-started.md#接入后检查)核对节点、回调、实时画面和已落盘录像。首次配置 RTC 端口时媒体服务可能重启。
 3. 以下以三服务为例，可替换为 `quick` 或 `production`。生产操作加 `sudo`，停机前安排维护窗口，暂停运维定时器并确认没有进行中的升级任务。`down` 移除容器和编排网络，保留挂载数据。
 
 ```sh
@@ -100,7 +100,7 @@ GBSnapshotUploadTimeoutSeconds = 15
 按需另配以下入口，已有运行目录请先核对实际 Compose 文件。
 
 - [RTMP 与 RTMPS 推流](../guides/media-node-management.md#编码器公网推流)的对外域名和端口用于生成编码器地址。桥接模式在媒体服务上发布对应端口，主机模式检查实际监听。启用 RTMPS 前先在媒体节点或转发网关配置 TLS。
-- [部标终端](../guides/transport-access.md#配置接入)默认不监听。按需在应用服务上发布 `[Server.Transport]` 的信令和媒体 TCP 端口，仅向可信设备网开放。只用定位时无需媒体端口。
+- [部标终端](../guides/transport-access.md#配置接入)默认不监听。按需在应用服务上发布 `[Server.Transport]` 的信令和媒体 TCP 端口。使用 UDP 预览或回放时还要发布相同编号的媒体 UDP 端口，仅向可信设备网开放。只用定位时无需媒体端口。
 
 | 端口 | 用途及访问范围 |
 | --- | --- |

@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="786" viewBox="0 0 1040 786" role="img" aria-labelledby="title">
+<title id="title">升级中心首页示意，当前环境、在线更新、离线升级、更新策略和升级历史</title>
+<g font-family="Noto Sans SC, Source Han Sans CN, PingFang SC, Microsoft YaHei, sans-serif">
+<rect x="0" y="0" width="1040" height="786" rx="0" fill="#f5f7fa" stroke="none"/>
+<text x="22" y="41" font-size="22" fill="#1f2329" font-weight="700" text-anchor="start">版本升级</text>
+<text x="130" y="40" font-size="13" fill="#606266" font-weight="400" text-anchor="start">上次检查  12 月 22 日  14:30</text>
+<rect x="798" y="17" width="100" height="34" rx="4" fill="#fff" stroke="#b8bec8"/>
+<text x="848.0" y="39" font-size="14" fill="#1f2329" font-weight="600" text-anchor="middle">刷新状态</text>
+<rect x="910" y="17" width="110" height="34" rx="4" fill="#1668dc" stroke="#1668dc"/>
+<text x="965.0" y="39" font-size="14" fill="#fff" font-weight="600" text-anchor="middle">检查更新</text>
+<rect x="20" y="68" width="1000" height="128" rx="6" fill="#fff" stroke="#dfe4eb"/>
+<text x="42" y="102" font-size="15" fill="#606266" font-weight="400" text-anchor="start">当前版本</text>
+<text x="125" y="103" font-size="22" fill="#1f2329" font-weight="700" text-anchor="start">v1.0.0</text>
+<rect x="208" y="81" width="59" height="24" rx="12" fill="#edf8f2" stroke="none"/>
+<text x="237.5" y="98" font-size="13" fill="#167c4b" font-weight="600" text-anchor="middle">运行中</text>
+<text x="315" y="101" font-size="14" fill="#606266" font-weight="400" text-anchor="start">构建  539f52a</text>
+<text x="997" y="101" font-size="14" fill="#606266" font-weight="400" text-anchor="end">更新源   GitHub Releases</text>
+<path d="M42 117h956" stroke="#dfe4eb"/>
+<text x="42" y="143" font-size="13" fill="#606266" font-weight="400" text-anchor="start">部署方式</text>
+<text x="42" y="172" font-size="15" fill="#1f2329" font-weight="600" text-anchor="start">Docker 独立三服务</text>
+<text x="301" y="143" font-size="13" fill="#606266" font-weight="400" text-anchor="start">应用运行平台</text>
+<text x="301" y="172" font-size="15" fill="#1f2329" font-weight="600" text-anchor="start">linux / amd64</text>
+<text x="503" y="143" font-size="13" fill="#606266" font-weight="400" text-anchor="start">数据库与结构版本</text>
+<text x="503" y="172" font-size="15" fill="#1f2329" font-weight="600" text-anchor="start">PostgreSQL  ·  0.0.40</text>
+<text x="785" y="143" font-size="13" fill="#606266" font-weight="400" text-anchor="start">升级代理</text>
+<text x="785" y="172" font-size="15" fill="#167c4b" font-weight="600" text-anchor="start">已连接  ·  v1.1.0</text>
+<rect x="20" y="212" width="1000" height="226" rx="6" fill="#fff" stroke="#dfe4eb"/>
+<text x="42" y="246" font-size="17" fill="#1f2329" font-weight="700" text-anchor="start">在线更新</text>
+<rect x="139" y="224" width="85" height="24" rx="12" fill="#eaf3ff" stroke="none"/>
+<text x="181.5" y="241" font-size="13" fill="#1668dc" font-weight="600" text-anchor="middle">有可用更新</text>
+<text x="998" y="245" font-size="14" fill="#1668dc" font-weight="500" text-anchor="end">查看更新说明</text>
+<text x="42" y="286" font-size="24" fill="#1f2329" font-weight="700" text-anchor="start">v1.0.1</text>
+<text x="145" y="284" font-size="14" fill="#606266" font-weight="400" text-anchor="start">普通更新    ·    2026-12-22 发布    ·    186 MiB</text>
+<text x="42" y="315" font-size="14" fill="#1f2329" font-weight="400" text-anchor="start">仅重启应用服务，管理页面和视频预览可能短暂中断。数据库结构保持 0.0.40。</text>
+<rect x="850" y="273" width="148" height="34" rx="4" fill="#1668dc" stroke="#1668dc"/>
+<text x="924.0" y="295" font-size="14" fill="#fff" font-weight="600" text-anchor="middle">下载并校验</text>
+<path d="M42 338h956" stroke="#dfe4eb"/>
+<text x="42" y="373" font-size="17" fill="#1f2329" font-weight="700" text-anchor="start">离线升级</text>
+<text x="42" y="405" font-size="14" fill="#606266" font-weight="400" text-anchor="start">上传 .visionnexus-release.tar.gz 签名包，最大 2 GiB。校验通过后再确认安装。</text>
+<rect x="850" y="366" width="148" height="34" rx="4" fill="#fff" stroke="#b8bec8"/>
+<text x="924.0" y="388" font-size="14" fill="#1f2329" font-weight="600" text-anchor="middle">选择发布包</text>
+<rect x="20" y="454" width="1000" height="124" rx="6" fill="#fff" stroke="#dfe4eb"/>
+<text x="42" y="488" font-size="17" fill="#1f2329" font-weight="700" text-anchor="start">更新策略</text>
+<text x="998" y="488" font-size="14" fill="#1668dc" font-weight="500" text-anchor="end">编辑策略</text>
+<text x="42" y="521" font-size="13" fill="#606266" font-weight="400" text-anchor="start">自动检查</text>
+<text x="42" y="552" font-size="15" fill="#1f2329" font-weight="500" text-anchor="start">每天一次</text>
+<text x="235" y="521" font-size="13" fill="#606266" font-weight="400" text-anchor="start">站内通知</text>
+<text x="235" y="552" font-size="15" fill="#1f2329" font-weight="500" text-anchor="start">已开启</text>
+<text x="427" y="521" font-size="13" fill="#606266" font-weight="400" text-anchor="start">自动下载</text>
+<text x="427" y="552" font-size="15" fill="#1f2329" font-weight="500" text-anchor="start">已关闭</text>
+<text x="617" y="521" font-size="13" fill="#606266" font-weight="400" text-anchor="start">自动安装</text>
+<text x="617" y="552" font-size="15" fill="#1f2329" font-weight="500" text-anchor="start">已关闭</text>
+<text x="810" y="521" font-size="13" fill="#606266" font-weight="400" text-anchor="start">维护窗口</text>
+<text x="810" y="552" font-size="15" fill="#1f2329" font-weight="500" text-anchor="start">未设置</text>
+<rect x="20" y="594" width="1000" height="172" rx="6" fill="#fff" stroke="#dfe4eb"/>
+<text x="42" y="629" font-size="17" fill="#1f2329" font-weight="700" text-anchor="start">升级历史</text>
+<text x="998" y="629" font-size="14" fill="#1668dc" font-weight="500" text-anchor="end">全部记录</text>
+<rect x="21" y="648" width="998" height="40" rx="0" fill="#f0f2f5" stroke="none"/>
+<text x="42" y="674" font-size="13" fill="#606266" font-weight="600" text-anchor="start">版本变更</text>
+<text x="42" y="729" font-size="14" fill="#1f2329" font-weight="400" text-anchor="start">v0.9.9 → v1.0.0</text>
+<text x="270" y="674" font-size="13" fill="#606266" font-weight="600" text-anchor="start">执行时间</text>
+<text x="270" y="729" font-size="14" fill="#1f2329" font-weight="400" text-anchor="start">2026-12-18  02:10</text>
+<text x="508" y="674" font-size="13" fill="#606266" font-weight="600" text-anchor="start">来源</text>
+<text x="508" y="729" font-size="14" fill="#1f2329" font-weight="400" text-anchor="start">离线包</text>
+<text x="643" y="674" font-size="13" fill="#606266" font-weight="600" text-anchor="start">执行人</text>
+<text x="643" y="729" font-size="14" fill="#1f2329" font-weight="400" text-anchor="start">管理员</text>
+<text x="788" y="674" font-size="13" fill="#606266" font-weight="600" text-anchor="start">结果</text>
+<rect x="788" y="712" width="46" height="24" rx="12" fill="#edf8f2" stroke="none"/>
+<text x="811.0" y="729" font-size="13" fill="#167c4b" font-weight="600" text-anchor="middle">成功</text>
+<text x="936" y="674" font-size="13" fill="#606266" font-weight="600" text-anchor="start">操作</text>
+<text x="936" y="729" font-size="14" fill="#1668dc" font-weight="400" text-anchor="start">查看详情</text>
+</g>
+</svg>
