@@ -299,7 +299,6 @@ const alarmQueryValidationMessage = computed(() => {
   }
   return "";
 });
-const alarmQueryValid = computed(() => !alarmQueryValidationMessage.value);
 const recordIndistinctQuerySupported = computed(() => effectiveGbVersion.value !== "" && effectiveGbVersion.value !== "1.0");
 const recordStreamNumberSupported = computed(() => effectiveGbVersion.value === "3.0");
 function queryDateValue(value: string) {
@@ -464,8 +463,11 @@ function goBack() {
   else router.push(resourceList.value.fullPath);
 }
 
+function restoreTab() {
+  activeTab.value = detailTabs.value.find(item => item.id === route.query.tab)?.id || "live";
+}
 function selectTab(tab: ChannelTab) {
-  activeTab.value = tab;
+  return router.replace({ query: { ...route.query, tab } });
 }
 
 async function onTabKeydown(event: KeyboardEvent, index: number) {
@@ -477,7 +479,7 @@ async function onTabKeydown(event: KeyboardEvent, index: number) {
   else if (event.key === "End") nextIndex = tabs.length - 1;
   else return;
   event.preventDefault();
-  activeTab.value = tabs[nextIndex].id;
+  await selectTab(tabs[nextIndex].id);
   await nextTick();
   document.getElementById(`channel-tab-${activeTab.value}`)?.focus();
 }
@@ -555,6 +557,7 @@ async function load() {
     if (sequence !== loadSequence) return;
     if (!data?.id) throw new Error("通道不存在或响应格式错误");
     channel.value = data;
+    restoreTab();
     snapshotUrl.value = api.snapshotThumbnail(data.id, Date.now());
     selectedMediaServerId.value = data.config?.media_server_id?.trim() || "local";
     voiceForm.mediaServerId = selectedMediaServerId.value;
@@ -707,7 +710,7 @@ async function copyPlayAddress(url: string) {
 
 async function refreshSnapshot() {
   if (!channel.value || actionLoading.value) return;
-  activeTab.value = "snapshots";
+  void selectTab("snapshots");
   await nextTick();
   await captureWorkspace.value?.capture();
 }
@@ -1070,9 +1073,7 @@ watch(() => historyForm.mode, (mode) => {
 });
 
 watch(() => route.params.id, load, { immediate: true });
-watch(() => route.query.tab, tab => {
-  if (tab === "snapshots") activeTab.value = "snapshots";
-});
+watch(() => route.query.tab, restoreTab);
 watch([supportsVoiceTalk, supportsStandardVoiceTalk, supportsVoiceBroadcast], ([talk, standard, broadcast]) => {
   if (voiceForm.mode === "talk_standard" && !standard) voiceForm.mode = talk ? "talk" : "broadcast";
   else if (voiceForm.mode === "talk" && !talk && broadcast) voiceForm.mode = "broadcast";
@@ -1154,8 +1155,8 @@ watch([supportsVoiceTalk, supportsStandardVoiceTalk, supportsVoiceBroadcast], ([
         <div class="channel-live-grid" :class="{ 'stream-preview': streamConfigRoute }">
           <article class="card video-workspace channel-video-workspace">
             <div class="video-tile !border-0 !aspect-video">
-              <StreamPlayer ref="livePlayer" :result="play" :poster="snapshotUrl" :autoplay="Boolean(play)" :protocol-priority="liveProtocolPriority" :loading="actionLoading === '开始预览'" loading-text="正在开始预览…" idle-action="开始预览" :idle-hint="canPreview(channel) ? '点击开始预览，查看实时画面' : `${statusLabel}，暂时无法预览`" :disabled="!canPreview(channel) || Boolean(actionLoading) || !!stopTarget" @request-play="startPlay" @retry="startPlay" @ready="previewReady = true" @ended="onPreviewEnded()" @error="onPreviewEnded" />
-              <span class="video-meta"><span class="status" :class="channel.is_online || previewReady ? 'online' : canPreview(channel) ? '' : 'offline'">{{ statusLabel }}</span><span v-if="recordMode !== 'none'" class="rec">REC</span></span>
+              <StreamPlayer ref="livePlayer" :result="play" :poster="snapshotUrl" :autoplay="Boolean(play)" :protocol-priority="liveProtocolPriority" :loading="actionLoading === '开始预览'" loading-text="正在开始预览…" idle-action="开始预览" :idle-hint="canPreview(channel) ? '点击开始预览，查看实时画面' : `${statusLabel}，暂时无法预览`" :disabled="!canPreview(channel) || Boolean(actionLoading) || !!stopTarget" @request-play="startPlay" @retry="startPlay" @protocol-change="previewReady = false" @ready="previewReady = true" @ended="onPreviewEnded()" @error="onPreviewEnded" />
+              <span class="video-meta"><span class="status" :class="channel.is_online || previewReady ? 'online' : canPreview(channel) ? '' : 'offline'">{{ statusLabel }}</span><span v-if="recordMode !== 'none'" class="record-policy">已启用录像</span></span>
             </div>
             <div class="video-foot channel-video-foot">
               <div class="stream-context">

@@ -1,6 +1,9 @@
 <script setup lang="ts">
+import CopyIdentifier from '../components/CopyIdentifier.vue'
 import ListPagination from "../components/ListPagination.vue";
-import { DEFAULT_PAGE_SIZE } from "../utils/pagination";
+import { useRoute, useRouter } from "vue-router";
+import { useListPosition } from "../utils/listPosition";
+import { pageSizeFromQuery } from "../utils/pagination";
 import GatewaySelector from "../features/access-gateway/components/GatewaySelector.vue";
 import IngressBadge from "../features/access-gateway/components/IngressBadge.vue";
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
@@ -17,6 +20,7 @@ import {
   RefreshCcw,
   Search,
   ShieldAlert,
+  SlidersHorizontal,
   X,
 } from "@lucide/vue";
 import {
@@ -29,27 +33,33 @@ import {
 import type { ApiDevice, DeviceHistoryRecord } from "../types/api";
 import { formatDate, relativeTime } from "../utils/format";
 import { useUiStore } from "../stores/ui";
+import AccessInfoDialog from "../components/AccessInfoDialog.vue";
+import GBMediaFields from "../components/GBMediaFields.vue";
+import { gbMediaProfile, gbStreamModeLabel } from "../utils/gbMedia";
+import DeviceEditDialog from "../components/DeviceEditDialog.vue";
 import ModalDialog from "../components/ModalDialog.vue";
 
 type StatisticKind = "heartbeat" | "register";
 
 const ui = useUiStore();
-const query = ref("");
-const status = ref("all");
-const gatewayID = ref("");
-const version = ref("all");
+const route = useRoute(), router = useRouter();
+const query = ref(String(route.query.q || ""));
+const status = ref(["online", "offline"].includes(String(route.query.status)) ? String(route.query.status) : "all");
+const gatewayID = ref(String(route.query.gateway_id || ""));
+const version = ref(["1.0", "1.1", "2.0", "3.0"].includes(String(route.query.version)) ? String(route.query.version) : "all");
 const addOpen = ref(false);
+const editTarget = ref<ApiDevice | null>(null);
 const accessOpen = ref(false);
 const accessLoading = ref(false);
 const accessError = ref("");
 const revealAccessPassword = ref(false);
-const loading = ref(false);
+const loading = ref(true);
 const saving = ref(false);
 const loadError = ref("");
 const actionLoading = ref("");
 const rows = ref<ApiDevice[]>([]);
 const legacyRows = ref<ApiDevice[]>([]);
-const currentPage = ref(1);
+const currentPage = ref(Math.min(1000000, Math.max(1, Math.trunc(Number(route.query.page)) || 1)));
 const total = ref(0);
 const deviceTotal = ref(0);
 const onlineTotal = ref(0);
@@ -61,17 +71,36 @@ const statisticKind = ref<StatisticKind>("heartbeat");
 const statisticLoading = ref(false);
 const statisticError = ref("");
 const statisticRows = ref<DeviceHistoryRecord[]>([]);
-const pageSize = ref(DEFAULT_PAGE_SIZE);
+const pageSize = ref(pageSizeFromQuery(route.query.size));
+const rememberDevice = useListPosition(loading, route.query.focus);
+const listQuery = computed(() => ({
+  q: query.value || undefined, status: status.value === "all" ? undefined : status.value,
+  gateway_id: gatewayID.value || undefined, version: version.value === "all" ? undefined : version.value,
+  page: String(currentPage.value), size: String(pageSize.value),
+}));
 let loadSequence = 0;
 let legacyGatewayID: string | null = null;
 let searchTimer: number | undefined;
-const form = reactive({ name: "", device_id: "", password: "", stream_mode: 1 });
+const form = reactive({ name: "", device_id: "", password: "", gb_version: "", stream_mode: 1 });
 const accessInfo = reactive({
   serverIps: [] as string[],
+  serverIp: "",
   id: "",
   domain: "",
   port: 0,
   password: "",
+});
+let accessSequence = 0;
+const accessCopyValue = computed(() => {
+  const { id, domain, serverIp, port, password } = accessInfo;
+  if (!id || !domain || !serverIp || !port) return "";
+  return [
+    `国标ID：${id}`,
+    `国标域：${domain}`,
+    `服务器地址：${serverIp}`,
+    `服务器端口：${port}`,
+    `认证密码：${password}`,
+  ].join("\n");
 });
 
 const filtered = computed(() => rows.value);
@@ -90,12 +119,7 @@ function resetFilters() {
 }
 
 function protocolVersion(device: ApiDevice) {
-  const value = String(device.ext?.gb_effective_version || device.ext?.gb_version || "").trim().toLowerCase();
-  if (value === "2011" || value === "1.0") return "1.0";
-  if (value === "2014" || value === "1.1" || value === "2011-supplement-2014") return "1.1";
-  if (value === "2016" || value === "2.0") return "2.0";
-  if (value === "2022" || value === "3.0") return "3.0";
-  return "";
+  return gbMediaProfile(device).version;
 }
 
 function protocolVersionLabel(device: ApiDevice) {
@@ -127,14 +151,6 @@ function deviceAddress(device: ApiDevice) {
   if (!address) return "—";
   if (/^[a-z][a-z\d+.-]*:\/\//i.test(address)) return address;
   return `${String(device.transport || "udp").toLowerCase()}://${address}`;
-}
-
-function streamMode(device: ApiDevice) {
-  return (
-    ({ 0: "UDP", 1: "TCP 被动", 2: "TCP 主动" } as Record<number, string>)[
-      Number(device.stream_mode)
-    ] || device.transport?.toUpperCase() || "—"
-  );
 }
 
 async function openStatistic(device: ApiDevice, kind: StatisticKind) {
@@ -258,26 +274,37 @@ function changePage(next: number) {
   void load();
 }
 
+function closeAccessInfo() {
+  ++accessSequence;
+  accessOpen.value = false;
+  revealAccessPassword.value = false;
+  accessInfo.password = "";
+}
+
 async function openAccessInfo() {
+  const sequence = ++accessSequence;
   accessOpen.value = true;
   accessLoading.value = true;
   accessError.value = "";
   revealAccessPassword.value = false;
-  Object.assign(accessInfo, { serverIps: [], id: "", domain: "", port: 0, password: "" });
+  Object.assign(accessInfo, { serverIps: [], serverIp: "", id: "", domain: "", port: 0, password: "" });
   try {
     const { data } = await api.configInfo();
+    if (sequence !== accessSequence) return;
     const info = data.access_info || {};
+    const serverIps = [...new Set([info.server_ip || "", ...(info.server_ips || [])].filter(Boolean))];
     Object.assign(accessInfo, {
-      serverIps: info.server_ips?.length ? info.server_ips : [info.server_ip || "—"],
+      serverIps,
+      serverIp: serverIps[0] || "",
       id: info.id || "",
       domain: info.domain || "",
       port: Number(info.port || 0),
       password: info.password || "",
     });
   } catch (cause) {
-    accessError.value = errorMessage(cause, "国标接入信息加载失败");
+    if (sequence === accessSequence) accessError.value = errorMessage(cause, "国标接入信息加载失败");
   } finally {
-    accessLoading.value = false;
+    if (sequence === accessSequence) accessLoading.value = false;
   }
 }
 
@@ -300,7 +327,7 @@ async function addDevice() {
     await api.addDevice({ type: "GB28181", ...form });
     addOpen.value = false;
     ui.toast(`${form.name} 已添加`);
-    Object.assign(form, { name: "", device_id: "", password: "", stream_mode: 1 });
+    Object.assign(form, { name: "", device_id: "", password: "", gb_version: "", stream_mode: 1 });
     await load(true);
   } catch (cause) {
     ui.toast(errorMessage(cause, "添加国标设备失败"));
@@ -310,8 +337,10 @@ async function addDevice() {
 }
 
 onMounted(() => load(true));
+watch(listQuery, params => { if (route.name === "devices") void router.replace({ query: params }); });
 onBeforeUnmount(() => {
   ++loadSequence;
+  ++accessSequence;
   window.clearTimeout(searchTimer);
 });
 watch([query, status, version, gatewayID], () => {
@@ -333,7 +362,7 @@ watch([query, status, version, gatewayID], () => {
         </p>
       </div>
       <div class="head-actions">
-        <button class="btn" @click="openAccessInfo">
+        <button class="btn" aria-haspopup="dialog" @click="openAccessInfo">
           <RadioTower />接入信息
         </button>
         <button class="btn" :disabled="loading" @click="load(true)">
@@ -406,7 +435,7 @@ watch([query, status, version, gatewayID], () => {
         </span>
       </div>
       <div class="table-wrap">
-        <table class="data-table gb-device-data-table">
+        <table class="data-table gb-device-data-table device-editable-table">
           <thead>
             <tr>
               <th scope="col">设备名称 / 编码</th>
@@ -420,12 +449,12 @@ watch([query, status, version, gatewayID], () => {
             </tr>
           </thead>
           <tbody>
-            <tr v-for="device in pagedRows" :key="device.id">
+            <tr v-for="device in pagedRows" :key="device.id" :id="`resource-${device.id}`">
               <td data-label="设备名称 / 编码">
                 <div class="row-title compact">
                   <span>
-                    <RouterLink class="resource-name-link" :to="`/devices/${encodeURIComponent(device.id)}`">{{ device.name || "未命名设备" }}</RouterLink>
-                    <small class="mono">{{ device.device_id || device.id }}</small>
+                    <RouterLink class="resource-name-link" :to="{ path: `/devices/${encodeURIComponent(device.id)}`, query: listQuery }" @click="rememberDevice(device.id)">{{ device.name || "未命名设备" }}</RouterLink>
+                    <small class="mono"><CopyIdentifier :value="device.device_id || device.id" /></small>
                   </span>
                 </div>
               </td>
@@ -441,7 +470,7 @@ watch([query, status, version, gatewayID], () => {
                 <IngressBadge :ingress="device.ingress" />
                 <span class="stacked-value">
                   <strong class="mono">{{ deviceAddress(device) }}</strong>
-                  <small>{{ streamMode(device) }}</small>
+                  <small :title="gbMediaProfile(device).hint">{{ gbStreamModeLabel(device) }}</small>
                 </span>
               </td>
               <td data-label="厂商 / 型号">
@@ -477,6 +506,17 @@ watch([query, status, version, gatewayID], () => {
                     type="button"
                     class="device-row-action"
                     :disabled="actionLoading === device.id"
+                    :aria-label="`编辑档案 · ${device.name || device.device_id || device.id}`"
+                    aria-haspopup="dialog"
+                    title="编辑档案"
+                    @click="editTarget = device"
+                  >
+                    <SlidersHorizontal aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    class="device-row-action"
+                    :disabled="actionLoading === device.id"
                     :aria-label="`刷新${device.name || device.device_id || '设备'}目录`"
                     title="刷新目录"
                     @click="refreshDevice(device)"
@@ -486,7 +526,7 @@ watch([query, status, version, gatewayID], () => {
                   </button>
                   <RouterLink
                     class="device-row-action"
-                    :to="`/devices/${encodeURIComponent(device.id)}`"
+                    :to="{ path: `/devices/${encodeURIComponent(device.id)}`, query: listQuery }" @click="rememberDevice(device.id)"
                     :aria-label="`查看${device.name || device.device_id || '设备'}的通道`"
                     title="进入设备 · 通道资源"
                   ><ChevronRight aria-hidden="true" /></RouterLink>
@@ -511,50 +551,50 @@ watch([query, status, version, gatewayID], () => {
       <ListPagination v-model:size="pageSize" label="设备列表分页" :page="currentPage" :total="total" :disabled="loading" @change="changePage" />
     </section>
 
-    <ModalDialog
+    <DeviceEditDialog v-model="editTarget" @saved="load(true)" />
+    <AccessInfoDialog
       :open="accessOpen"
       title="国标接入信息"
-      description="下级设备注册到本平台时使用以下参数。"
-      @close="accessOpen = false"
+      description="下级设备注册时使用以下参数。复制内容包含明文认证密码。"
+      :loading="accessLoading"
+      :error="accessError"
+      :copy-value="accessCopyValue"
+      @retry="openAccessInfo"
+      @close="closeAccessInfo"
     >
-      <div v-if="accessError" class="access-info-warning" role="alert">
-        <ShieldAlert /><span>{{ accessError }}</span>
-        <button type="button" class="btn btn-sm" @click="openAccessInfo">重试</button>
+      <div>
+        <dt id="gb-server-address">服务器地址{{ accessInfo.serverIps.length > 1 ? "（选择要复制的地址）" : "" }}</dt>
+        <dd v-if="accessInfo.serverIps.length > 1" role="radiogroup" aria-labelledby="gb-server-address">
+          <label v-for="ip in accessInfo.serverIps" :key="ip" class="access-ip-option mono">
+            <input v-model="accessInfo.serverIp" type="radio" name="gb-server-address" :value="ip" />
+            {{ ip }}
+          </label>
+        </dd>
+        <dd v-else class="mono">{{ accessInfo.serverIp || "—" }}</dd>
       </div>
-      <div v-if="accessLoading" class="access-info-loading" aria-live="polite">
-        <LoaderCircle class="animate-spin" />正在获取接入信息…
+      <div><dt>服务器端口（UDP / TCP）</dt><dd class="mono">{{ accessInfo.port || "—" }}</dd></div>
+      <div class="wide"><dt>国标 ID</dt><dd class="mono">{{ accessInfo.id || "—" }}</dd></div>
+      <div><dt>国标域</dt><dd class="mono">{{ accessInfo.domain || "—" }}</dd></div>
+      <div>
+        <dt>认证密码</dt>
+        <dd class="access-secret">
+          <span class="mono">{{ revealAccessPassword ? accessInfo.password || "—" : accessInfo.password ? "••••••" : "—" }}</span>
+          <button
+            v-if="accessInfo.password"
+            type="button"
+            class="access-secret-toggle"
+            :aria-label="revealAccessPassword ? '隐藏国标接入密码' : '显示国标接入密码'"
+            :title="revealAccessPassword ? '隐藏密码' : '显示密码'"
+            @click="revealAccessPassword = !revealAccessPassword"
+          >
+            <EyeOff v-if="revealAccessPassword" /><Eye v-else />
+          </button>
+        </dd>
       </div>
-      <div v-else-if="!accessError" class="access-info-section" aria-live="polite">
-        <dl class="access-info-grid">
-          <div>
-            <dt>服务器 IP{{ accessInfo.serverIps.length > 1 ? "（任选其一）" : "" }}</dt>
-            <dd v-for="ip in accessInfo.serverIps" :key="ip" class="mono">{{ ip }}</dd>
-          </div>
-          <div><dt>端口（UDP / TCP）</dt><dd class="mono">{{ accessInfo.port || "—" }}</dd></div>
-          <div class="wide"><dt>国标 ID</dt><dd class="mono">{{ accessInfo.id || "—" }}</dd></div>
-          <div><dt>国标域</dt><dd class="mono">{{ accessInfo.domain || "—" }}</dd></div>
-          <div>
-            <dt>密码</dt>
-            <dd class="access-secret">
-              <span class="mono">{{ revealAccessPassword ? accessInfo.password || "—" : accessInfo.password ? "••••••" : "—" }}</span>
-              <button
-                v-if="accessInfo.password"
-                type="button"
-                class="access-secret-toggle"
-                :aria-label="revealAccessPassword ? '隐藏国标接入密码' : '显示国标接入密码'"
-                :title="revealAccessPassword ? '隐藏密码' : '显示密码'"
-                @click="revealAccessPassword = !revealAccessPassword"
-              >
-                <EyeOff v-if="revealAccessPassword" /><Eye v-else />
-              </button>
-            </dd>
-          </div>
-        </dl>
-      </div>
-      <template #footer>
-        <button type="button" class="btn btn-primary" @click="accessOpen = false">完成</button>
+      <template #note>
+        <p v-if="!accessCopyValue" class="card-sub" role="status">接入参数不完整，请检查国标配置。</p>
       </template>
-    </ModalDialog>
+    </AccessInfoDialog>
 
     <ModalDialog
       :open="Boolean(statisticDevice)"
@@ -605,19 +645,7 @@ watch([query, status, version, gatewayID], () => {
           <span class="form-label">注册密码</span>
           <input v-model="form.password" class="input plain w-full" type="password" autocomplete="new-password" />
         </label>
-        <label class="form-group full">
-          <span class="form-label">收流模式</span>
-          <select
-            v-model.number="form.stream_mode"
-            class="select w-full"
-            aria-describedby="stream-mode-help"
-          >
-            <option :value="0">UDP</option>
-            <option :value="2">TCP 主动模式</option>
-            <option :value="1">TCP 被动模式</option>
-          </select>
-          <span id="stream-mode-help" class="form-help">决定设备实时点播时 RTP 媒体流的传输方式。</span>
-        </label>
+        <GBMediaFields v-model:mode="form.stream_mode" v-model:version="form.gb_version" :busy="saving" />
         <div class="modal-foot full">
           <button type="button" class="btn" @click="addOpen = false">取消</button>
           <button class="btn btn-primary" :disabled="saving">

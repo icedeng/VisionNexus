@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import CopyIdentifier from '../components/CopyIdentifier.vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ChevronRight,
+  Ellipsis,
   Copy,
   LoaderCircle,
   Pencil,
@@ -19,8 +21,9 @@ import {
 import { api, countDevicesByType, countItems, errorMessage } from '../services/api'
 import type { ApiChannel, MediaServer } from '../types/api'
 import { useUiStore } from '../stores/ui'
-import { channelStatus } from '../utils/channelAccess'
+import { canPreview, channelStatus } from '../utils/channelAccess'
 import { copyText } from '../utils/clipboard'
+import { splitPublishAddress } from '../utils/rtmpPublish'
 import { formatDate, relativeTime } from '../utils/format'
 import { DEFAULT_PAGE_SIZE, pageSizeFromQuery } from '../utils/pagination'
 import ListPagination from './ListPagination.vue'
@@ -32,7 +35,7 @@ const push = props.protocol === 'RTMP'
 const kind = push ? '推流' : '拉流'
 const title = `${props.protocol} ${kind}`
 const active = push ? '推流中' : '拉流中'
-const idle = push ? '未推流' : '待拉流'
+const idle = push ? '未推流' : '未拉流'
 const route = useRoute()
 const router = useRouter()
 const ui = useUiStore()
@@ -58,6 +61,15 @@ const editing = ref<ApiChannel | null>(null)
 const open = ref(false)
 const saving = ref(false)
 const deleting = ref(false)
+const moreTarget = ref<ApiChannel | null>(null)
+async function chooseAction(action: 'edit' | 'delete') {
+  const row = moreTarget.value
+  if (!row) return
+  moreTarget.value = null
+  await nextTick()
+  if (action === 'edit') edit(row)
+  else deleteTarget.value = row
+}
 const deleteTarget = ref<ApiChannel | null>(null)
 let timer: number | undefined
 let sequence = 0
@@ -192,13 +204,43 @@ async function remove() {
     deleting.value = false
   }
 }
-async function copyAddress(row: ApiChannel) {
-  if (!row.config?.push_addr) return ui.toast('未获取到推流地址，请刷新重试。')
+const publishTarget = ref<ApiChannel | null>(null)
+const useTLS = ref(false)
+const confirmingReset = ref(false)
+const resetting = ref(false)
+const publish = computed(() => {
+  const config = publishTarget.value?.config
+  return splitPublishAddress(useTLS.value ? config?.push_tls_addr : config?.push_addr)
+})
+function openPublish(row: ApiChannel) {
+  publishTarget.value = row
+  useTLS.value = false
+  confirmingReset.value = false
+}
+async function copyAddress(value?: string, label = '推流地址') {
+  if (!value) return ui.toast('请先在媒体节点配置推流地址和端口。')
   try {
-    await copyText(row.config.push_addr)
-    ui.toast('推流地址已复制，请妥善保管。')
+    await copyText(value)
+    ui.toast(`${label}已复制，请妥善保管。`)
   } catch {
     ui.toast('复制失败，请允许浏览器访问剪贴板后重试。')
+  }
+}
+async function resetKey() {
+  const row = publishTarget.value
+  if (!row || !confirmingReset.value || resetting.value) return
+  resetting.value = true
+  try {
+    const { data } = await api.resetRTMPKey(row.id)
+    row.config = data.config
+    if (!data.config?.push_tls_addr) useTLS.value = false
+    confirmingReset.value = false
+    ui.toast('密钥已重置，请更新编码器的串流密钥。')
+    void loadList()
+  } catch (error) {
+    ui.toast(errorMessage(error, '密钥重置失败，请刷新后核对。'))
+  } finally {
+    resetting.value = false
   }
 }
 onBeforeUnmount(() => {
@@ -290,7 +332,7 @@ void init()
                 <div class="row-title compact">
                   <span>
                     <RouterLink class="resource-name-link" :to="detail(row)">{{ nameOf(row) }}</RouterLink>
-                    <small class="mono">{{ row.id }}</small>
+                    <small class="mono"><CopyIdentifier :value="row.id" /></small>
                   </span>
                 </div>
               </td>
@@ -299,7 +341,14 @@ void init()
                   channelStatus(row)
                 }}</span>
               </td>
-              <td v-if="push" data-label="推流鉴权">{{ row.config?.is_auth_disabled ? '未启用' : '已启用' }}</td>
+              <td v-if="push" data-label="推流鉴权">
+                <span class="stacked-value">
+                  {{ row.config?.is_auth_disabled ? '未启用' : '已启用' }}
+                  <button type="button" class="detail-link" :aria-label="`查看${nameOf(row)}的推流参数`" @click="openPublish(row)">
+                    {{ row.config?.push_addr ? '推流参数' : '查看原因' }}
+                  </button>
+                </span>
+              </td>
               <td v-else data-label="传输方式">{{ row.config?.transport === 1 ? 'UDP' : 'TCP' }}</td>
               <td data-label="App / Stream">
                 <span class="stacked-value mono"
@@ -325,34 +374,27 @@ void init()
                   <button
                     v-if="push"
                     class="device-row-action"
-                    title="复制推流地址"
+                    :title="row.config?.push_notice || '复制 RTMP 推流地址'"
                     :aria-label="`复制${nameOf(row)}的推流地址`"
-                    @click="copyAddress(row)"
+                    @click="row.config?.push_addr ? copyAddress(row.config.push_addr) : openPublish(row)"
                   >
                     <Copy aria-hidden="true" />
                   </button>
                   <RouterLink
                     class="device-row-action"
+                    v-if="canPreview(row)"
                     title="实时监控"
                     :aria-label="`在实时监控中预览${nameOf(row)}`"
                     :to="{ name: 'live', query: { channel: row.id } }"
                     ><Video aria-hidden="true"
                   /></RouterLink>
                   <button
-                    class="device-row-action"
+                    class="device-row-action stream-secondary"
                     title="编辑配置"
                     :aria-label="`编辑${nameOf(row)}`"
                     @click="edit(row)"
                   >
                     <Pencil aria-hidden="true" />
-                  </button>
-                  <button
-                    class="device-row-action device-delete-action"
-                    title="删除配置"
-                    :aria-label="`删除${nameOf(row)}`"
-                    @click="deleteTarget = row"
-                  >
-                    <Trash2 aria-hidden="true" />
                   </button>
                   <RouterLink
                     class="device-row-action"
@@ -361,6 +403,15 @@ void init()
                     :to="detail(row)"
                     ><ChevronRight aria-hidden="true"
                   /></RouterLink>
+                  <button
+                    class="device-row-action device-delete-action stream-secondary"
+                    title="删除配置"
+                    :aria-label="`删除${nameOf(row)}`"
+                    @click="deleteTarget = row"
+                  >
+                    <Trash2 aria-hidden="true" />
+                  </button>
+                  <button type="button" class="device-row-action stream-more" :aria-label="`更多操作 · ${nameOf(row)}`" aria-haspopup="dialog" @click="moreTarget = row"><Ellipsis aria-hidden="true" />更多</button>
                 </div>
               </td>
             </tr>
@@ -385,6 +436,12 @@ void init()
         @change="changePage"
       />
     </section>
+    <ModalDialog :open="!!moreTarget" :title="moreTarget ? nameOf(moreTarget) : '更多操作'" @close="moreTarget = null">
+      <div v-if="moreTarget" class="stream-menu">
+        <button class="btn" @click="chooseAction('edit')"><Pencil />编辑配置</button>
+        <button class="btn btn-danger" @click="chooseAction('delete')"><Trash2 />删除配置</button>
+      </div>
+    </ModalDialog>
     <ModalDialog :open="open" :title="`${editing ? '编辑' : '添加'} ${title}`" @close="!saving && (open = false)">
       <StreamChannelForm
         @saving="saving = $event"
@@ -395,6 +452,48 @@ void init()
         @close="open = false"
         @saved="onSaved"
       />
+    </ModalDialog>
+    <ModalDialog
+      :open="!!publishTarget"
+      :title="`推流参数 · ${publishTarget ? nameOf(publishTarget) : ''}`"
+      scroll-body
+      @close="!resetting && (publishTarget = null)"
+    >
+      <div v-if="publishTarget" class="publish-panel">
+        <template v-if="confirmingReset">
+          <p role="alert">确认重置此通道的串流密钥？旧密钥将无法重新连接。正在推流的连接会保留，请及时更新编码器。</p>
+        </template>
+        <template v-else-if="publish">
+          <label v-if="publishTarget.config?.push_tls_addr" class="form-group">
+            <span class="form-label">推流协议</span>
+            <select v-model="useTLS" class="select"><option :value="false">RTMP</option><option :value="true">RTMPS（加密）</option></select>
+          </label>
+          <p>在 OBS 中选择自定义服务，分别填写服务器地址和串流密钥。只接受单个地址的编码器可复制完整地址。</p>
+          <div class="publish-line">
+            <div><strong>服务器地址</strong><code>{{ publish.server }}</code></div>
+            <button class="btn btn-sm" @click="copyAddress(publish.server, '服务器地址')">复制服务器地址</button>
+          </div>
+          <div class="publish-line">
+            <div><strong>串流密钥</strong><code>{{ publishTarget.config?.is_auth_disabled ? publishTarget.stream : '••••••••••••' }}</code></div>
+            <button class="btn btn-sm" @click="copyAddress(publish.key, '串流密钥')">复制串流密钥</button>
+          </div>
+          <p v-if="publishTarget.config?.is_auth_disabled" class="warning-box">此通道未启用鉴权，串流密钥仅包含流标识。</p>
+        </template>
+        <template v-else>
+          <p>{{ publishTarget.config?.push_notice || '请先在媒体节点配置 RTMP 对外地址和端口。' }}</p>
+          <RouterLink class="detail-link" :to="{ name: 'media-servers', query: { edit: publishTarget.config?.media_server_id || 'local' } }">配置媒体节点</RouterLink>
+        </template>
+      </div>
+      <template #footer>
+        <template v-if="confirmingReset">
+          <button class="btn" :disabled="resetting" @click="confirmingReset = false">取消</button>
+          <button class="btn btn-danger" :disabled="resetting" @click="resetKey">{{ resetting ? '重置中…' : '确认重置' }}</button>
+        </template>
+        <template v-else>
+          <button v-if="!publishTarget?.config?.is_auth_disabled" class="btn" @click="confirmingReset = true">重置密钥</button>
+          <button v-if="publish" class="btn btn-primary" @click="copyAddress(publish.full)">复制完整地址</button>
+        </template>
+      </template>
     </ModalDialog>
     <ModalDialog
       :open="!!deleteTarget"
@@ -422,6 +521,19 @@ void init()
 </template>
 
 <style scoped>
+.device-row-actions .stream-more { display: none; }
+.stream-menu { display: grid; gap: 10px; padding: 16px; }
+@media (pointer: coarse), (max-width: 900px) {
+  .device-row-actions .stream-secondary { display: none; }
+  .device-row-actions .stream-more { display: inline-flex; width: auto; min-width: 64px; gap: 4px; }
+  .device-row-actions .device-row-action, .stream-menu .btn { min-width: 44px; min-height: 44px; }
+}
+.publish-panel { display: grid; gap: 18px; padding: 20px; }
+.publish-panel p { margin: 0; line-height: 1.65; }
+.publish-line { display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; align-items: center; }
+.publish-line code { display: block; margin-top: 5px; overflow-wrap: anywhere; }
+.publish-line > div { min-width: 0; }
+.stream-table button.detail-link { padding: 0; border: 0; background: transparent; cursor: pointer; font-size: 12px; }
 .stream-table .mono,
 .stream-table small {
   font-size: 12px;

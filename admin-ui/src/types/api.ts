@@ -28,6 +28,8 @@ export interface StreamConfig {
   legacy_pull?: boolean
   media_server_id?: string
   push_addr?: string
+  push_tls_addr?: string
+  push_notice?: string
   session?: string
   is_auth_disabled?: boolean
   source_url?: string
@@ -286,7 +288,13 @@ export interface ApiEvent {
   updated_at?: string
 }
 
+export interface RecordingPage extends ApiPage<ApiRecording> {
+  recording_enabled?: boolean
+}
+
 export interface ApiRecording {
+  start_ms?: number
+  end_ms?: number
   media_server_id?: string
   vhost?: string
   storage_root?: string
@@ -341,6 +349,10 @@ export interface MediaServer {
   ip?: string
   hook_ip?: string
   stream_ip?: string
+  rtmp_publish_host?: string
+  rtmp_publish_port?: number
+  rtmps_publish_enabled?: boolean
+  rtmps_publish_port?: number
   sdp_ip?: string
   status?: boolean
   last_keepalive_at?: string
@@ -554,6 +566,7 @@ export interface CascadePlatformStatus {
   negotiated_version?: string
   state: string
   registered: boolean
+  last_error_at?: string
   last_register_at?: string
   last_keepalive_at?: string
   expires_at?: string

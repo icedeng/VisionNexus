@@ -154,7 +154,7 @@ async function save() {
     <label v-else class="toggle-row full"
       ><span
         ><strong>启用推流鉴权</strong
-        ><small class="block form-help">开启后，复制的推流地址会包含鉴权参数。</small></span
+        ><small class="block form-help">每个通道使用独立密钥。关闭后，知道地址的设备均可推流。</small></span
       >
       <span class="switch"><input v-model="form.auth" type="checkbox" /><span class="slider" /></span>
     </label>

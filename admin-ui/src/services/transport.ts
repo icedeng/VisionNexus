@@ -1,7 +1,17 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { http } from './http'
 import { errorMessage } from './api'
+export interface Registration {
+  sim: string
+  serial: string
+  request_id: string
+  peer: string
+  requested_at: number
+  expires_at: number
+  state: 'pending' | 'approved' | 'rejected' | 'expired'
+}
 export interface Terminal {
+  registration?: Registration
   sim: string
   serial: string
   name: string
@@ -35,6 +45,12 @@ export function terminalVersion(t: Terminal) {
 }
 export function terminalState(t: Terminal) {
   if (t.online) return { label: '在线', tone: 'online' }
+  switch (t.registration?.state) {
+    case 'pending': return { label: '待审批', tone: 'pending' }
+    case 'approved': return { label: '已通过，待重试', tone: 'info' }
+    case 'rejected': return { label: '已拒绝', tone: 'danger' }
+    case 'expired': return { label: '申请已过期', tone: 'offline' }
+  }
   if (!t.registered) return { label: '待注册', tone: 'pending' }
   if (!t.last_seen) return { label: '待鉴权', tone: 'pending' }
   return { label: '离线', tone: 'offline' }
@@ -44,21 +60,26 @@ export function useTerminalDirectory() {
   const rows = computed(() => directory.value?.items || [])
   const loading = ref(true),
     error = ref('')
-  let version = 0,
-    timer: number | undefined
+  let request: AbortController | undefined
+  let timer: number | undefined
   async function load(quiet = false) {
-    if (quiet && (loading.value || document.hidden)) return
-    const seq = ++version
+    if (quiet && (request || document.hidden)) return
+    request?.abort()
+    const current = new AbortController()
+    request = current
     if (!quiet) loading.value = true
     try {
-      const { data } = await http.get<Directory>(terminalURL)
-      if (seq !== version) return
+      const { data } = await http.get<Directory>(terminalURL, { signal: current.signal })
+      if (current.signal.aborted) return
       directory.value = data
       error.value = ''
     } catch (e) {
-      if (seq === version) error.value = errorMessage(e, '终端目录加载失败')
+      if (!current.signal.aborted) error.value = errorMessage(e, '终端目录加载失败')
     } finally {
-      if (seq === version) loading.value = false
+      if (request === current) {
+        request = undefined
+        loading.value = false
+      }
     }
   }
   onMounted(() => {
@@ -66,7 +87,7 @@ export function useTerminalDirectory() {
     timer = window.setInterval(() => void load(true), 5000)
   })
   onBeforeUnmount(() => {
-    version++
+    request?.abort()
     window.clearInterval(timer)
   })
   return { directory, rows, loading, error, load }

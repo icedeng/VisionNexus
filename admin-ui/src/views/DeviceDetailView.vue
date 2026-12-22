@@ -1,17 +1,18 @@
 <script setup lang="ts">
+import CopyIdentifier from '../components/CopyIdentifier.vue'
 import { sightCoreChannel } from "../features/sightcore/navigation";
 import ListPagination from "../components/ListPagination.vue";
-import { DEFAULT_PAGE_SIZE } from "../utils/pagination";
+import { useListPosition } from "../utils/listPosition";
+import { pageSizeFromQuery } from "../utils/pagination";
 import EventPolicyEditor from "../components/EventPolicyEditor.vue";
 import IngressBadge from "../features/access-gateway/components/IngressBadge.vue";
 import MigrationPanel from "../features/access-gateway/components/MigrationPanel.vue";
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, watch, reactive, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import {
   Activity,
   ArrowLeft,
   Camera,
-  ChevronDown,
   ChevronRight,
   Clock3,
   Download,
@@ -38,6 +39,9 @@ import { api, countItems, errorMessage, typeLabel } from "../services/api";
 import type { ApiChannel, ApiDevice, DeviceHistoryRecord, GBSubscriptionState } from "../types/api";
 import { formatDate, relativeTime } from "../utils/format";
 import { useUiStore } from "../stores/ui";
+import DeviceEditDialog from "../components/DeviceEditDialog.vue";
+import { gbMediaProfile, gbStreamModeLabel, gbVersion } from "../utils/gbMedia";
+import { gbCapabilityOptions } from "../utils/gbCapabilityOptions";
 import ModalDialog from "../components/ModalDialog.vue";
 import StopStreamDialog from "../components/StopStreamDialog.vue";
 
@@ -92,48 +96,20 @@ const historyKind = ref<HistoryKind | null>(null);
 const historyRows = ref<DeviceHistoryRecord[]>([]);
 const historyLoading = ref(false);
 const historyError = ref("");
-const editOpen = ref(false);
+const editTarget = ref<ApiDevice | null>(null);
 const deleteOpen = ref(false);
 const deleting = ref(false);
-const channelPageSize = ref(DEFAULT_PAGE_SIZE);
-const gbCapabilityOptions = [
-  ["config_query", "配置查询"],
-  ["config_write", "配置写入"],
-  ["catalog_extension", "目录扩展字段"],
-  ["directory_notify", "目录通知"],
-  ["multi_response", "多响应消息"],
-  ["media_status", "媒体状态通知"],
-  ["voice_broadcast", "语音广播"],
-  ["voice_intercom", "语音对讲"],
-  ["rtp_over_tcp", "RTP over TCP"],
-  ["direct_tcp_download", "2014 TCP 下载"],
-  ["download_speed", "下载倍速"],
-  ["iframe_control", "强制关键帧"],
-  ["drag_zoom_control", "拉框缩放"],
-  ["preset_query", "预置位查询"],
-  ["mobile_position", "移动位置"],
-  ["ptz_position", "PTZ 精准位置"],
-  ["home_position", "看守位"],
-  ["home_position_query", "看守位查询"],
-  ["cruise_track_query", "巡航轨迹查询"],
-  ["sdcard", "存储卡管理"],
-  ["h265", "H.265 视频"],
-  ["aac", "AAC 音频"],
-  ["snapshot", "抓拍"],
-  ["upgrade", "升级"],
-  ["target_track", "目标跟踪"],
-] as const;
-const editForm = reactive({
-  name: "",
-  device_id: "",
-  username: "",
-  password: "",
-  ip: "",
-  port: 0,
-  stream_mode: 1,
-  gb_version: "",
-  gb_disabled_capabilities: [] as string[],
+const channelPageSize = ref(pageSizeFromQuery(route.query.csize));
+const rememberChannel = useListPosition(loading);
+const listLocation = computed(() => {
+  const { q, status, version, gateway_id, page, size } = route.query;
+  return { path: "/devices", query: { q, status, version, gateway_id, page, size, focus: String(route.params.id) } };
 });
+function syncDetail() {
+  void router.replace({ query: { ...route.query, tab: tab.value, cpage: String(channelPage.value),
+    csize: String(channelPageSize.value), cq: channelFilters.key || undefined,
+    cstatus: channelFilters.status === "all" ? undefined : channelFilters.status } });
+}
 const basicForm = reactive({
   name: "",
   expiration: 3600,
@@ -237,15 +213,7 @@ const registrationState = computed(() => {
     tone: "offline",
   };
 });
-const protocolProfile = computed(() => {
-  switch (String(protocolVersion.value).trim()) {
-    case "1.0": case "2011": return "1.0";
-    case "1.1": case "2014": case "2011-supplement-2014": return "1.1";
-    case "2.0": case "2016": return "2.0";
-    case "3.0": case "2022": return "3.0";
-    default: return "";
-  }
-});
+const protocolProfile = computed(() => gbVersion(protocolVersion.value));
 const protocolDisplay = computed(() =>
   isGb.value ? `GB28181 · ${protocolVersion.value}` : protocolLabel.value
 );
@@ -370,6 +338,7 @@ const currentSubscriptionReceipt = computed(() =>
   subscriptionReceipts.value.find((item) => item.key === currentSubscriptionKey.value)
 );
 const streamMode = computed(() => {
+  if (isGb.value && device.value) return gbStreamModeLabel(device.value);
   const mode = Number(device.value?.stream_mode);
   return ({ 0: "UDP", 1: "TCP 被动", 2: "TCP 主动" } as Record<number, string>)[mode] || device.value?.transport?.toUpperCase() || "—";
 });
@@ -418,28 +387,35 @@ function latestHistorySnapshot(kind: HistoryKind): DeviceHistoryRecord[] {
   }];
 }
 
+let deviceSequence = 0;
 async function load() {
+  const sequence = ++deviceSequence;
+  channelRequestSequence++;
   loading.value = true;
   loadError.value = "";
   try {
     const id = String(route.params.id);
     const { data } = await api.device(id);
+    if (sequence !== deviceSequence) return;
     device.value = data;
+    tab.value = tabs.value.find(item => item.key === route.query.tab)?.key || "channels";
     basicForm.name = data.name || "";
     channelRequestSequence += 1;
-    channelPage.value = 1;
+    channelPage.value = Math.max(1, Math.min(1000000, Math.trunc(Number(route.query.cpage)) || 1));
+    channelPageSize.value = pageSizeFromQuery(route.query.csize);
     channelLoading.value = false;
-    channelQuery.value = "";
-    channelStatus.value = "all";
-    channelFilters.key = "";
-    channelFilters.status = "all";
+    channelQuery.value = channelFilters.key = String(route.query.cq || "");
+    channelStatus.value = channelFilters.status = ["online", "offline"].includes(String(route.query.cstatus)) ? String(route.query.cstatus) : "all";
     channelError.value = "";
-    const [channelResponse, onlineChannelResponse, heartbeatResponse, registerResponse] = await Promise.allSettled([
-      api.channels({ did: data.id, page: 1, size: channelPageSize.value, include_stream_status: true }),
+    const [channelResponse, totalResponse, onlineChannelResponse, heartbeatResponse, registerResponse] = await Promise.allSettled([
+      api.channels({ did: data.id, page: channelPage.value, size: channelPageSize.value, include_stream_status: true,
+        key: channelFilters.key || undefined, is_online: channelFilters.status === "all" ? undefined : channelFilters.status === "online" }),
+      channelFilters.key || channelFilters.status !== "all" ? countItems(api.channels, { did: data.id }) : null,
       countItems(api.channels, { did: data.id, is_online: true }),
       api.deviceHistory(data.id, "heartbeat", { page: 1, size: 6 }),
       api.deviceHistory(data.id, "register", { page: 1, size: 6 }),
     ]);
+    if (sequence !== deviceSequence) return;
     if (channelResponse.status === "fulfilled") {
       relatedChannels.value = channelResponse.value.data?.items || [];
       channelTotal.value = Number(
@@ -454,6 +430,7 @@ async function load() {
       );
     }
     channelResultTotal.value = channelTotal.value;
+    if (totalResponse.status === "fulfilled" && totalResponse.value != null) channelTotal.value = totalResponse.value;
     onlineChannelTotal.value =
       onlineChannelResponse.status === "fulfilled"
         ? onlineChannelResponse.value
@@ -465,6 +442,7 @@ async function load() {
         api.gbDiagnostics(data.id),
         loadSubscriptionStates(data.id),
       ]);
+      if (sequence !== deviceSequence) return;
       diagnostics.value = diagnosticsResponse.status === "fulfilled" ? diagnosticsResponse.value.data : null;
     } else {
       diagnostics.value = null;
@@ -474,9 +452,10 @@ async function load() {
       if (tab.value === "operations" || tab.value === "diagnostics") tab.value = "channels";
     }
   } catch (cause) {
+    if (sequence !== deviceSequence) return;
     loadError.value = errorMessage(cause, "设备详情加载失败");
   } finally {
-    loading.value = false;
+    if (sequence === deviceSequence) loading.value = false;
   }
 }
 
@@ -551,10 +530,12 @@ async function loadSubscriptionStates(id = device.value?.id) {
   subscriptionError.value = "";
   try {
     const { data } = await api.subscriptionStates(id);
+    if (id !== device.value?.id) return;
     subscriptionReceipts.value = (data.items || [])
       .map(subscriptionReceiptFromState)
       .filter((item): item is SubscriptionReceipt => Boolean(item));
   } catch (cause) {
+    if (id !== device.value?.id) return;
     subscriptionError.value = errorMessage(cause, "订阅运行态加载失败");
   } finally {
     subscriptionLoading.value = false;
@@ -599,6 +580,7 @@ async function changeChannelPage(target: number) {
       response.data?.total ?? relatedChannels.value.length
     );
     channelPage.value = target;
+    syncDetail();
   } catch (cause) {
     if (sequence !== channelRequestSequence) return;
     relatedChannels.value = [];
@@ -744,35 +726,6 @@ async function cancelSubscription(receipt: SubscriptionReceipt) {
   }
 }
 
-function openEdit() {
-  if (!device.value) return;
-  Object.assign(editForm, {
-    name: device.value.name || "",
-    device_id: device.value.device_id || "",
-    username: device.value.username || "",
-    password: "",
-    ip: device.value.ip || "",
-    port: device.value.port || 0,
-    stream_mode: device.value.stream_mode ?? 1,
-    gb_version: device.value.ext?.gb_manual_version || "",
-    gb_disabled_capabilities: [...(device.value.ext?.gb_disabled_capabilities || [])],
-  });
-  editOpen.value = true;
-}
-
-async function saveEdit() {
-  if (!device.value) return;
-  const body: Record<string, unknown> = { ...editForm };
-  delete body.password;
-  if (editForm.password) body.password = editForm.password;
-  const saved = await runAction(
-    "保存设备",
-    () => api.editDevice(device.value!.id, body),
-    true
-  );
-  if (saved) editOpen.value = false;
-}
-
 async function deleteDevice() {
   if (!device.value) return;
   deleting.value = true;
@@ -866,7 +819,13 @@ async function queryA4() {
   }
 }
 
-onMounted(load);
+watch(() => route.params.id, () => {
+  device.value = null;
+  relatedChannels.value = [];
+  diagnostics.value = null;
+  subscriptionReceipts.value = [];
+  void load();
+}, { immediate: true });
 </script>
 
 <template>
@@ -884,7 +843,7 @@ onMounted(load);
         <div class="device-command-identity">
           <RouterLink
             class="page-back-btn"
-            to="/devices"
+            :to="listLocation"
             aria-label="返回国标设备列表"
             title="返回国标设备"
           ><ArrowLeft aria-hidden="true" /></RouterLink>
@@ -903,7 +862,7 @@ onMounted(load);
           </div>
         </div>
         <div class="head-actions">
-          <button class="btn" @click="openEdit"><SlidersHorizontal />编辑档案</button>
+          <button class="btn" aria-haspopup="dialog" :disabled="!!actionLoading || loading" @click="editTarget = device"><SlidersHorizontal />编辑档案</button>
           <button class="device-row-action device-delete-action" type="button" aria-label="删除设备" title="删除设备" @click="deleteOpen = true"><Trash2 /></button>
         </div>
       </section>
@@ -914,7 +873,7 @@ onMounted(load);
 
       <section class="device-workbench">
         <nav class="resource-detail-nav" aria-label="设备详情分区">
-          <button v-for="item in tabs" :key="item.key" type="button" :class="{ active: tab === item.key }" :aria-current="tab === item.key ? 'page' : undefined" @click="tab = item.key">
+          <button v-for="item in tabs" :key="item.key" type="button" :class="{ active: tab === item.key }" :aria-current="tab === item.key ? 'page' : undefined" @click="tab = item.key; syncDetail()">
             <component :is="item.icon" aria-hidden="true" />{{ item.name }}<span v-if="item.key === 'channels'" class="resource-count">{{ channelTotal }}</span>
           </button>
         </nav>
@@ -936,7 +895,7 @@ onMounted(load);
                   <div v-if="isGb && device.ingress"><dt>入口迁移</dt><dd><MigrationPanel :source="device.ingress.gateway_id" :subjects="[{type:device.ingress.subject_type || 'device', id:device.id, binding_revision:device.ingress.binding_revision}]" /></dd></div>
                   <div><dt>厂商 / 型号</dt><dd>{{ [device.ext?.manufacturer, device.ext?.model].filter(Boolean).join(" / ") || "—" }}</dd></div>
                   <div><dt>注册地址</dt><dd class="mono">{{ deviceAddress }}</dd></div>
-                  <div><dt>流传输模式</dt><dd>{{ streamMode }}</dd></div>
+                  <div><dt>流传输模式</dt><dd>{{ streamMode }}<small v-if="isGb">{{ gbMediaProfile(device).hint }}</small></dd></div>
                   <div><dt>注册时间 / 有效期</dt><dd>{{ formatDate(device.registered_at) }} · {{ device.expires || "—" }} 秒</dd></div>
                   <div><dt>{{ isGb ? "协议版本" : "接入协议" }}</dt><dd>{{ isGb ? protocolVersion : protocolLabel }} <small v-if="isGb">{{ device.ext?.gb_version_source || "自动识别" }}</small></dd></div>
                 </dl>
@@ -990,9 +949,9 @@ onMounted(load);
                   <caption class="sr-only">设备通道资源，支持在全部通道中按名称、编码和在线状态筛选</caption>
                   <thead><tr><th scope="col">通道名称</th><th scope="col">通道编码</th><th scope="col">在线状态</th><th scope="col" title="媒体节点实际收到的直播流；点击刷新状态更新">推流状态</th><th scope="col">云台能力</th><th scope="col">AI 分析</th><th scope="col" class="resource-actions-cell">操作</th></tr></thead>
                   <tbody>
-                    <tr v-for="channel in relatedChannels" :key="channel.id">
-                      <td data-label="通道名称"><RouterLink class="resource-name-link" :to="`/channels/${encodeURIComponent(channel.id)}`">{{ channel.name || "未命名通道" }}</RouterLink></td>
-                      <td data-label="通道编码" class="mono">{{ channel.channel_id || channel.id }}</td>
+                    <tr v-for="channel in relatedChannels" :key="channel.id" :id="`resource-${channel.id}`">
+                      <td data-label="通道名称"><RouterLink class="resource-name-link" :to="`/channels/${encodeURIComponent(channel.id)}`" @click="rememberChannel(channel.id)">{{ channel.name || "未命名通道" }}</RouterLink></td>
+                      <td data-label="通道编码" class="mono"><CopyIdentifier :value="channel.channel_id || channel.id" /></td>
                       <td data-label="在线状态"><span class="status" :class="channel.is_online ? 'online' : 'offline'">{{ channel.is_online ? "在线" : "离线" }}</span></td>
                       <td data-label="推流状态"><span class="status" :class="{ online: channel.stream_status === 'streaming' }" :title="channel.stream_status === 'streaming' ? '媒体节点已收到直播流' : channel.stream_status === 'idle' ? '媒体节点当前没有此通道的直播流' : '暂时无法获取媒体节点状态，请刷新重试'">{{ channel.stream_status === 'streaming' ? '推流中' : channel.stream_status === 'idle' ? '未推流' : '未知' }}</span></td>
                       <td data-label="云台能力">{{ channel.ptz_capable ? "声明支持" : "未确认" }}</td>
@@ -1007,7 +966,7 @@ onMounted(load);
                           title="停止推流"
                           @click="stopTarget = channel"
                         ><CircleStop aria-hidden="true" /></button>
-                        <RouterLink class="device-row-action" :to="`/channels/${encodeURIComponent(channel.id)}`" :aria-label="`查看${channel.name || channel.channel_id || '通道'}`" title="进入通道 · 预览与控制"><ChevronRight aria-hidden="true" /></RouterLink>
+                        <RouterLink class="device-row-action" :to="`/channels/${encodeURIComponent(channel.id)}`" @click="rememberChannel(channel.id)" :aria-label="`查看${channel.name || channel.channel_id || '通道'}`" title="进入通道 · 预览与控制"><ChevronRight aria-hidden="true" /></RouterLink>
                       </div></td>
                     </tr>
                   </tbody>
@@ -1199,99 +1158,8 @@ onMounted(load);
           </button>
         </template>
       </ModalDialog>
-      <ModalDialog
-        :open="editOpen"
-        title="编辑设备"
-        description="保存会更新当前后端设备记录；密码留空时保留现值。"
-        @close="editOpen = false"
-        ><form class="form-grid" @submit.prevent="saveEdit">
-          <label class="form-group"
-            ><span class="form-label">设备名称</span
-            ><input
-              v-model="editForm.name"
-              class="input plain w-full"
-              required /></label
-          ><label class="form-group"
-            ><span class="form-label">{{ isGb ? "国标编码" : "终端编号" }}</span
-            ><input
-              v-model="editForm.device_id"
-              class="input plain w-full mono"
-              :disabled="isGb"
-              :title="isGb ? '国标编码是协议身份，如需更换请删除后重新添加设备' : ''" /></label
-          ><label class="form-group"
-            ><span class="form-label">IP</span
-            ><input v-model="editForm.ip" class="input plain w-full" /></label
-          ><label class="form-group"
-            ><span class="form-label">端口</span
-            ><input
-              v-model.number="editForm.port"
-              class="input plain w-full"
-              type="number" /></label
-          ><label class="form-group"
-            ><span class="form-label">用户名</span
-            ><input
-              v-model="editForm.username"
-              class="input plain w-full" /></label
-          ><label class="form-group"
-            ><span class="form-label">新密码</span
-            ><input
-              v-model="editForm.password"
-              class="input plain w-full"
-              type="password"
-              autocomplete="new-password"
-              placeholder="留空保留" /></label
-          ><label class="form-group"
-            ><span class="form-label">流模式</span
-            ><span class="select-control">
-              <select
-                v-model.number="editForm.stream_mode"
-                class="select w-full"
-              >
-                <option :value="0">UDP</option>
-                <option :value="1">TCP 被动模式</option>
-                <option :value="2">TCP 主动模式</option>
-              </select>
-              <ChevronDown aria-hidden="true" />
-            </span></label
-          ><label v-if="isGb" class="form-group"
-            ><span class="form-label">GB 版本覆盖</span
-            ><span class="select-control">
-              <select v-model="editForm.gb_version" class="select w-full">
-                <option value="">自动协商</option>
-                <option value="1.0">1.0 / 2011</option>
-                <option value="1.1">1.1 / 2014</option>
-                <option value="2.0">2.0 / 2016</option>
-                <option value="3.0">3.0 / 2022</option>
-              </select>
-              <ChevronDown aria-hidden="true" />
-            </span></label
-          >
-          <div v-if="isGb" class="form-group full">
-            <span class="form-label">按设备禁用扩展能力</span>
-            <div class="capability-tags">
-              <label v-for="item in gbCapabilityOptions" :key="item[0]" class="protocol-tag">
-                <input v-model="editForm.gb_disabled_capabilities" type="checkbox" :value="item[0]" />
-                {{ item[1] }}
-              </label>
-            </div>
-            <small class="section-note">仅用于设备声明了某版本、但固件未实现其中部分能力的兼容场景。</small>
-          </div>
-          <div class="modal-foot full">
-            <button type="button" class="btn" @click="editOpen = false">
-              取消</button
-            ><button
-              class="btn btn-primary"
-              :disabled="actionLoading === '保存设备'"
-            >
-              <LoaderCircle
-                v-if="actionLoading === '保存设备'"
-                class="animate-spin"
-              />保存设备
-            </button>
-          </div>
-        </form></ModalDialog
-      ></template
-    >
+      <DeviceEditDialog v-model="editTarget" @saved="load" />
+    </template>
   </main>
 </template>
 

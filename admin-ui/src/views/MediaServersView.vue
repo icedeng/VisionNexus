@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import MediaServerEditor from '../components/MediaServerEditor.vue';
 import ModalDialog from '../components/ModalDialog.vue';
 import { ArrowRight, RefreshCw, Search, Server, ShieldAlert } from '@lucide/vue';
-import { api, collectPages, errorMessage } from '../services/api';
+import { DEFAULT_PAGE_SIZE } from '../utils/pagination';
+import ListPagination from '../components/ListPagination.vue';
+import { api, errorMessage } from '../services/api';
 import type { MediaServer } from '../types/api';
 import { formatDate } from '../utils/format';
 
@@ -16,7 +18,7 @@ const confirmation = ref<{ node: MediaServer; action: 'disable' | 'enable' | 'de
 const mutating = ref(false);
 const actionError = ref('');
 const notice = ref('');
-const defaultHook = computed(() => rows.value.find((row) => row.id === 'local')?.hook_ip || '');
+const defaultHook = ref('');
 const confirmTitle = computed(() => confirmation.value?.action === 'delete' ? '删除媒体节点' : confirmation.value?.action === 'disable' ? '停用媒体节点' : '启用媒体节点');
 function openEditor(node: MediaServer | null) { editingNode.value = node; editorOpen.value = true; }
 function closeEditor() { editorOpen.value = false; if (route.query.edit) void router.replace({ query: { ...route.query, edit: undefined } }); }
@@ -48,32 +50,47 @@ const loadError = ref('');
 const query = ref('');
 const state = ref('');
 const updatedAt = ref('');
-const filtered = computed(() => rows.value.filter((row) => {
-  if (state.value === 'disabled' && !row.disabled) return false;
-  if (state.value === 'online' && (row.disabled || !row.status)) return false;
-  if (state.value === 'offline' && (row.disabled || row.status)) return false;
-  return !query.value.trim() || [row.id, row.type, row.ip, row.sdp_ip].join(' ').toLowerCase().includes(query.value.trim().toLowerCase());
-}));
-const onlineCount = computed(() => rows.value.filter((row) => row.status).length);
+const page = ref(1), size = ref(DEFAULT_PAGE_SIZE), total = ref(0);
+const onlineCount = computed(() => rows.value.filter(row => row.status).length);
+let sequence = 0, timer: number | undefined;
 async function load() {
-  if (loading.value) return;
+  const current = ++sequence;
   loading.value = true;
   loadError.value = '';
   try {
-    // 逐页读取已有节点，不把单页上限当作节点总数。
-    const response = await collectPages(api.mediaServers);
-    rows.value = response.items;
+    const { data } = await api.mediaServers({ key: query.value.trim() || undefined, state: state.value || undefined, page: page.value, size: size.value });
+    if (current !== sequence) return;
+    total.value = data.total ?? data.items?.length ?? 0;
+    const last = Math.max(1, Math.ceil(total.value / size.value));
+    if (page.value > last) { page.value = last; void load(); return; }
+    rows.value = data.items || [];
+    const local = rows.value.find(row => row.id === 'local');
+    if (local) defaultHook.value = local.hook_ip || '';
     updatedAt.value = new Date().toISOString();
-  } catch (cause) { loadError.value = errorMessage(cause, '媒体节点加载失败，请重试'); }
-  finally { loading.value = false; }
+  } catch (cause) { if (current === sequence) loadError.value = errorMessage(cause, '媒体节点加载失败，请重试'); }
+  finally { if (current === sequence) loading.value = false; }
 }
-function editFromRoute() {
+async function editFromRoute() {
   const id = typeof route.query.edit === 'string' ? route.query.edit : '';
-  const node = rows.value.find((row) => row.id === id);
-  if (node) openEditor(node);
+  if (!id) return;
+  try {
+    const node = rows.value.find(row => row.id === id) || (await api.mediaServer(id)).data;
+    if (route.query.edit === id) openEditor(node);
+  } catch (cause) { actionError.value = errorMessage(cause, '节点不可用'); }
 }
+watch([query, state], () => {
+  ++sequence;
+  window.clearTimeout(timer);
+  page.value = 1;
+  timer = window.setTimeout(load, 250);
+});
 watch(() => route.query.edit, editFromRoute);
-onMounted(async () => { await load(); editFromRoute(); });
+onMounted(async () => {
+  await load();
+  if (!rows.value.some(row => row.id === 'local')) void api.mediaServer('local').then(({data}) => { defaultHook.value = data.hook_ip || ''; }).catch(() => {});
+  void editFromRoute();
+});
+onBeforeUnmount(() => { ++sequence; window.clearTimeout(timer); });
 </script>
 
 <template>
@@ -82,11 +99,12 @@ onMounted(async () => { await load(); editFromRoute(); });
     <p v-if="notice" class="node-notice" role="status">{{ notice }}</p>
     <div v-if="loadError" class="warning-box mb-4" role="alert"><ShieldAlert aria-hidden="true" /><span>{{ loadError }}{{ updatedAt ? '，下方保留上次成功读取的节点。' : '' }}</span><button class="btn btn-sm" type="button" :disabled="loading || mutating" @click="load">重试</button></div>
     <section class="card node-list" aria-label="媒体节点列表" :aria-busy="loading">
-      <div class="node-list-toolbar"><label class="node-list-search"><Search aria-hidden="true" /><input v-model="query" class="input plain" type="search" placeholder="搜索节点标识或地址" aria-label="搜索媒体节点" /></label><label class="node-state-filter"><span>状态</span><select v-model="state" class="select"><option value="">全部状态</option><option value="online">在线</option><option value="offline">离线</option><option value="disabled">已停用</option></select></label><span class="node-list-summary">{{ updatedAt ? `${onlineCount} 在线 / ${rows.length} 个节点` : '正在读取节点' }}</span></div>
+      <div class="node-list-toolbar"><label class="node-list-search"><Search aria-hidden="true" /><input v-model="query" class="input plain" type="search" placeholder="搜索节点标识或地址" aria-label="搜索媒体节点" /></label><label class="node-state-filter"><span>状态</span><select v-model="state" class="select"><option value="">全部状态</option><option value="online">在线</option><option value="offline">离线</option><option value="disabled">已停用</option></select></label><span class="node-list-summary">{{ updatedAt ? `本页 ${onlineCount} 在线 / ${rows.length} 个节点` : '正在读取节点' }}</span></div>
       <div v-if="loading && !updatedAt" class="empty-state" role="status">正在读取媒体节点…</div>
-      <div v-else-if="!filtered.length" class="empty-state">{{ rows.length ? '没有匹配的节点，请调整筛选条件。' : loadError ? '节点列表暂不可用，请重试。' : '当前尚无媒体节点记录。' }}</div>
-      <div v-else class="node-list-table-wrap"><table class="node-list-table"><thead><tr><th scope="col">节点</th><th scope="col">状态</th><th scope="col">API 地址</th><th scope="col">SDP 地址</th><th scope="col">RTP 端口范围</th><th scope="col">最近心跳</th><th scope="col">管理</th></tr></thead><tbody><tr v-for="item in filtered" :key="item.id"><td data-label="节点"><RouterLink class="node-name" :to="`/media-servers/${encodeURIComponent(item.id)}`"><Server aria-hidden="true" /><span>{{ item.id }}<small>{{ item.type || 'zlm' }}</small></span></RouterLink></td><td data-label="状态"><span class="status" :class="!item.disabled && item.status ? 'online' : 'offline'">{{ item.disabled ? '已停用' : item.status ? '在线' : '离线' }}</span></td><td data-label="API 地址">{{ item.ip || '—' }}:{{ item.ports?.http || '—' }}</td><td data-label="SDP 地址">{{ item.sdp_ip || '—' }}</td><td data-label="RTP 端口范围">{{ item.rtpport_range || '—' }}</td><td data-label="最近心跳">{{ formatDate(item.last_keepalive_at) }}</td><td data-label="管理"><div class="node-actions"><button class="btn btn-sm" type="button" :disabled="mutating || loading" @click="openEditor(item)">编辑</button><button class="btn btn-sm" type="button" :disabled="mutating || loading" @click="ask(item, item.disabled ? 'enable' : 'disable')">{{ item.disabled ? '启用' : '停用' }}</button><span :title="item.id === 'local' ? 'local 为默认节点，不能删除' : !item.disabled ? '请先停用节点' : '删除节点'"><button class="btn btn-sm" type="button" :disabled="mutating || loading || item.id === 'local' || !item.disabled" @click="ask(item, 'delete')">删除</button></span><RouterLink class="icon-btn node-open" :to="`/media-servers/${encodeURIComponent(item.id)}`" :aria-label="`查看节点 ${item.id} 的运行详情`" title="查看运行详情"><ArrowRight aria-hidden="true" /></RouterLink></div></td></tr></tbody></table></div>
-      <footer v-if="updatedAt" class="node-list-footer"><span>{{ filtered.length }} 个匹配节点</span><span>列表更新于 {{ formatDate(updatedAt) }}</span></footer>
+      <div v-else-if="!rows.length" class="empty-state">{{ query || state ? '没有匹配的节点，请调整筛选条件。' : loadError ? '节点列表暂不可用，请重试。' : '当前尚无媒体节点记录。' }}</div>
+      <div v-else class="node-list-table-wrap"><table class="node-list-table"><thead><tr><th scope="col">节点</th><th scope="col">状态</th><th scope="col">API 地址</th><th scope="col">SDP 地址</th><th scope="col">RTP 端口范围</th><th scope="col">最近心跳</th><th scope="col">管理</th></tr></thead><tbody><tr v-for="item in rows" :key="item.id"><td data-label="节点"><RouterLink class="node-name" :to="`/media-servers/${encodeURIComponent(item.id)}`"><Server aria-hidden="true" /><span>{{ item.id }}<small>{{ item.type || 'zlm' }}</small></span></RouterLink></td><td data-label="状态"><span class="status" :class="!item.disabled && item.status ? 'online' : 'offline'">{{ item.disabled ? '已停用' : item.status ? '在线' : '离线' }}</span></td><td data-label="API 地址">{{ item.ip || '—' }}:{{ item.ports?.http || '—' }}</td><td data-label="SDP 地址">{{ item.sdp_ip || '—' }}</td><td data-label="RTP 端口范围">{{ item.rtpport_range || '—' }}</td><td data-label="最近心跳">{{ formatDate(item.last_keepalive_at) }}</td><td data-label="管理"><div class="node-actions"><button class="btn btn-sm" type="button" :disabled="mutating || loading" @click="openEditor(item)">编辑</button><button class="btn btn-sm" type="button" :disabled="mutating || loading" @click="ask(item, item.disabled ? 'enable' : 'disable')">{{ item.disabled ? '启用' : '停用' }}</button><span :title="item.id === 'local' ? 'local 为默认节点，不能删除' : !item.disabled ? '请先停用节点' : '删除节点'"><button class="btn btn-sm" type="button" :disabled="mutating || loading || item.id === 'local' || !item.disabled" @click="ask(item, 'delete')">删除</button></span><RouterLink class="icon-btn node-open" :to="`/media-servers/${encodeURIComponent(item.id)}`" :aria-label="`查看节点 ${item.id} 的运行详情`" title="查看运行详情"><ArrowRight aria-hidden="true" /></RouterLink></div></td></tr></tbody></table></div>
+      <ListPagination v-model:size="size" label="媒体节点分页" :page="page" :total="total" :disabled="loading" @change="page = $event; load()" />
+      <footer v-if="updatedAt" class="node-list-footer"><span>{{ total }} 个匹配节点</span><span>列表更新于 {{ formatDate(updatedAt) }}</span></footer>
     </section>
     <p class="node-list-note">停用保留节点和通道绑定，阻止新的媒体操作；启用后恢复接入。删除须先停用并解除通道绑定。local 为默认节点，不能删除。</p>
     <MediaServerEditor :open="editorOpen" :node="editingNode" :default-hook="defaultHook" @close="closeEditor" @saved="saved" />

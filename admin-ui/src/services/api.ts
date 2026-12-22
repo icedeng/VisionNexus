@@ -1,7 +1,7 @@
 import { http } from './http'
 import type { PTZProbeOutput, PTZBatchProbeOutput } from '../types/api'
 import type {
-  DatabaseStatus, EventPolicy, EventAction, EventStatus, CaptureRecord, CaptureSchedule, CaptureSchedulePage, SnapshotConfig, ApiChannel, ApiDevice, ApiEvent, ApiMetrics, ApiPage, ApiRecording, ApiErrorBody, DeviceHistoryRecord, MediaInspectionResource, MediaInspectionResult,
+  DatabaseStatus, EventPolicy, EventAction, EventStatus, CaptureRecord, CaptureSchedule, CaptureSchedulePage, SnapshotConfig, ApiChannel, ApiDevice, ApiEvent, ApiMetrics, ApiPage, ApiRecording, RecordingPage, ApiErrorBody, DeviceHistoryRecord, MediaInspectionResource, MediaInspectionResult,
   ApiChannel as Channel, DeviceExt, GbMetrics, GBHistoryDownloadState, GBHistoryStartOutput, GBOperationOutput, GBSnapshotState, GBSubscriptionState, GBUpgradeOutput, GBUpgradeState, HealthInfo, MediaServer, MonthlyStats,
   CascadePlatformStatus, PlayResult, SipAccessInfo, SipConfig, SipSecretStatus, TimelineRange,
   ResourceStats, SnapshotRefreshOutput, AnnexGAlarmAudit, AnnexGDefenceAudit, AnnexGDefenceState, AnnexGAuditPage,
@@ -77,7 +77,7 @@ export const api = {
   gbMetrics: () => http.get<GbMetrics>('/gb28181/metrics'),
 
   devices: (params?: ListParams) => http.get<ApiPage<ApiDevice>>('/devices', { params }),
-  deviceChannels: (params?: ListParams) => http.get<ApiPage<ApiChannel>>('/devices/channels', { params }),
+  deviceChannels: (params?: ListParams) => http.get<ApiPage<ApiDevice>>('/devices/channels', { params }),
   device: (id: string) => http.get<ApiDevice>(`/devices/${encodeURIComponent(id)}`),
   addDevice: (body: Record<string, unknown>) => http.post<ApiDevice>('/devices', body),
   editDevice: (id: string, body: Record<string, unknown>) => http.put<ApiDevice>(`/devices/${encodeURIComponent(id)}`, body),
@@ -119,6 +119,7 @@ export const api = {
   addChannel: (body: Record<string, unknown>) => http.post<ApiChannel>('/channels', body),
   editChannel: (id: string, body: Record<string, unknown>) => http.put<ApiChannel>(`/channels/${encodeURIComponent(id)}`, body),
   bindChannelMediaServer: (id: string, mediaServerId: string) => http.put<ApiChannel>(`/channels/${encodeURIComponent(id)}/media_server`, { media_server_id: mediaServerId }),
+  resetRTMPKey: (id: string) => http.post<ApiChannel>(`/channels/${encodeURIComponent(id)}/rtmp_key/reset`, {}),
   deleteChannel: (id: string) => http.delete<ApiChannel>(`/channels/${encodeURIComponent(id)}`),
   play: (id: string) => http.post<PlayResult>(`/channels/${encodeURIComponent(id)}/play`),
   stopPlay: (id: string) => http.post(`/channels/${encodeURIComponent(id)}/stop`),
@@ -159,6 +160,12 @@ export const api = {
   upgradeDevice: (id: string, body: Record<string, unknown>) => http.post<GBUpgradeOutput>(`/channels/${encodeURIComponent(id)}/upgrade`, body),
   upgradeDeviceState: (id: string, sessionId: string) => http.get<GBUpgradeState>(`/channels/${encodeURIComponent(id)}/upgrade/${encodeURIComponent(sessionId)}`),
 
+  overviewResources: () => http.get<{
+    devices: { total: number; online: number }
+    channels: { total: number; online: number; active: number }
+    protocols: Record<string, { total: number; online: number }>
+  }>('/overview/resources'),
+  overviewTrend: () => http.get<{ end_ms: number; values: number[] }>('/overview/event-trend'),
   events: (params?: ListParams) => http.get<ApiPage<ApiEvent>>('/events', { params }),
   event: (id: number | string) => http.get<ApiEvent>(`/events/${id}`),
   eventActions: (id: number) => http.get<{ items: EventAction[] }>(`/events/${id}/actions`),
@@ -170,7 +177,7 @@ export const api = {
   eventImage: (path: string) => withToken(apiUrl(`/events/image/${path.replace(/^\/+/, '')}`)),
   eventThumbnail: (path: string) => withQuery(withToken(apiUrl(`/events/image/${path.replace(/^\/+/, '')}`)), { thumbnail: 'true' }),
 
-  recordings: (params?: ListParams) => http.get<ApiPage<ApiRecording>>('/recordings', { params }),
+  recordings: (params?: ListParams) => http.get<RecordingPage>('/recordings', { params }),
   recording: (id: number | string) => http.get<ApiRecording>(`/recordings/${id}`),
   timeline: (params?: ListParams) => http.get<{ items?: TimelineRange[] }>('/recordings/timeline', { params }),
   monthly: (params?: ListParams) => http.get<MonthlyStats>('/recordings/monthly', { params }),

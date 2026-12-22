@@ -8,11 +8,16 @@ const props = defineProps<{ open: boolean; node: MediaServer | null; defaultHook
 const emit = defineEmits<{ close: []; saved: [node: MediaServer] }>();
 const saving = ref(false);
 const error = ref('');
-const form = reactive({ record_path: '', record_mount_path: '', id: '', type: 'zlm', ip: '', http_port: 8080, hook_ip: '', sdp_ip: '', secret: '', rtpport_range: '30000-50000' });
+const form = reactive({
+  rtmp_publish_host: '', rtmp_publish_port: 1935, rtmps_publish_enabled: false, rtmps_publish_port: 443,
+  record_path: '', record_mount_path: '', id: '', type: 'zlm', ip: '', http_port: 8080, hook_ip: '', sdp_ip: '', secret: '', rtpport_range: '30000-50000' });
 watch(() => props.open, (open) => {
   if (!open) return;
   const node = props.node;
-  Object.assign(form, { record_path: node?.record_path || '', record_mount_path: node?.record_mount_path || '', id: node?.id || '', type: node?.type || 'zlm', ip: node?.ip || '', http_port: node?.ports?.http || 8080, hook_ip: node?.hook_ip || props.defaultHook, sdp_ip: node?.sdp_ip || '', secret: '', rtpport_range: node?.rtpport_range || '30000-50000' });
+  Object.assign(form, {
+    rtmp_publish_host: node?.rtmp_publish_host || '', rtmp_publish_port: node?.rtmp_publish_port || 1935,
+    rtmps_publish_enabled: node?.rtmps_publish_enabled ?? false, rtmps_publish_port: node?.rtmps_publish_port || 443,
+    record_path: node?.record_path || '', record_mount_path: node?.record_mount_path || '', id: node?.id || '', type: node?.type || 'zlm', ip: node?.ip || '', http_port: node?.ports?.http || 8080, hook_ip: node?.hook_ip || props.defaultHook, sdp_ip: node?.sdp_ip || '', secret: '', rtpport_range: node?.rtpport_range || '30000-50000' });
   error.value = '';
 });
 async function save() {
@@ -20,7 +25,11 @@ async function save() {
   saving.value = true;
   error.value = '';
   try {
-    const body = { ...form, id: form.id.trim(), ip: form.ip.trim(), hook_ip: form.hook_ip.trim(), sdp_ip: form.sdp_ip.trim(), rtpport_range: form.rtpport_range.trim() };
+    const body = {
+      ...form,
+      rtmp_publish_port: form.rtmp_publish_host ? form.rtmp_publish_port : 0,
+      rtmps_publish_port: form.rtmps_publish_enabled ? form.rtmps_publish_port : 0,
+      id: form.id.trim(), ip: form.ip.trim(), hook_ip: form.hook_ip.trim(), sdp_ip: form.sdp_ip.trim(), rtpport_range: form.rtpport_range.trim() };
     const response = props.node ? await api.editMediaServer(props.node.id, body) : await api.createMediaServer(body);
     emit('saved', response.data);
   } catch (cause) { error.value = errorMessage(cause, '媒体节点保存失败'); }
@@ -44,6 +53,27 @@ async function save() {
         <label class="form-group"><span class="form-label">ZLM 录像目录</span><input v-model="form.record_path" class="input" :disabled="saving" placeholder="例如 /opt/zlm/recordings" /><small class="form-hint">ZLM 内部的绝对路径。local 留空沿用平台录像目录；远端节点录制前须填写。有历史录像时不能更换。</small></label>
         <label class="form-group"><span class="form-label">平台录像挂载目录</span><input v-model="form.record_mount_path" class="input" :disabled="saving" placeholder="例如 /mnt/edge-zlm-1/recordings" /><small class="form-hint">平台容器内可读写的同一存储目录。远端播放、下载、删除及自动清理需要共享挂载，根目录须有 .visionnexus-recording-node 文件，内容为节点标识；local 留空沿用平台录像目录。</small></label>
       </div>
+      <fieldset class="publish-settings form-grid" :disabled="saving">
+        <legend>编码器推流</legend>
+        <label class="form-group">
+          <span class="form-label">RTMP 对外地址</span>
+          <input v-model.trim="form.rtmp_publish_host" class="input" :required="form.rtmps_publish_enabled" placeholder="push.example.com" />
+          <small class="form-hint">填写编码器能访问的域名或 IP，不含协议和端口。无需推流时可留空。</small>
+        </label>
+        <label class="form-group">
+          <span class="form-label">RTMP 对外端口</span>
+          <input v-model.number="form.rtmp_publish_port" class="input" type="number" required min="1" max="65535" :disabled="!form.rtmp_publish_host" />
+          <small class="form-hint">使用端口映射时填写外部 TCP 端口。</small>
+        </label>
+        <label class="form-group">
+          <span class="form-label"><input v-model="form.rtmps_publish_enabled" type="checkbox" /> 启用 RTMPS 推流地址</span>
+          <small class="form-hint">保留 RTMP。请先在媒体服务或网关配置 TLS 证书和监听。</small>
+        </label>
+        <label v-if="form.rtmps_publish_enabled" class="form-group">
+          <span class="form-label">RTMPS 对外端口</span>
+          <input v-model.number="form.rtmps_publish_port" class="input" type="number" required min="1" max="65535" />
+        </label>
+      </fieldset>
       <p class="form-hint">保存启用节点后会连接媒体服务，并同步平台运行所需的回调和收流参数；连接失败会保留为离线节点，可编辑后重试。正在使用的节点须先停止相关业务再修改。</p>
     </form>
     <template #footer><button class="btn" type="button" :disabled="saving" @click="emit('close')">取消</button><button class="btn btn-primary" type="submit" form="media-server-editor" :disabled="saving">{{ saving ? '正在保存…' : '保存节点' }}</button></template>
@@ -53,6 +83,8 @@ async function save() {
 <style scoped>
 .node-editor { padding: 20px; display: grid; gap: 20px; }
 .node-editor .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px 16px; }
+.publish-settings { margin: 0; padding: 16px 0 0; min-width: 0; border: 0; }
+.publish-settings legend { padding: 0; font-weight: 600; }
 .node-editor .form-group { min-width: 0; }
 .node-editor .form-hint { margin: 0; line-height: 1.65; color: var(--muted); font-size: 12px; }
 @media (max-width: 640px) { .node-editor .form-grid { grid-template-columns: 1fr; } }

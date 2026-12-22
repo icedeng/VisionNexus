@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import ts from 'typescript'
 import { computed, effectScope, nextTick, reactive, ref, watch } from 'vue'
-import { DEFAULT_PAGE_SIZE } from '../src/utils/pagination.ts'
+import { DEFAULT_PAGE_SIZE, pageSizeFromQuery } from '../src/utils/pagination.ts'
 
 const source = readFileSync(new URL('../src/views/DevicesView.vue', import.meta.url), 'utf8')
 const script = source.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1]
@@ -15,7 +15,8 @@ const { outputText } = ts.transpileModule(script, {
 function fixture(t) {
   const unmounted = [], requests = []
   const deps = {
-    DEFAULT_PAGE_SIZE,
+    DEFAULT_PAGE_SIZE, pageSizeFromQuery, useListPosition: () => () => {},
+    useRoute: () => ({ query: {} }), useRouter: () => ({ replace() {} }),
     computed, reactive, ref, watch, onMounted() {}, onBeforeUnmount: fn => unmounted.push(fn),
     useUiStore: () => ({}), api: { devices() {} }, typeLabel: type => type,
     errorMessage: error => error.message,

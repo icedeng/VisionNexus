@@ -68,7 +68,7 @@ watch([keyword, status, page, pageSize], () => {
   })
 })
 function detail(id: string) {
-  return { name: 'onvif-device-detail', params: { id } }
+  return { name: 'onvif-device-detail', params: { id }, query: route.query }
 }
 async function load() {
   busy.value = true
@@ -101,12 +101,20 @@ function clearDiscovery() {
   discovery.value = ''
   addresses.value = []
 }
+function addressKey(value: string) {
+  try {
+    const url = new URL(value.includes('://') ? value : `http://${value}`)
+    return `${url.hostname}:${url.port || (url.protocol === 'https:' ? '443' : '80')}`
+  } catch { return '' }
+}
+const knownAddresses = computed(() => new Set(devices.value.map(d => addressKey(d.address || (d.ip ? `${d.ip}:${d.port || 80}` : ''))).filter(Boolean)))
+const found = computed(() => addresses.value.map(addr => ({ addr, added: knownAddresses.value.has(addressKey(addr)) })).sort((a,b) => Number(a.added) - Number(b.added)))
 async function discover() {
   discovering.value = true
   clearDiscovery()
   try {
     const { data } = await http.get<{ items: { addr: string }[] }>('/admin/onvif/discover')
-    addresses.value = (data.items || []).map((item) => item.addr)
+    addresses.value = [...new Set((data.items || []).map(item => addressKey(item.addr)).filter(Boolean))]
     if (!addresses.value.length) discovery.value = '未发现新设备。跨网段或 Docker 环境可手动填写 IP 和端口。'
   } catch (error) {
     discovery.value = errorMessage(error)
@@ -175,9 +183,9 @@ onBeforeUnmount(() => {
     </header>
     <p v-if="listError" class="warning-box mb-4" role="alert">{{ listError }}</p>
     <section v-if="discovery || addresses.length" class="card card-pad found mb-4" aria-label="发现结果">
-      <p role="status">{{ discovery || `发现 ${addresses.length} 台新设备` }}</p>
-      <button v-for="addr in addresses" :key="addr" class="btn" :disabled="saving" @click="add(addr)">
-        {{ addr }}<Plus aria-hidden="true" />
+      <p role="status">{{ discovery || `发现 ${found.length} 台设备，其中 ${found.filter(item => !item.added).length} 台可添加` }}</p>
+      <button v-for="{ addr, added } in found" :key="addr" class="btn" :disabled="saving || added" @click="add(addr)">
+        {{ addr }}<span v-if="added">已添加</span><Plus v-else aria-hidden="true" />
       </button>
       <button class="icon-btn" aria-label="关闭发现结果" @click="clearDiscovery">
         <X aria-hidden="true" />

@@ -18,6 +18,7 @@ const pending = reactive<Partial<Record<MediaInspectionResource, boolean>>>({});
 const autoRefresh = ref(false);
 const selection = ref<InspectionRow | null>(null);
 const selectedResults = reactive<Partial<Record<MediaInspectionResource, MediaInspectionResult>>>({});
+const selectionNotice = ref('');
 const selectionLoading = ref(false);
 const selectionPanel = ref<HTMLElement | null>(null);
 let selectionTrigger: HTMLElement | null = null;
@@ -134,7 +135,17 @@ async function loadResource(resource: MediaInspectionResource, force = false) {
   pending[resource] = true;
   try {
     const response = await api.inspectMediaServer(id, resource);
-    if (current === generation) results[resource] = response.data;
+    if (current !== generation) return;
+    results[resource] = response.data;
+    const selected = selection.value;
+    if (selected && (resource === 'streams' || resource === 'rtp_servers') && response.data.status === 'ok') {
+      const keys = resource === 'streams' ? ['schema', 'vhost', 'app', 'stream'] : ['stream_id', 'port'];
+      const exists = inspectionRows(response.data).some(row => keys.every(key => row[key] === selected[key]));
+      if (!exists) {
+        closeSelection();
+        selectionNotice.value = `所选 ${selected.stream || selected.stream_id || '媒体流'} 已不在当前列表，可能已结束。`;
+      } else void inspectRow(selected);
+    }
   } catch (cause) {
     if (current === generation) results[resource] = { resource, status: 'unavailable', message: errorMessage(cause, '节点查询失败，请重试'), data: null, fetched_at: new Date().toISOString() };
   } finally { if (current === generation) pending[resource] = false; }
@@ -155,6 +166,7 @@ async function refresh() {
   await Promise.allSettled([loadNode(), ...groups[activeTab.value].map((key) => loadResource(key, true))]);
 }
 async function inspectRow(row: InspectionRow) {
+  selectionNotice.value = '';
   const opening = selection.value !== row;
   if (opening) selectionTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   selection.value = row;
@@ -179,6 +191,7 @@ async function inspectRow(row: InspectionRow) {
   if (current === selectionGeneration && nodeGeneration === generation) selectionLoading.value = false;
 }
 function closeSelection(restoreFocus = false) {
+  selectionNotice.value = '';
   selectionGeneration++;
   selection.value = null;
   selectionLoading.value = false;
@@ -217,7 +230,7 @@ onBeforeUnmount(() => { generation++; selectionGeneration++; clearInterval(refre
         <div class="node-signal-grid"><div v-for="signal in overviewSignals" :key="signal.label"><span>{{ signal.label }}</span><strong>{{ pending[signal.resource as MediaInspectionResource] && !results[signal.resource as MediaInspectionResource] ? '…' : signal.value ?? '—' }}</strong><small>{{ signal.note }}</small></div></div>
         <div v-if="overviewErrors.length" class="node-query-notes"><p v-for="error in overviewErrors" :key="error.key"><ShieldAlert aria-hidden="true" />{{ error.message }}</p></div>
         <div class="node-overview-grid">
-          <section><h2>节点档案</h2><dl class="node-facts"><div><dt>节点标识</dt><dd>{{ node?.id || '—' }}</dd></div><div><dt>驱动</dt><dd>{{ node?.type || 'zlm' }}</dd></div><div><dt>API 地址</dt><dd>{{ node?.ip || '—' }}:{{ node?.ports?.http || '—' }}</dd></div><div><dt>Hook 地址</dt><dd>{{ node?.hook_ip || '—' }}</dd></div><div><dt>SDP 地址</dt><dd>{{ node?.sdp_ip || '—' }}</dd></div><div><dt>播放地址</dt><dd>{{ node?.stream_ip || node?.ip || '—' }}</dd></div><div><dt>RTP 端口范围</dt><dd>{{ node?.rtpport_range || '—' }}</dd></div><div><dt>版本提交</dt><dd>{{ version.commitHash || '—' }}</dd></div><div><dt>构建分支</dt><dd>{{ version.branchName || '—' }}</dd></div><div><dt>构建时间</dt><dd>{{ version.buildTime || '—' }}</dd></div></dl><details v-if="node?.ports" class="node-disclosure"><summary>查看全部服务端口</summary><dl class="node-facts"><div v-for="(port, name) in node.ports" :key="name"><dt>{{ name }}</dt><dd>{{ port || '未启用' }}</dd></div></dl></details></section>
+          <section><h2>节点档案</h2><dl class="node-facts"><div><dt>节点标识</dt><dd>{{ node?.id || '—' }}</dd></div><div><dt>驱动</dt><dd>{{ node?.type || 'zlm' }}</dd></div><div><dt>API 地址</dt><dd>{{ node?.ip || '—' }}:{{ node?.ports?.http || '—' }}</dd></div><div><dt>Hook 地址</dt><dd>{{ node?.hook_ip || '—' }}</dd></div><div><dt>SDP 地址</dt><dd>{{ node?.sdp_ip || '—' }}</dd></div><div><dt>播放地址</dt><dd>{{ node?.stream_ip || node?.ip || '—' }}</dd></div><div><dt>RTMP 对外地址</dt><dd>{{ node?.rtmp_publish_host || '未配置' }}</dd></div><div><dt>RTMP 对外端口</dt><dd>{{ node?.rtmp_publish_port || '未配置' }}</dd></div><div><dt>RTMPS 对外端口</dt><dd>{{ node?.rtmps_publish_enabled ? node.rtmps_publish_port : '未启用' }}</dd></div><div><dt>RTP 端口范围</dt><dd>{{ node?.rtpport_range || '—' }}</dd></div><div><dt>版本提交</dt><dd>{{ version.commitHash || '—' }}</dd></div><div><dt>构建分支</dt><dd>{{ version.branchName || '—' }}</dd></div><div><dt>构建时间</dt><dd>{{ version.buildTime || '—' }}</dd></div></dl><details v-if="node?.ports" class="node-disclosure"><summary>查看全部服务端口</summary><dl class="node-facts"><div v-for="(port, name) in node.ports" :key="name"><dt>{{ name }}</dt><dd>{{ port || '未启用' }}</dd></div></dl></details></section>
           <section><h2>协议输出</h2><p class="node-section-note">同一媒体源可以产生多种协议输出，以下按输出条目计数。</p><div v-if="results.streams?.status === 'ok' && protocolCounts.length" class="node-protocol-list"><div v-for="item in protocolCounts" :key="item.name"><span>{{ item.name.toUpperCase() }}</span><strong>{{ item.count }} 路</strong></div></div><p v-else class="node-section-note">{{ results.streams?.status === 'ok' ? '当前没有在线媒体流。' : '媒体流数据尚未就绪。' }}</p><button class="btn" type="button" @click="chooseTab('streams')">查看媒体流</button><h2 class="node-secondary-title">录像状态</h2><p class="node-section-note">{{ summary ? `${summary.recording} 路媒体源正在进行 MP4 录像。` : '尚未取得节点录像状态。' }}录像片段与回放请前往录像中心。</p><RouterLink class="btn" to="/recordings">打开录像中心</RouterLink></section>
         </div>
       </template>
@@ -227,6 +240,7 @@ onBeforeUnmount(() => { generation++; selectionGeneration++; clearInterval(refre
       <div v-else-if="activeTab === 'proxies'" class="node-section-stack"><MediaInspectionTable v-for="table in proxyTables" :key="table.resource" :title="table.title" :description="table.description" :result="results[table.resource]" :loading="pending[table.resource]" :columns="table.columns" @refresh="loadResource(table.resource, true)" /></div>
       <div v-else class="node-section-stack"><MediaInspectionTable v-for="table in diagnosisTables" :key="table.resource" :title="table.title" :description="table.description" :result="results[table.resource]" :loading="pending[table.resource]" :columns="table.columns" @refresh="loadResource(table.resource, true)" /></div>
 
+      <p v-if="selectionNotice" class="warning-box" role="status">{{ selectionNotice }}</p>
       <section v-if="selection" ref="selectionPanel" class="node-selected" tabindex="-1" aria-label="实时查询详情" :aria-busy="selectionLoading">
         <header class="inspection-selection-head"><div><h2>{{ selection.app || 'rtp' }} / {{ selection.stream || selection.stream_id }} · 实时详情</h2><p class="node-section-note">该区域保留选中条目的独立查询结果，不随自动刷新更新。</p></div><div><button class="btn" type="button" :disabled="selectionLoading" @click="inspectRow(selection!)">刷新详情</button><button class="btn" type="button" @click="closeSelection(true)">收起</button></div></header>
         <p v-if="selectionLoading" role="status">正在读取实时详情…</p>

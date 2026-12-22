@@ -27,7 +27,7 @@ import type {
 } from "../types/api";
 import { formatDate } from "../utils/format";
 
-type MatrixState = "ready" | "verify" | "limited" | "na";
+type MatrixState = "ready" | "verify" | "na";
 type AuditTab = "alarms" | "defences" | "history";
 type SummaryState = "idle" | "loading" | "ready" | "error";
 type SummaryKey = "devices" | "media" | "config" | "metrics" | "cascade";
@@ -44,10 +44,16 @@ interface CapabilityRow {
   versions: Record<"2011" | "2014" | "2016" | "2022", MatrixCell>;
 }
 
+const matrixFilter = ref("all");
+const matrixRows = computed(() => capabilityRows.filter(row => {
+  const cells = versions.map(version => row.versions[version]);
+  if (matrixFilter.value === "verify") return cells.some(cell => cell.state === "verify");
+  if (matrixFilter.value === "diff") return new Set(cells.map(cell => `${cell.state}/${cell.label}/${cell.detail}`)).size > 1;
+  return true;
+}));
 const versions = ["2011", "2014", "2016", "2022"] as const;
 const ready = (label = "代码完成", detail = "有自动化证据"): MatrixCell => ({ state: "ready", label, detail });
 const verify = (label = "待互通", detail = "需真实设备或平台验收"): MatrixCell => ({ state: "verify", label, detail });
-const limited = (label: string, detail: string): MatrixCell => ({ state: "limited", label, detail });
 const na = (detail = "该版本未定义"): MatrixCell => ({ state: "na", label: "不适用", detail });
 
 const capabilityRows: CapabilityRow[] = [
@@ -343,9 +349,9 @@ onMounted(refresh);
         <ShieldCheck />
       </div>
       <div class="matrix-legend" aria-label="状态图例">
+        <select v-model="matrixFilter" class="select" aria-label="筛选能力矩阵"><option value="all">全部能力</option><option value="diff">只看版本差异</option><option value="verify">只看待互通</option></select>
         <span class="legend-ready"><CircleCheck />代码完成</span>
         <span class="legend-verify"><ShieldAlert />待真实互通</span>
-        <span class="legend-limited"><ShieldAlert />兼容或受限</span>
         <span class="legend-na"><CircleDashed />版本不适用</span>
       </div>
       <p class="matrix-scroll-hint">左右滑动查看 2011、2014、2016、2022 四个版本</p>
@@ -353,7 +359,7 @@ onMounted(refresh);
         <table class="capability-table">
           <thead><tr><th>能力域</th><th v-for="version in versions" :key="version">{{ version }}</th></tr></thead>
           <tbody>
-            <tr v-for="row in capabilityRows" :key="row.name">
+            <tr v-for="row in matrixRows" :key="row.name">
               <th scope="row"><strong>{{ row.name }}</strong><small>{{ row.scope }}</small></th>
               <td v-for="version in versions" :key="version">
                 <span class="matrix-state" :class="row.versions[version].state">
@@ -454,7 +460,7 @@ onMounted(refresh);
 .matrix-legend { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 12px 0; color: var(--muted); font-size: 12px; }
 .matrix-legend span { display: inline-flex; align-items: center; gap: 6px; }
 .matrix-legend svg { width: 14px; height: 14px; }
-.legend-ready svg { color: #15805b; }.legend-verify svg { color: #b66b00; }.legend-limited svg { color: #a33f32; }.legend-na svg { color: #7f8b9b; }
+.legend-ready svg { color: #15805b; }.legend-verify svg { color: #b66b00; }.legend-na svg { color: #7f8b9b; }
 .matrix-scroll-hint { display: none; margin: 0 0 8px; color: var(--muted); font-size: 11px; }
 .capability-table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 9px; }
 .capability-table { width: 100%; min-width: 980px; border-collapse: collapse; table-layout: fixed; }
@@ -471,7 +477,7 @@ onMounted(refresh);
 .matrix-state span, .matrix-state b, .matrix-state small { display: block; }
 .matrix-state b { color: var(--ink); font-size: 12px; }
 .matrix-state small { margin-top: 3px; font-size: 10px; line-height: 1.45; }
-.matrix-state.ready > svg { color: #15805b; }.matrix-state.verify > svg { color: #b66b00; }.matrix-state.limited > svg { color: #a33f32; }.matrix-state.na > svg { color: #8793a2; }
+.matrix-state.ready > svg { color: #15805b; }.matrix-state.verify > svg { color: #b66b00; }.matrix-state.na > svg { color: #8793a2; }
 .matrix-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; color: var(--muted); font-size: 12px; }
 .matrix-foot span { display: inline-flex; align-items: center; gap: 7px; }.matrix-foot svg { width: 15px; }.matrix-foot a { color: var(--blue); font-weight: 700; }
 .cascade-empty { min-height: 132px; display: flex; align-items: center; justify-content: center; gap: 10px; color: var(--muted); }

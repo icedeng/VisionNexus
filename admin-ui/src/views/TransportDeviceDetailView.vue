@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowLeft,
+  History,
   ChevronRight,
   Clock3,
   FileCog,
@@ -15,7 +16,10 @@ import {
   Video,
   Wifi,
 } from '@lucide/vue'
+import TransportReview from '../components/TransportReview.vue'
+import TransportAccessLog from '../components/TransportAccessLog.vue'
 import TransportDeviceForm from '../components/TransportDeviceForm.vue'
+import TransportDeviceEditDialog from '../components/TransportDeviceEditDialog.vue'
 import TransportPreview from '../components/TransportPreview.vue'
 import ListPagination from '../components/ListPagination.vue'
 import { terminalState, terminalVersion, terminalURL, useTerminalDirectory } from '../services/transport'
@@ -36,15 +40,37 @@ const mediaEnabled = computed(() => !!directory.value?.enabled && !!directory.va
 const tabs = [
   { key: 'channels', name: '通道资源', icon: ListVideo },
   { key: 'overview', name: '设备信息', icon: FileCog },
+  { key: 'access', name: '注册与鉴权', icon: History },
   { key: 'position', name: '车辆位置', icon: LocateFixed },
 ]
 const tab = computed(() => {
   const key = String(route.query.tab || '')
-  return key === 'edit' || tabs.some((t) => t.key === key) ? key : 'channels'
+  if (key === 'edit') return 'overview'
+  return tabs.some((t) => t.key === key) ? key : 'channels'
 })
+const accessLog = ref<InstanceType<typeof TransportAccessLog>>()
+// 已发码的历史档案未必经过人工审批，审批记录以实际日志为准。
+const steps = computed(() => item.value?.registered
+  ? ['已建档', '注册完成', '签发鉴权码', '鉴权成功']
+  : ['已建档', '注册申请', '人工审批', '签发鉴权码', '鉴权成功'])
+const progress = computed(() => {
+  const t = item.value
+  if (!t) return 0
+  if (t.registered) return t.online || t.last_seen ? 3 : 2
+  if (t.registration?.state === 'approved') return 2
+  return t.registration ? 1 : 0
+})
+function reviewed() {
+  void load()
+  void accessLog.value?.load()
+}
+const editOpen = ref(false)
+const editTarget = computed(() =>
+  !creating.value && !channel.value && (editOpen.value || route.query.tab === 'edit') ? item.value : undefined
+)
 const listQuery = computed(() => {
-  const { q, status, version, page, size } = route.query
-  return { q, status, version, page, size }
+  const { q, status, version, page, size, panel } = route.query
+  return { q, status, version, page, size, panel }
 })
 const list = computed(() => ({ name: 'transport-devices', query: listQuery.value }))
 function device(sim: string, section = 'channels') {
@@ -64,10 +90,19 @@ function preview(n: number) {
 function select(section: string) {
   if (item.value) void router.replace(device(item.value.sim, section))
 }
+function closeEdit() {
+  editOpen.value = false
+  if (route.query.tab === 'edit') select('overview')
+}
 function saved(sim: string) {
-  if (!creating.value && item.value?.sim !== sim) return
+  if (creating.value) {
+    void load()
+    void router.replace(device(sim, 'access'))
+    return
+  }
+  if (item.value?.sim !== sim) return
+  closeEdit()
   void load()
-  void router.replace(device(sim, creating.value ? 'channels' : 'overview'))
 }
 const query = ref(''),
   page = ref(1),
@@ -94,11 +129,12 @@ const busy = ref(false),
   actionError = ref('')
 const when = (stamp: number) => (stamp ? formatDate(stamp * 1000) : '—')
 watch([() => route.params.sim, tab, channel], () => {
+  editOpen.value = false
   confirmation.value = ''
   notice.value = actionError.value = ''
 })
 watch(
-  () => item.value?.online,
+  [() => item.value?.online, () => item.value?.registration?.request_id, () => item.value?.registration?.state, () => item.value?.registered],
   () => {
     confirmation.value = ''
   }
@@ -130,7 +166,7 @@ async function operate(action: 'locate' | 'reset' | 'delete') {
         return
       }
     }
-    await load(true)
+    await load()
   } catch (e) {
     if (item.value?.sim === target.sim) actionError.value = errorMessage(e, '操作失败，请重试')
   } finally {
@@ -158,7 +194,7 @@ async function operate(action: 'locate' | 'reset' | 'delete') {
           <div class="detail-section-head">
             <div>
               <h2>设备档案</h2>
-              <p>终端号码和终端 ID 须与注册报文一致。</p>
+              <p>请核对终端号码和终端 ID。建档后让终端发起注册，再到「注册审批」处理申请。</p>
             </div>
           </div>
           <TransportDeviceForm @saved="saved" @cancel="router.replace(list)" />
@@ -204,8 +240,8 @@ async function operate(action: 'locate' | 'reset' | 'delete') {
             </div>
           </div>
         </div>
-        <div class="head-actions" v-if="!channel && tab !== 'edit'">
-          <button class="btn" :disabled="busy" @click="select('edit')">
+        <div class="head-actions" v-if="!channel">
+          <button class="btn" aria-haspopup="dialog" :disabled="busy" @click="confirmation = ''; editOpen = true">
             <SlidersHorizontal />
             编辑档案
           </button>
@@ -223,8 +259,8 @@ async function operate(action: 'locate' | 'reset' | 'delete') {
       <div v-if="actionError" role="alert" class="warning-box mt-3">{{ actionError }}</div>
       <div v-if="confirmation" class="warning-box mt-3" role="alert">
         <span>
-          {{ item.name }}（{{ item.sim }}）{{
-            confirmation === 'reset' ? '的旧鉴权码将失效，需要重新注册。' : '的档案和最近位置将被永久删除。'
+          {{ item.name }}（<strong class="mono">{{ item.sim }}</strong>）{{
+            confirmation === 'reset' ? '的注册申请和旧鉴权码将失效，重新注册需要人工审批。' : '的档案、注册申请和最近位置将被永久删除，接入日志按原规则保留。'
           }}
         </span>
         <div class="button-row">
@@ -257,17 +293,6 @@ async function operate(action: 'locate' | 'reset' | 'delete') {
             </div>
           </div>
         </template>
-        <template v-else-if="tab === 'edit'">
-          <div class="device-workspace-content">
-            <div class="detail-section-head"><h2>编辑档案</h2></div>
-            <TransportDeviceForm
-              :key="item.sim"
-              :terminal="item"
-              @saved="saved"
-              @cancel="select('overview')"
-            />
-          </div>
-        </template>
         <template v-else>
           <nav class="resource-detail-nav" aria-label="设备详情分区">
             <button
@@ -288,7 +313,7 @@ async function operate(action: 'locate' | 'reset' | 'delete') {
                 <h2>设备信息</h2>
                 <button
                   class="btn"
-                  :disabled="busy || item.online || !item.registered"
+                  :disabled="busy || item.online || (!item.registered && !item.registration)"
                   @click="confirmation = 'reset'"
                 >
                   重置注册
@@ -317,10 +342,28 @@ async function operate(action: 'locate' | 'reset' | 'delete') {
                 </div>
                 <div>
                   <dt>注册状态</dt>
-                  <dd>{{ item.registered ? '已注册' : '待注册' }}</dd>
+                  <dd><button class="resource-name-link" @click="select('access')">{{ item.registered ? '已注册' : terminalState(item).label }} · 查看过程</button></dd>
                 </div>
               </dl>
               <p class="card-sub">终端离线后可重置注册或删除档案。</p>
+            </section>
+            <section v-else-if="tab === 'access'">
+              <div class="detail-section-head">
+                <h2>注册与鉴权</h2>
+                <span class="status" :class="terminalState(item).tone">{{ terminalState(item).label }}</span>
+              </div>
+              <ol class="access-progress" aria-label="终端接入进度">
+                <li v-for="(label, i) in steps" :key="label"
+                  :class="{ complete: i <= progress }" :aria-current="i === progress ? 'step' : undefined">
+                  <span>{{ i + 1 }}</span>{{ label }}
+                </li>
+              </ol>
+              <TransportReview v-if="item.registration" :key="item.sim" :terminal="item" @changed="reviewed" />
+              <p v-else class="card-sub">
+                {{ !item.registered ? '等待终端发起注册。首次注册需要管理员审批。' : !item.last_seen ? '已生成鉴权码，等待终端发送鉴权请求。' : item.online ? '当前连接已通过鉴权。' : '终端已离线，重连时可使用原鉴权码。' }}
+              </p>
+              <h3 class="card-title log-title">接入日志</h3>
+              <TransportAccessLog ref="accessLog" :key="item.sim" :terminals="rows" :sim="item.sim" />
             </section>
             <section v-else-if="tab === 'position'">
               <div class="detail-section-head">
@@ -443,9 +486,16 @@ async function operate(action: 'locate' | 'reset' | 'delete') {
         </template>
       </section>
     </template>
+    <TransportDeviceEditDialog :terminal="editTarget" @close="closeEdit" @saved="saved" />
   </main>
 </template>
 <style scoped>
+.access-progress { display: flex; flex-wrap: wrap; gap: 8px 18px; list-style: none; margin: 0 0 16px; padding: 0; }
+.access-progress li { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
+.access-progress li span { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--panel-3); }
+.access-progress .complete { color: var(--green); font-weight: 600; }
+.access-progress .complete span { color: white; background: var(--green); }
+.log-title { margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--line); }
 .detail-definition-list {
   max-width: 820px;
 }
