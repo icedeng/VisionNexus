@@ -19,6 +19,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const MaxUpload int64 = 2 << 30
@@ -47,6 +48,26 @@ type Manifest struct {
 type Release struct {
 	ID string `json:"id"`
 	Manifest
+}
+
+type Task struct {
+	ID              string      `json:"id"`
+	PackageID       string      `json:"package_id"`
+	Version         string      `json:"version"`
+	PreviousVersion string      `json:"previous_version"`
+	PreviousImage   string      `json:"previous_image"`
+	TargetImage     string      `json:"target_image"`
+	Phase           string      `json:"phase"`
+	Message         string      `json:"message"`
+	StartedAt       time.Time   `json:"started_at"`
+	UpdatedAt       time.Time   `json:"updated_at"`
+	Backup          string      `json:"backup,omitempty"`
+	Events          []TaskEvent `json:"events"`
+}
+type TaskEvent struct {
+	Time    time.Time `json:"time"`
+	Phase   string    `json:"phase"`
+	Message string    `json:"message"`
 }
 
 func ReadPublicKey(path string) (ed25519.PublicKey, error) {
