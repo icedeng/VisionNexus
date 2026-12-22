@@ -6,7 +6,7 @@
 
 VisionNexus is a Go and Vue 3 platform for video monitoring, device management and application integration. An independent SightCore service provides video analytics.
 
-[Getting started](docs/guides/getting-started.md) · [Feature map](docs/features.md) · [Live monitoring and playback](docs/guides/live-and-playback.md) · [Event handling](docs/guides/events.md) · [Documentation](docs/README.md) · [Release notes](CHANGELOG.md)
+[Getting started](docs/guides/getting-started.md) · [Device simulator](#gb28181-device-simulator) · [Feature map](docs/features.md) · [Live monitoring and playback](docs/guides/live-and-playback.md) · [Event handling](docs/guides/events.md) · [Documentation](docs/README.md) · [Release notes](CHANGELOG.md)
 
 **Existing installations** should review the [unreleased changes](CHANGELOG.md#未发布). The source tree uses schema `0.0.41`, up from `0.0.38` in the initial `v1.0.0` release. Back up the database before upgrading. The upgrade drops the two obsolete push and proxy tables while keeping their HTTP routes. Update each authenticated RTMP encoder with its channel's new stream key. The [cross-engine migration tool](docs/deployment/database.md#跨引擎迁移) now copies and verifies vehicle terminal profiles, registration requests, access logs and position history. For installations using embedded analytics, follow the [upgrade guide](docs/guides/getting-started.md#升级与数据保护) and [SightCore transition](docs/guides/sightcore.md).
 
@@ -19,6 +19,17 @@ VisionNexus is a Go and Vue 3 platform for video monitoring, device management a
 | [Production operations](docs/deployment/docker.md#生产运维部署) | Long-running installations | The same three services with scheduled backups, monitoring, log rotation and optional signed upgrades on Linux amd64 |
 
 See the [deployment commands](deployments/README.md), [database migration](docs/deployment/database.md), [recording storage](docs/deployment/multi-zlm-recording.md), [backup and recovery](docs/deployment/backup-restore.md) and [signed upgrades](docs/deployment/upgrade.md). The deployment guides are in Chinese.
+
+## GB28181 device simulator
+
+Use [GB28181DeviceSimulator](https://github.com/icedeng/GB28181DeviceSimulator) on Windows x64 to test registration, catalog queries and live video with a local file. Each simulated device supports 1–8 channels sharing one live source.
+
+1. Download the portable `-x64.zip` package from the [latest release](https://github.com/icedeng/GB28181DeviceSimulator/releases/latest). Follow the [verification instructions](https://github.com/icedeng/GB28181DeviceSimulator/blob/main/docs/usage.md), extract the entire archive to a writable directory and run `GB28181DeviceSimulator.exe`. Windows Media Foundation is required.
+2. In VisionNexus, open **资源管理 → 国标设备 → 接入信息**. Enter the server address, SIP port (default `15060`), platform ID, domain and authentication password in the simulator. For a remote deployment, use a host IP reachable from Windows. Set a unique device ID, a local port and a 20-digit first channel ID.
+3. Select **纯信令（无媒体）** and click **开始**. After registration, click **刷新目录** in the device list and check the channel count and IDs. This mode sends no video.
+4. Click **停止**, disable signaling-only mode, choose a video file under **串流 / 文件** and click **开启预览**. Once the local preview works, click **开始** again. In VisionNexus, select the channel under **实时监控**, click **开始预览** and check that the picture updates.
+
+If registration succeeds but video is missing, check that the simulator can reach the media node's `SDPIP` and RTP ports. See [playback troubleshooting](docs/guides/live-and-playback.md#有通道但没有实时画面). For device playback, select a directory containing existing MP4 recordings before starting the simulated device. See the [simulator scenarios](https://github.com/icedeng/GB28181DeviceSimulator/blob/main/docs/scenarios.md).
 
 ## Features
 

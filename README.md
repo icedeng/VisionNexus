@@ -6,7 +6,7 @@
 
 视枢面向视频值守、设备运维和第三方应用集成。管理端采用 Vue 3，后端使用 Go、Gin 和 GORM。AI 分析由独立部署的 SightCore 提供。
 
-[首次运行](docs/guides/getting-started.md) · [已实现功能](docs/features.md) · [实时值守与录像回看](docs/guides/live-and-playback.md) · [事件处置](docs/guides/events.md) · [文档中心](docs/README.md) · [版本记录](CHANGELOG.md)
+[首次运行](docs/guides/getting-started.md) · [国标设备模拟器](#国标设备模拟器) · [已实现功能](docs/features.md) · [实时值守与录像回看](docs/guides/live-and-playback.md) · [事件处置](docs/guides/events.md) · [文档中心](docs/README.md) · [版本记录](CHANGELOG.md)
 
 **已有安装**　以下能力包含[未发布变更](CHANGELOG.md#未发布)。首版 `v1.0.0` 的数据库结构为 `0.0.38`，当前源码使用 `0.0.41`。升级会移除两张旧推拉流表，保留兼容接口。请先备份数据库，升级后为启用鉴权的 RTMP 通道更新串流密钥。[跨库迁移工具](docs/deployment/database.md#跨引擎迁移)已支持部标档案、注册申请、接入日志和轨迹的复制与核对。从旧分析服务切换时，另见[升级与数据保护](docs/guides/getting-started.md#升级与数据保护)和[SightCore 切换说明](docs/guides/sightcore.md)。
 
@@ -18,9 +18,20 @@ VisionNexus v1.0.0 同时提供快速部署、独立三服务部署和生产运�
 | --- | --- | --- |
 | [快速部署](docs/deployment/docker.md#快速部署) | 单机试用、设备联调 | 应用和 ZLM 融合镜像，SQLite |
 | [独立三服务部署](docs/deployment/docker.md#独立三服务部署) | 独立维护应用、媒体和数据 | VisionNexus、ZLM、PostgreSQL 各一个容器 |
-| [生产运维部署](docs/deployment/docker.md#生产运维部署) | 持续运行和版本维护 | 三服务加定时备份、巡检、日志轮转，可选 Linux amd64 签名升级 |
+| [生产运维部署](docs/deployment/docker.md#生产运维部署) | 持续运行和版本维护 | 三服务加定时备份、巡检、日志轮转，验收登记后可选签名升级 |
 
 [统一部署入口](deployments/README.md) · [数据库与迁移](docs/deployment/database.md) · [多节点录像](docs/deployment/multi-zlm-recording.md) · [备份与恢复](docs/deployment/backup-restore.md) · [升级与回滚](docs/deployment/upgrade.md)
+
+## 国标设备模拟器
+
+没有国标摄像头时，可在 Windows x64 上单独运行 [GB28181DeviceSimulator](https://github.com/icedeng/GB28181DeviceSimulator)，用本地视频文件调试注册、目录查询和实时点播。每台模拟设备支持 1～8 路通道，所有通道共用一个实时视频源。
+
+1. **下载运行**　在[最新发布页](https://github.com/icedeng/GB28181DeviceSimulator/releases/latest)下载以 `-x64.zip` 结尾的便携包，按[使用说明](https://github.com/icedeng/GB28181DeviceSimulator/blob/main/docs/usage.md)校验后完整解压到可写目录，运行 `GB28181DeviceSimulator.exe`。系统需具备 Windows Media Foundation。
+2. **填写接入参数**　在 VisionNexus「资源管理 → 国标设备 → 接入信息」查看服务器地址、SIP 端口（默认 `15060`）、国标 ID、国标域和认证密码，填入模拟器的服务器配置。跨机调试时填写模拟器可达的宿主机 IP。为模拟设备另设唯一的设备 ID、本地端口和 20 位首通道编码。
+3. **验证注册和目录**　勾选「纯信令（无媒体）」并点击「开始」。看到「注册成功」后，在平台的国标设备列表点击「刷新目录」，核对通道数和编码。此模式不发送视频。
+4. **验证实时画面**　点击「停止」，取消纯信令，在「串流 / 文件」中选择视频文件并点击「开启预览」。确认本地画面正常后重新点击「开始」，再到平台「实时监控」选择在线通道，点击「开始预览」并确认画面持续更新。
+
+注册成功但没有画面时，先检查模拟器能否访问媒体节点的 `SDPIP` 和 RTP 端口，详见[无画面排查表](docs/guides/live-and-playback.md#有通道但没有实时画面)。调试设备录像回放时，需在模拟器启动设备前指定已有 MP4 的目录，详见[模拟器联调指南](https://github.com/icedeng/GB28181DeviceSimulator/blob/main/docs/scenarios.md)。
 
 ## 当前能力
 

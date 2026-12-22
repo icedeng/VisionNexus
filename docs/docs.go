@@ -78,6 +78,124 @@ const docTemplate = `{
                 }
             }
         },
+        "/app/upgrade/check": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "tags": [
+                    "System"
+                ],
+                "summary": "检查并验证通道索引，传入草稿策略时仅测试连接",
+                "parameters": [
+                    {
+                        "description": "可选策略",
+                        "name": "body",
+                        "in": "body",
+                        "schema": {
+                            "$ref": "#/definitions/api.upgradeCheckInput"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "boolean"
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/api.SwaggerErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/app/upgrade/download": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json",
+                    "application/octet-stream"
+                ],
+                "tags": [
+                    "System"
+                ],
+                "summary": "下载已签名索引中的手动文件或创建代理下载任务",
+                "parameters": [
+                    {
+                        "description": "发布文件编号与用途",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/upgrader.DownloadInput"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "file"
+                        }
+                    },
+                    "202": {
+                        "description": "Accepted",
+                        "schema": {
+                            "$ref": "#/definitions/upgrader.Download"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/api.SwaggerErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/app/upgrade/environment": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "System"
+                ],
+                "summary": "读取现场环境、更新能力和上次检查结果，不访问外部更新源",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/upgrader.Environment"
+                        }
+                    }
+                }
+            }
+        },
         "/app/upgrade/install": {
             "post": {
                 "security": [
@@ -85,7 +203,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "仅本平台管理员。备份配置与数据库后安装兼容镜像，健康检查失败自动回滚。用状态接口轮询，任务在重启后保留。",
+                "description": "缺少结构证明时返回 409，需使用预检及确认接口。",
                 "consumes": [
                     "application/json"
                 ],
@@ -95,7 +213,7 @@ const docTemplate = `{
                 "tags": [
                     "System"
                 ],
-                "summary": "创建异步安装任务",
+                "summary": "旧版安装兼容入口",
                 "parameters": [
                     {
                         "description": "已上传的发布包编号",
@@ -159,6 +277,120 @@ const docTemplate = `{
                 }
             }
         },
+        "/app/upgrade/installations": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "tags": [
+                    "System"
+                ],
+                "summary": "确认并幂等受理安装",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "本次请求标识",
+                        "name": "Idempotency-Key",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "description": "已确认的发布包和预检凭据",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/upgrader.Installation"
+                        }
+                    }
+                ],
+                "responses": {
+                    "202": {
+                        "description": "Accepted",
+                        "schema": {
+                            "$ref": "#/definitions/upgrader.Task"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/api.SwaggerErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/app/upgrade/notice": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "System"
+                ],
+                "summary": "仅读取已验签的可用更新提示",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/upgrader.Notice"
+                        }
+                    }
+                }
+            },
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "System"
+                ],
+                "summary": "领取登录提醒或忽略指定版本",
+                "parameters": [
+                    {
+                        "description": "claim 领取，ignore 忽略指定版本",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/upgrader.NoticeAction"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/upgrader.Notice"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/api.SwaggerErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/app/upgrade/packages": {
             "post": {
                 "security": [
@@ -190,6 +422,12 @@ const docTemplate = `{
                     }
                 ],
                 "responses": {
+                    "200": {
+                        "description": "已存在相同发布包",
+                        "schema": {
+                            "$ref": "#/definitions/api.UpgradeRelease"
+                        }
+                    },
                     "201": {
                         "description": "发布包已保存",
                         "schema": {
@@ -247,6 +485,107 @@ const docTemplate = `{
                 }
             }
         },
+        "/app/upgrade/policy": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "tags": [
+                    "System"
+                ],
+                "summary": "读取更新策略",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/upgrader.Policy"
+                        }
+                    }
+                }
+            },
+            "put": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "tags": [
+                    "System"
+                ],
+                "summary": "更新策略并使旧版授权失效",
+                "parameters": [
+                    {
+                        "description": "含当前策略版本",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/upgrader.Policy"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/upgrader.Policy"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/api.SwaggerErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/app/upgrade/preflight": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "tags": [
+                    "System"
+                ],
+                "summary": "对发布包执行只读预检",
+                "parameters": [
+                    {
+                        "description": "发布包编号",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/api.UpgradeInstallInput"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/upgrader.Preflight"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/api.SwaggerErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/app/upgrade/status": {
             "get": {
                 "security": [
@@ -283,6 +622,101 @@ const docTemplate = `{
                     },
                     "503": {
                         "description": "升级服务未配置或不可用",
+                        "schema": {
+                            "$ref": "#/definitions/api.SwaggerErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/app/upgrade/tasks": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "tags": [
+                    "System"
+                ],
+                "summary": "查询安装历史或按本管理员的请求标识找回任务",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "原安装请求标识",
+                        "name": "Idempotency-Key",
+                        "in": "header"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "页码",
+                        "name": "page",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "每页条数",
+                        "name": "size",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "开始时间 RFC3339",
+                        "name": "from",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "截止时间 RFC3339，不包含",
+                        "name": "to",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "执行结果",
+                        "name": "phase",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/upgrader.TaskPage"
+                        }
+                    }
+                }
+            }
+        },
+        "/app/upgrade/tasks/{id}": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "tags": [
+                    "System"
+                ],
+                "summary": "读取安装或下载任务详情，下载编号以 d- 开头",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "任务编号",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/upgrader.Task"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
                         "schema": {
                             "$ref": "#/definitions/api.SwaggerErrorResponse"
                         }
@@ -6663,6 +7097,21 @@ const docTemplate = `{
                 "architecture": {
                     "type": "string"
                 },
+                "archive_sha256": {
+                    "type": "string"
+                },
+                "artifact_type": {
+                    "type": "string"
+                },
+                "blocked_reason": {
+                    "type": "string"
+                },
+                "build": {
+                    "type": "string"
+                },
+                "files_sha256": {
+                    "type": "string"
+                },
                 "format": {
                     "type": "integer"
                 },
@@ -6671,6 +7120,9 @@ const docTemplate = `{
                     "items": {
                         "type": "string"
                     }
+                },
+                "grade": {
+                    "type": "string"
                 },
                 "id": {
                     "type": "string"
@@ -6688,7 +7140,19 @@ const docTemplate = `{
                     "type": "integer",
                     "format": "int64"
                 },
+                "impact": {
+                    "type": "string"
+                },
+                "key_id": {
+                    "type": "string"
+                },
                 "migration": {
+                    "type": "boolean"
+                },
+                "min_agent_version": {
+                    "type": "string"
+                },
+                "no_auto_migrate": {
                     "type": "boolean"
                 },
                 "notes": {
@@ -6700,8 +7164,33 @@ const docTemplate = `{
                 "product": {
                     "type": "string"
                 },
+                "published_at": {
+                    "type": "string"
+                },
                 "replaces_version": {
                     "description": "版本编号调整时唯一指定的来源版本，普通升级为空",
+                    "type": "string"
+                },
+                "rollback_compatible": {
+                    "type": "boolean"
+                },
+                "schema_from": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "schema_to": {
+                    "type": "string"
+                },
+                "sha256": {
+                    "type": "string"
+                },
+                "size": {
+                    "type": "integer",
+                    "format": "int64"
+                },
+                "source": {
                     "type": "string"
                 },
                 "version": {
@@ -6712,12 +7201,24 @@ const docTemplate = `{
         "api.UpgradeStatus": {
             "type": "object",
             "properties": {
+                "agent_version": {
+                    "type": "string"
+                },
+                "architecture": {
+                    "type": "string"
+                },
                 "available": {
                     "type": "boolean"
                 },
                 "max_upload_bytes": {
                     "type": "integer",
                     "format": "int64"
+                },
+                "mode": {
+                    "type": "string"
+                },
+                "os": {
+                    "type": "string"
                 },
                 "releases": {
                     "type": "array",
@@ -6730,6 +7231,9 @@ const docTemplate = `{
                 },
                 "task": {
                     "$ref": "#/definitions/upgrader.Task"
+                },
+                "verified": {
+                    "type": "boolean"
                 }
             }
         },
@@ -7758,6 +8262,14 @@ const docTemplate = `{
                 },
                 "total": {
                     "type": "integer"
+                }
+            }
+        },
+        "api.upgradeCheckInput": {
+            "type": "object",
+            "properties": {
+                "policy": {
+                    "$ref": "#/definitions/upgrader.Policy"
                 }
             }
         },
@@ -9071,10 +9583,381 @@ const docTemplate = `{
                 }
             }
         },
+        "upgrader.Activity": {
+            "type": "object",
+            "properties": {
+                "downloads": {
+                    "type": "integer"
+                },
+                "evidence": {
+                    "type": "integer"
+                },
+                "known": {
+                    "type": "boolean"
+                },
+                "previews": {
+                    "type": "integer"
+                },
+                "recordings": {
+                    "type": "integer"
+                },
+                "streams": {
+                    "type": "integer"
+                },
+                "voice": {
+                    "type": "integer"
+                }
+            }
+        },
+        "upgrader.Download": {
+            "type": "object",
+            "properties": {
+                "bytes": {
+                    "type": "integer",
+                    "format": "int64"
+                },
+                "digest": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "message": {
+                    "type": "string"
+                },
+                "phase": {
+                    "type": "string"
+                },
+                "size": {
+                    "type": "integer",
+                    "format": "int64"
+                },
+                "version": {
+                    "type": "string"
+                }
+            }
+        },
+        "upgrader.DownloadInput": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "purpose": {
+                    "type": "string"
+                }
+            }
+        },
+        "upgrader.Environment": {
+            "type": "object",
+            "properties": {
+                "agent_state": {
+                    "type": "string"
+                },
+                "agent_version": {
+                    "type": "string"
+                },
+                "architecture": {
+                    "type": "string"
+                },
+                "blocked_reasons": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "array",
+                        "items": {
+                            "type": "string"
+                        }
+                    }
+                },
+                "build": {
+                    "type": "string"
+                },
+                "capabilities": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "boolean"
+                    }
+                },
+                "check_error": {
+                    "type": "string"
+                },
+                "credential_configured": {
+                    "type": "boolean"
+                },
+                "database": {
+                    "type": "string"
+                },
+                "downloads": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/upgrader.Download"
+                    }
+                },
+                "history": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/upgrader.Task"
+                    }
+                },
+                "last_checked_at": {
+                    "type": "string"
+                },
+                "mode": {
+                    "type": "string"
+                },
+                "next_window": {
+                    "type": "string"
+                },
+                "notifications": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/upgrader.Notification"
+                    }
+                },
+                "os": {
+                    "type": "string"
+                },
+                "policy": {
+                    "$ref": "#/definitions/upgrader.Policy"
+                },
+                "required_schema": {
+                    "type": "string"
+                },
+                "schema": {
+                    "type": "string"
+                },
+                "updates": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/upgrader.Update"
+                    }
+                },
+                "version": {
+                    "type": "string"
+                }
+            }
+        },
+        "upgrader.Installation": {
+            "type": "object",
+            "properties": {
+                "package_id": {
+                    "type": "string"
+                },
+                "preflight_id": {
+                    "type": "string"
+                },
+                "replaces_version": {
+                    "type": "string"
+                }
+            }
+        },
+        "upgrader.Notice": {
+            "type": "object",
+            "properties": {
+                "channel": {
+                    "type": "string"
+                },
+                "checking": {
+                    "type": "boolean"
+                },
+                "show": {
+                    "type": "boolean"
+                },
+                "version": {
+                    "type": "string"
+                }
+            }
+        },
+        "upgrader.NoticeAction": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": [
+                        "claim",
+                        "ignore"
+                    ]
+                },
+                "version": {
+                    "type": "string"
+                }
+            }
+        },
+        "upgrader.Notification": {
+            "type": "object",
+            "properties": {
+                "message": {
+                    "type": "string"
+                },
+                "time": {
+                    "type": "string"
+                }
+            }
+        },
+        "upgrader.Policy": {
+            "type": "object",
+            "properties": {
+                "actor": {
+                    "type": "string"
+                },
+                "auto_check": {
+                    "type": "boolean"
+                },
+                "auto_download": {
+                    "type": "boolean"
+                },
+                "auto_install": {
+                    "type": "boolean"
+                },
+                "channel": {
+                    "type": "string"
+                },
+                "check_on_login": {
+                    "type": "boolean"
+                },
+                "check_on_startup": {
+                    "type": "boolean"
+                },
+                "check_schedule": {
+                    "description": "未指定计划的旧策略仍由 AutoCheck 控制每日检查，保持旧维护计划的序列化摘要。",
+                    "type": "string"
+                },
+                "check_time": {
+                    "type": "string"
+                },
+                "check_weekday": {
+                    "type": "integer"
+                },
+                "end": {
+                    "type": "string"
+                },
+                "interval_minutes": {
+                    "type": "integer"
+                },
+                "notify": {
+                    "type": "boolean"
+                },
+                "root": {
+                    "type": "string"
+                },
+                "source": {
+                    "type": "string"
+                },
+                "start": {
+                    "type": "string"
+                },
+                "updated_at": {
+                    "type": "string"
+                },
+                "version": {
+                    "type": "integer"
+                },
+                "zone": {
+                    "type": "string"
+                }
+            }
+        },
+        "upgrader.Preflight": {
+            "type": "object",
+            "properties": {
+                "activity": {
+                    "$ref": "#/definitions/upgrader.Activity"
+                },
+                "architecture": {
+                    "type": "string"
+                },
+                "backup": {
+                    "type": "string"
+                },
+                "blocked_reasons": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "build": {
+                    "type": "string"
+                },
+                "database": {
+                    "type": "string"
+                },
+                "expires_at": {
+                    "type": "string"
+                },
+                "impact": {
+                    "type": "string"
+                },
+                "mode": {
+                    "type": "string"
+                },
+                "os": {
+                    "type": "string"
+                },
+                "package_id": {
+                    "type": "string"
+                },
+                "preflight_id": {
+                    "type": "string"
+                },
+                "required_schema": {
+                    "type": "string"
+                },
+                "schema": {
+                    "type": "string"
+                },
+                "target_version": {
+                    "type": "string"
+                },
+                "version": {
+                    "type": "string"
+                }
+            }
+        },
+        "upgrader.Site": {
+            "type": "object",
+            "properties": {
+                "config": {
+                    "type": "string"
+                },
+                "database": {
+                    "type": "string"
+                },
+                "dependencies": {
+                    "type": "string"
+                },
+                "env": {
+                    "type": "string"
+                },
+                "image": {
+                    "type": "string"
+                },
+                "reference": {
+                    "type": "string"
+                },
+                "schema": {
+                    "type": "string"
+                }
+            }
+        },
         "upgrader.Task": {
             "type": "object",
             "properties": {
+                "activity": {
+                    "$ref": "#/definitions/upgrader.Activity"
+                },
+                "actor": {
+                    "type": "string"
+                },
                 "backup": {
+                    "type": "string"
+                },
+                "before": {
+                    "$ref": "#/definitions/upgrader.Site"
+                },
+                "build": {
+                    "type": "string"
+                },
+                "deployment_hash": {
                     "type": "string"
                 },
                 "events": {
@@ -9086,6 +9969,9 @@ const docTemplate = `{
                 "id": {
                     "type": "string"
                 },
+                "key_hash": {
+                    "type": "string"
+                },
                 "message": {
                     "type": "string"
                 },
@@ -9095,13 +9981,40 @@ const docTemplate = `{
                 "phase": {
                     "type": "string"
                 },
+                "policy_version": {
+                    "type": "integer"
+                },
+                "previous_build": {
+                    "type": "string"
+                },
                 "previous_image": {
                     "type": "string"
                 },
                 "previous_version": {
                     "type": "string"
                 },
+                "request_hash": {
+                    "type": "string"
+                },
+                "resolution": {
+                    "type": "string"
+                },
+                "resolved_by": {
+                    "type": "string"
+                },
+                "schema": {
+                    "type": "string"
+                },
+                "sha256": {
+                    "type": "string"
+                },
+                "source": {
+                    "type": "string"
+                },
                 "started_at": {
+                    "type": "string"
+                },
+                "target_env": {
                     "type": "string"
                 },
                 "target_image": {
@@ -9111,6 +10024,9 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "version": {
+                    "type": "string"
+                },
+                "window": {
                     "type": "string"
                 }
             }
@@ -9125,6 +10041,77 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "time": {
+                    "type": "string"
+                }
+            }
+        },
+        "upgrader.TaskPage": {
+            "type": "object",
+            "properties": {
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/upgrader.Task"
+                    }
+                },
+                "total": {
+                    "type": "integer"
+                }
+            }
+        },
+        "upgrader.Update": {
+            "type": "object",
+            "properties": {
+                "architecture": {
+                    "type": "string"
+                },
+                "artifact_type": {
+                    "type": "string"
+                },
+                "blocked_reason": {
+                    "type": "string"
+                },
+                "from_versions": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "grade": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "impact": {
+                    "type": "string"
+                },
+                "notes": {
+                    "type": "string"
+                },
+                "os": {
+                    "type": "string"
+                },
+                "path": {
+                    "type": "string"
+                },
+                "published_at": {
+                    "type": "string"
+                },
+                "purpose": {
+                    "type": "string"
+                },
+                "schema_to": {
+                    "type": "string"
+                },
+                "sha256": {
+                    "type": "string"
+                },
+                "size": {
+                    "type": "integer",
+                    "format": "int64"
+                },
+                "version": {
                     "type": "string"
                 }
             }

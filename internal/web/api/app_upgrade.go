@@ -15,9 +15,9 @@ import (
 )
 
 func upgradeClient(socket string) *http.Client {
-	return &http.Client{Timeout: 20 * time.Minute, Transport: &http.Transport{
+	return &http.Client{Timeout: 20 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Transport: &http.Transport{DisableKeepAlives: true,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, "unix", socket)
+			return upgrader.DialAgent(ctx, socket)
 		},
 		ResponseHeaderTimeout: 20 * time.Minute,
 	}}
@@ -45,15 +45,47 @@ func (uc *Usecase) registerAppUpgrade(r gin.IRouter) {
 			c.AbortWithStatusJSON(401, gin.H{"msg": "登录已失效，请重新登录"})
 			return
 		}
+		c.Set("upgradeActor", username)
+		c.Header("Cache-Control", "no-store")
 		c.Next()
 	}
 	socket := os.Getenv("VISIONNEXUS_UPGRADER_SOCKET")
 	client := upgradeClient(socket)
+	uc.upgrade = upgrader.NewCenter(uc.Conf.ConfigDir, socket, uc.upgradeTarget)
+	r.POST("/app/upgrade/probe", uc.upgradeProbe)
 	proxy := func(path string) gin.HandlerFunc {
 		return func(c *gin.Context) {
 			if socket == "" {
 				c.JSON(503, gin.H{"msg": "宿主机升级服务尚未配置，请联系运维完成安装", "available": false})
 				return
+			}
+			if path == "/install" {
+				c.JSON(409, gin.H{"msg": "格式 1 缺少可信结构证明，请更新代理并重新预检"})
+				return
+			}
+			if path == "/status" {
+				status, state := uc.upgrade.Status(c.Request.Context(), uc.upgradeTarget(c.Request.Context()))
+				if state == "unavailable" {
+					c.JSON(503, gin.H{"msg": "升级服务暂不可用", "available": false})
+					return
+				}
+				c.JSON(200, status)
+				return
+			}
+			if path == "/preflight" || path == "/installations" {
+				_, state := uc.upgrade.Status(c.Request.Context(), uc.upgradeTarget(c.Request.Context()))
+				if state == "unavailable" {
+					c.JSON(503, gin.H{"msg": "升级服务暂不可用，请稍后查询原任务"})
+					return
+				}
+				if state != "ready" {
+					c.JSON(409, gin.H{"msg": "请先升级宿主机代理并核对登记平台"})
+					return
+				}
+			}
+			if path == "/packages" || path == "/preflight" || path == "/installations" {
+				rc := http.NewResponseController(c.Writer)
+				_ = rc.SetWriteDeadline(time.Now().Add(20 * time.Minute))
 			}
 			if c.Request.Method == http.MethodPost && path == "/packages" {
 				if c.Request.ContentLength <= 0 || c.Request.ContentLength > upgrader.MaxUpload {
@@ -65,13 +97,27 @@ func (uc *Usecase) registerAppUpgrade(r gin.IRouter) {
 				_ = rc.SetWriteDeadline(time.Now().Add(20 * time.Minute))
 				c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, upgrader.MaxUpload)
 			}
-			req, err := http.NewRequestWithContext(c.Request.Context(), c.Request.Method, "http://upgrader"+path, c.Request.Body)
+			target := path
+			if path == "/tasks" {
+				target += "?" + c.Request.URL.Query().Encode()
+			}
+			if path == "/tasks/" {
+				id := c.Param("id")
+				if len(id) != 32 || strings.Trim(id, "0123456789abcdef") != "" {
+					c.JSON(404, gin.H{"msg": "任务不存在"})
+					return
+				}
+				target += id
+			}
+			req, err := http.NewRequestWithContext(c.Request.Context(), c.Request.Method, "http://upgrader"+target, c.Request.Body)
 			if err != nil {
 				c.JSON(500, gin.H{"msg": "无法创建升级请求"})
 				return
 			}
 			req.ContentLength = c.Request.ContentLength
 			req.Header.Set("Content-Type", c.GetHeader("Content-Type"))
+			req.Header.Set("X-Upgrade-Actor", c.GetString("upgradeActor"))
+			req.Header.Set("Idempotency-Key", c.GetHeader("Idempotency-Key"))
 			response, err := client.Do(req)
 			if err != nil {
 				c.JSON(503, gin.H{"msg": "宿主机升级服务暂不可用，安装期间请稍后刷新恢复进度", "available": false})
@@ -84,6 +130,8 @@ func (uc *Usecase) registerAppUpgrade(r gin.IRouter) {
 			_, _ = io.Copy(c.Writer, io.LimitReader(response.Body, 2<<20))
 		}
 	}
+
+	uc.registerUpgradeCenter(r, admin, proxy)
 
 	// @Summary 读取签名发布库和最近升级任务
 	// @Description 仅接受本平台管理员 Authorization: Bearer JWT。
@@ -104,6 +152,7 @@ func (uc *Usecase) registerAppUpgrade(r gin.IRouter) {
 	// @Accept application/octet-stream
 	// @Produce json
 	// @Param package body string true "签名发布包原始字节" format(binary)
+	// @Success 200 {object} UpgradeRelease "已存在相同发布包"
 	// @Success 201 {object} UpgradeRelease "发布包已保存"
 	// @Failure 400 {object} SwaggerErrorResponse "发布包校验失败"
 	// @Failure 401 {object} SwaggerErrorResponse "需要登录"
@@ -116,8 +165,8 @@ func (uc *Usecase) registerAppUpgrade(r gin.IRouter) {
 	// @Router /app/upgrade/packages [post]
 	r.POST("/app/upgrade/packages", admin, proxy("/packages"))
 
-	// @Summary 创建异步安装任务
-	// @Description 仅本平台管理员。备份配置与数据库后安装兼容镜像，健康检查失败自动回滚。用状态接口轮询，任务在重启后保留。
+	// @Summary 旧版安装兼容入口
+	// @Description 缺少结构证明时返回 409，需使用预检及确认接口。
 	// @Tags System
 	// @Security BearerAuth
 	// @Accept json

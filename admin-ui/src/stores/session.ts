@@ -5,6 +5,7 @@ import { errorMessage } from '../services/api'
 
 export const useSessionStore = defineStore('session', () => {
   const user = ref(currentUser())
+  const justSignedIn = ref(false)
   const loading = ref(false)
   const error = ref('')
 
@@ -15,6 +16,7 @@ export const useSessionStore = defineStore('session', () => {
       const response = await login(username, password)
       storeSession(response)
       user.value = response.user
+      justSignedIn.value = true
       return response
     } catch (cause) {
       error.value = errorMessage(cause, '登录失败，请检查账号和密码')
@@ -25,9 +27,10 @@ export const useSessionStore = defineStore('session', () => {
   }
 
   function signOut() {
+    justSignedIn.value = false
     clearSession()
     user.value = ''
   }
 
-  return { user, loading, error, signIn, signOut }
+  return { user, justSignedIn, loading, error, signIn, signOut }
 })

@@ -30,6 +30,13 @@ func SetupDB(c *conf.Bootstrap) (*gorm.DB, error) {
 	if err != nil {
 		return nil, err
 	}
+	if env("VISIONNEXUS_SCHEMA_GUARD") != "" {
+		if d, ok := dial.(*sqlite.Dialector); ok {
+			if info, e := os.Stat(d.DSN); e != nil || !info.Mode().IsRegular() {
+				return nil, errors.New("升级保护要求已存在的 SQLite 数据库")
+			}
+		}
+	}
 	// 连接建立期间驱动错误可能带有 DSN，初始化成功后恢复应用日志。
 	var appLogger logger.Interface
 	db, err := orm.New(dial, orm.Config{

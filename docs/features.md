@@ -68,7 +68,7 @@
 
 ## 部署与运维
 
-v1.0.0 支持[快速部署、独立三服务部署和生产运维部署](../deployments/README.md)。生产运维提供存储检查、[数据库和配置备份、定时巡检及日志轮转](deployment/backup-restore.md)。[网页签名升级](deployment/upgrade.md)仅适用于 Linux amd64 的生产应用容器。多节点录像需要[共享挂载和节点身份标记](deployment/multi-zlm-recording.md)。
+v1.0.0 支持[快速部署、独立三服务部署和生产运维部署](../deployments/README.md)。生产运维提供存储检查、[数据库和配置备份、定时巡检及日志轮转](deployment/backup-restore.md)。[升级中心](deployment/upgrade.md)可检查签名索引、下载手动文件，并在已验收登记的部署上执行签名升级和回退。多节点录像需要[共享挂载和节点身份标记](deployment/multi-zlm-recording.md)。
 
 ## 代码目录
 

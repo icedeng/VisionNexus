@@ -1119,3 +1119,27 @@ func (s *Server) CommitSnapshotUpload(deviceID, sessionID string) error {
 	}
 	return s.gb.MarkSnapshotUploadedContext(s.gb.taskPersistenceContext(), deviceID, sessionID)
 }
+
+// UpgradeActivity 只读汇总仍占用资源的会话，排除已结束的下载历史。
+func (s *Server) UpgradeActivity() (voice, downloads int) {
+	if s == nil || s.gb == nil {
+		return
+	}
+	g := s.gb
+	count := func(_, _ any) bool { voice++; return true }
+	g.broadcastSessions.Range(count)
+	g.talkSessions.Range(count)
+	g.cascadeVoiceDialogs.Range(count)
+	g.rtpDownloads.Range(func(_, v any) bool {
+		if item, ok := v.(*rtpDownloadSession); ok && item.snapshot().CompletedAt.IsZero() {
+			downloads++
+		}
+		return true
+	})
+	if d := g.directDownloads; d != nil {
+		d.mu.RLock()
+		downloads += d.activeCount
+		d.mu.RUnlock()
+	}
+	return
+}

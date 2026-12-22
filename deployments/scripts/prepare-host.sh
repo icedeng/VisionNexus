@@ -14,11 +14,16 @@ flock -n 9 || fail '已有发布或运维操作正在执行'
 "$run/check-storage.sh"
 units=(visionnexus-{monitor,backup}.{timer,service})
 if [[ $# == 1 ]]; then
-  agent="$base/../build/linux_amd64/visionnexus-upgrader"
-  [[ $(uname -m) == x86_64 && -x $agent ]] || fail '签名升级需要 Linux amd64 和已构建的升级代理'
+  case "$(uname -m)" in
+    amd64|x86_64) arch=amd64 ;;
+    arm64|aarch64) arch=arm64 ;;
+    *) fail '签名升级仅支持 Linux amd64 和 arm64' ;;
+  esac
+  agent="$base/../build/linux_$arch/visionnexus-upgrader"
+  [[ -x $agent ]] || fail '请先构建匹配宿主机架构的升级代理'
   grep -qx -- '-----BEGIN PUBLIC KEY-----' "$1" && ! grep -q 'PRIVATE KEY' "$1" || fail '只允许提供验签公钥'
   openssl pkey -pubin -in "$1" -text -noout | grep -qi ED25519 || fail '需要 Ed25519 公钥'
-  [[ ! -e $run/upgrader/release-public.pem && ! -e $run/visionnexus-upgrader ]] || fail '升级代理或公钥已存在，请单独安排更新'
+  [[ ! -e $run/upgrader/release-public.pem && ! -e $run/upgrader/socket/release-public.pem && ! -e $run/visionnexus-upgrader ]] || fail '升级代理或公钥已存在，请单独安排更新'
   grep -qx 'VISIONNEXUS_UPGRADER_SOCKET=' "$run/.env" || fail '请核对升级代理配置'
   units+=(visionnexus-upgrader.service)
 fi
@@ -35,6 +40,10 @@ for unit in "${units[@]}"; do install -m 644 "$base/systemd/$unit" /etc/systemd/
 if [[ $# == 1 ]]; then
   install -m 700 "$agent" "$run/visionnexus-upgrader"
   install -m 600 "$1" "$run/upgrader/release-public.pem"
+  install -m 600 "$1" "$run/upgrader/socket/release-public.pem"
+  if ! grep -q '^VISIONNEXUS_UPDATE_KEY=' "$run/.env"; then
+    printf 'VISIONNEXUS_UPDATE_KEY=/app/upgrader/release-public.pem\n' >>"$run/.env"
+  fi
   sed -i 's|^VISIONNEXUS_UPGRADER_SOCKET=$|VISIONNEXUS_UPGRADER_SOCKET=/app/upgrader/agent.sock|' "$run/.env"
 fi
 systemctl daemon-reload

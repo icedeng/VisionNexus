@@ -82,7 +82,13 @@ func New(db *gorm.DB, cfg conf.Transport) (*Service, error) {
 	if db == nil {
 		return nil, errors.New("部标设备数据库不可用")
 	}
-	if err := db.AutoMigrate(Models()...); err != nil {
+	if os.Getenv("VISIONNEXUS_SCHEMA_GUARD") != "" {
+		for _, model := range Models() {
+			if !db.Migrator().HasTable(model) {
+				return nil, errors.New("升级保护禁止自动创建部标数据表")
+			}
+		}
+	} else if err := db.AutoMigrate(Models()...); err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())

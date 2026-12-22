@@ -143,6 +143,7 @@ build/package:
 			-X main.buildVersion=$(VERSION) \
 			-X main.gitBranch=$(BRANCH) \
 			-X main.gitHash=$(HASH_AND_DATE) \
+			-X main.releaseStamp=VISIONNEXUS_BUILD_V1[$(VERSION)@$(HASH_AND_DATE)] \
 			-X main.buildTime=$(shell date +%s) \
 			-X main.release=true \
 			" -o=$(dir)/visionnexus$(if $(filter windows,$(GOOS)),.exe) ./main.go

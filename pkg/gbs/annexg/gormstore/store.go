@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -78,12 +79,22 @@ func (store *Store) Migrate(ctx context.Context) error {
 	if ctx == nil {
 		return errors.New("nil Annex G store context")
 	}
-	return store.db.WithContext(ctx).AutoMigrate(
+	models := []any{
 		new(alarmRecordRow),
 		new(defenceStateRow),
 		new(defenceAuditRow),
 		new(pendingExchangeRow),
-	)
+	}
+	db := store.db.WithContext(ctx)
+	if os.Getenv("VISIONNEXUS_SCHEMA_GUARD") != "" {
+		for _, m := range models {
+			if !db.Migrator().HasTable(m) {
+				return errors.New("升级保护禁止自动创建附录 G 数据表")
+			}
+		}
+		return nil
+	}
+	return db.AutoMigrate(models...)
 }
 
 type alarmRecordRow struct {

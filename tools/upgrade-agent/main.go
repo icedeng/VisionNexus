@@ -1,58 +1,131 @@
-//go:build unix
-
+// 独立宿主机升级服务。探测和登记只接受本机命令行参数。
 package main
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"flag"
+	"fmt"
 	"log"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
-	"syscall"
+	"runtime"
+	"strings"
 	"time"
 
 	"github.com/icedeng/VisionNexus/internal/upgrader"
 )
 
 func main() {
-	root := flag.String("root", "/srv/visionnexus", "部署目录")
+	root := flag.String("root", "/srv/visionnexus", "部署根目录")
+	discover := flag.Bool("discover", false, "只读探测并输出候选部署清单")
+	register := flag.String("register", "", "确认部署与演练完毕，登记探测结果的 SHA-256")
+	resolve := flag.String("resolve", "", "核实服务、数据库和媒体正常后解除安装禁用，填写恢复依据")
+	actor := flag.String("actor", "", "解除人")
+	application := flag.Bool("app-service", false, "Windows SCM 原生应用服务包装")
+	var d upgrader.Deployment
+	flag.StringVar(&d.Mode, "mode", "", "quick、standalone、production 或 native")
+	flag.StringVar(&d.Project, "project", "", "实际 Compose 项目名")
+	flag.StringVar(&d.Service, "service", "visionnexus", "应用服务名")
+	flag.StringVar(&d.Postgres, "postgres", "postgres", "数据库服务名")
+	flag.StringVar(&d.Media, "media", "zlm", "媒体服务名")
+	flag.StringVar(&d.HealthURL, "health", "http://127.0.0.1:15123/health", "应用本地健康地址")
 	flag.Parse()
-	syscall.Umask(0077)
+	if !filepath.IsAbs(*root) {
+		log.Fatal("必须指定绝对部署目录")
+	}
+	*root = filepath.Clean(*root)
+	if *application {
+		if err := runApplication(*root); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if d.Mode == "" {
+		b, _ := os.ReadFile(filepath.Join(*root, ".mode"))
+		d.Mode = strings.TrimSpace(string(b))
+	}
+	if d.Project == "" {
+		d.Project = "visionnexus-" + d.Mode
+		if d.Mode == "production" {
+			d.Project = "visionnexus-v1"
+		}
+	}
+	if d.Mode == "native" {
+		d.Project = ""
+		if runtime.GOOS == "windows" {
+			d.Service = "VisionNexus"
+		}
+	}
+	if d.Mode == "native" || d.Mode == "quick" {
+		d.Postgres = ""
+		d.Media = ""
+	}
 	state := filepath.Join(*root, "upgrader")
-	if err := os.MkdirAll(state, 0700); err != nil {
+	lock := filepath.Join(state, "release.lock")
+	if *root == "/srv/visionnexus" {
+		lock = "/run/lock/visionnexus-v1-release.lock"
+	}
+	agent := &upgrader.Agent{Root: *root, StateDir: state, LockPath: lock, HealthURL: d.HealthURL}
+	if *discover || *register != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		if *discover {
+			found, id, err := agent.Discover(ctx, d)
+			if err != nil {
+				log.Fatal(err)
+			}
+			b, err := json.MarshalIndent(found, "", "  ")
+			if err != nil {
+				log.Fatal(err)
+			}
+			fmt.Printf("%s\n待确认摘要 %s\n", b, id)
+			return
+		}
+		if err := agent.Register(ctx, d, *register); err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println("部署已登记，重启升级代理后生效")
+		return
+	}
+	serve := func(ctx context.Context) error {
+		key, err := upgrader.ReadPublicKey(filepath.Join(state, "release-public.pem"))
+		if err != nil {
+			return err
+		}
+		agent.PublicKey = key
+		instance, err := upgrader.ExclusiveLock(filepath.Join(state, "agent.lock"))
+		if err != nil {
+			return errors.New("升级服务已运行或无法取得实例锁")
+		}
+		defer instance.Close()
+		if err := agent.Init(); err != nil {
+			return err
+		}
+		if *resolve != "" {
+			return agent.Resolve(*actor, *resolve)
+		}
+		listener, err := listenAgent(state)
+		if err != nil {
+			return err
+		}
+		defer listener.Close()
+		server := &http.Server{Handler: agent, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 20 * time.Minute, WriteTimeout: 20 * time.Minute, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
+		go agent.Schedule(ctx)
+		go func() {
+			<-ctx.Done()
+			wait, stop := context.WithTimeout(context.Background(), 15*time.Second)
+			defer stop()
+			_ = server.Shutdown(wait)
+		}()
+		if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
+		return nil
+	}
+	if err := runService(serve); err != nil {
 		log.Fatal(err)
 	}
-	key, err := upgrader.ReadPublicKey(filepath.Join(state, "release-public.pem"))
-	if err != nil {
-		log.Fatal(err)
-	}
-	a := &upgrader.Agent{Root: *root, StateDir: state, LockPath: "/run/lock/visionnexus-v1-release.lock", PublicKey: key, HealthURL: "http://127.0.0.1:15123/health"}
-	socket := filepath.Join(state, "socket", "agent.sock")
-	if err := os.MkdirAll(filepath.Dir(socket), 0700); err != nil {
-		log.Fatal(err)
-	}
-	// systemd单实例；禁止第二个进程误删正在使用的socket。
-	instance, err := os.OpenFile(filepath.Join(state, "agent.lock"), os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		log.Fatal(err)
-	}
-	if err := syscall.Flock(int(instance.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		log.Fatal("升级服务已经运行")
-	}
-	defer instance.Close()
-	if err := a.Init(); err != nil {
-		log.Fatal(err)
-	}
-	_ = os.Remove(socket)
-	l, err := net.Listen("unix", socket)
-	if err != nil {
-		log.Fatal(err)
-	}
-	defer l.Close()
-	if err := os.Chmod(socket, 0600); err != nil {
-		log.Fatal(err)
-	}
-	s := &http.Server{Handler: a, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 20 * time.Minute, WriteTimeout: 20 * time.Minute, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
-	log.Fatal(s.Serve(l))
 }

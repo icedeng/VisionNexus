@@ -1555,12 +1555,24 @@ definitions:
     properties:
       architecture:
         type: string
+      archive_sha256:
+        type: string
+      artifact_type:
+        type: string
+      blocked_reason:
+        type: string
+      build:
+        type: string
+      files_sha256:
+        type: string
       format:
         type: integer
       from_versions:
         items:
           type: string
         type: array
+      grade:
+        type: string
       id:
         type: string
       image:
@@ -1572,7 +1584,15 @@ definitions:
       image_size:
         format: int64
         type: integer
+      impact:
+        type: string
+      key_id:
+        type: string
       migration:
+        type: boolean
+      min_agent_version:
+        type: string
+      no_auto_migrate:
         type: boolean
       notes:
         type: string
@@ -1580,19 +1600,44 @@ definitions:
         type: string
       product:
         type: string
+      published_at:
+        type: string
       replaces_version:
         description: 版本编号调整时唯一指定的来源版本，普通升级为空
+        type: string
+      rollback_compatible:
+        type: boolean
+      schema_from:
+        items:
+          type: string
+        type: array
+      schema_to:
+        type: string
+      sha256:
+        type: string
+      size:
+        format: int64
+        type: integer
+      source:
         type: string
       version:
         type: string
     type: object
   api.UpgradeStatus:
     properties:
+      agent_version:
+        type: string
+      architecture:
+        type: string
       available:
         type: boolean
       max_upload_bytes:
         format: int64
         type: integer
+      mode:
+        type: string
+      os:
+        type: string
       releases:
         items:
           $ref: '#/definitions/api.UpgradeRelease'
@@ -1601,6 +1646,8 @@ definitions:
         type: string
       task:
         $ref: '#/definitions/upgrader.Task'
+      verified:
+        type: boolean
     type: object
   api.capturePage:
     properties:
@@ -2356,6 +2403,11 @@ definitions:
         type: array
       total:
         type: integer
+    type: object
+  api.upgradeCheckInput:
+    properties:
+      policy:
+        $ref: '#/definitions/upgrader.Policy'
     type: object
   api.upgradeDeviceInput:
     properties:
@@ -3260,9 +3312,254 @@ definitions:
       webrtc:
         type: string
     type: object
+  upgrader.Activity:
+    properties:
+      downloads:
+        type: integer
+      evidence:
+        type: integer
+      known:
+        type: boolean
+      previews:
+        type: integer
+      recordings:
+        type: integer
+      streams:
+        type: integer
+      voice:
+        type: integer
+    type: object
+  upgrader.Download:
+    properties:
+      bytes:
+        format: int64
+        type: integer
+      digest:
+        type: string
+      id:
+        type: string
+      message:
+        type: string
+      phase:
+        type: string
+      size:
+        format: int64
+        type: integer
+      version:
+        type: string
+    type: object
+  upgrader.DownloadInput:
+    properties:
+      id:
+        type: string
+      purpose:
+        type: string
+    type: object
+  upgrader.Environment:
+    properties:
+      agent_state:
+        type: string
+      agent_version:
+        type: string
+      architecture:
+        type: string
+      blocked_reasons:
+        additionalProperties:
+          items:
+            type: string
+          type: array
+        type: object
+      build:
+        type: string
+      capabilities:
+        additionalProperties:
+          type: boolean
+        type: object
+      check_error:
+        type: string
+      credential_configured:
+        type: boolean
+      database:
+        type: string
+      downloads:
+        items:
+          $ref: '#/definitions/upgrader.Download'
+        type: array
+      history:
+        items:
+          $ref: '#/definitions/upgrader.Task'
+        type: array
+      last_checked_at:
+        type: string
+      mode:
+        type: string
+      next_window:
+        type: string
+      notifications:
+        items:
+          $ref: '#/definitions/upgrader.Notification'
+        type: array
+      os:
+        type: string
+      policy:
+        $ref: '#/definitions/upgrader.Policy'
+      required_schema:
+        type: string
+      schema:
+        type: string
+      updates:
+        items:
+          $ref: '#/definitions/upgrader.Update'
+        type: array
+      version:
+        type: string
+    type: object
+  upgrader.Installation:
+    properties:
+      package_id:
+        type: string
+      preflight_id:
+        type: string
+      replaces_version:
+        type: string
+    type: object
+  upgrader.Notice:
+    properties:
+      channel:
+        type: string
+      checking:
+        type: boolean
+      show:
+        type: boolean
+      version:
+        type: string
+    type: object
+  upgrader.NoticeAction:
+    properties:
+      action:
+        enum:
+        - claim
+        - ignore
+        type: string
+      version:
+        type: string
+    type: object
+  upgrader.Notification:
+    properties:
+      message:
+        type: string
+      time:
+        type: string
+    type: object
+  upgrader.Policy:
+    properties:
+      actor:
+        type: string
+      auto_check:
+        type: boolean
+      auto_download:
+        type: boolean
+      auto_install:
+        type: boolean
+      channel:
+        type: string
+      check_on_login:
+        type: boolean
+      check_on_startup:
+        type: boolean
+      check_schedule:
+        description: 未指定计划的旧策略仍由 AutoCheck 控制每日检查，保持旧维护计划的序列化摘要。
+        type: string
+      check_time:
+        type: string
+      check_weekday:
+        type: integer
+      end:
+        type: string
+      interval_minutes:
+        type: integer
+      notify:
+        type: boolean
+      root:
+        type: string
+      source:
+        type: string
+      start:
+        type: string
+      updated_at:
+        type: string
+      version:
+        type: integer
+      zone:
+        type: string
+    type: object
+  upgrader.Preflight:
+    properties:
+      activity:
+        $ref: '#/definitions/upgrader.Activity'
+      architecture:
+        type: string
+      backup:
+        type: string
+      blocked_reasons:
+        items:
+          type: string
+        type: array
+      build:
+        type: string
+      database:
+        type: string
+      expires_at:
+        type: string
+      impact:
+        type: string
+      mode:
+        type: string
+      os:
+        type: string
+      package_id:
+        type: string
+      preflight_id:
+        type: string
+      required_schema:
+        type: string
+      schema:
+        type: string
+      target_version:
+        type: string
+      version:
+        type: string
+    type: object
+  upgrader.Site:
+    properties:
+      config:
+        type: string
+      database:
+        type: string
+      dependencies:
+        type: string
+      env:
+        type: string
+      image:
+        type: string
+      reference:
+        type: string
+      schema:
+        type: string
+    type: object
   upgrader.Task:
     properties:
+      activity:
+        $ref: '#/definitions/upgrader.Activity'
+      actor:
+        type: string
       backup:
+        type: string
+      before:
+        $ref: '#/definitions/upgrader.Site'
+      build:
+        type: string
+      deployment_hash:
         type: string
       events:
         items:
@@ -3270,23 +3567,45 @@ definitions:
         type: array
       id:
         type: string
+      key_hash:
+        type: string
       message:
         type: string
       package_id:
         type: string
       phase:
         type: string
+      policy_version:
+        type: integer
+      previous_build:
+        type: string
       previous_image:
         type: string
       previous_version:
         type: string
+      request_hash:
+        type: string
+      resolution:
+        type: string
+      resolved_by:
+        type: string
+      schema:
+        type: string
+      sha256:
+        type: string
+      source:
+        type: string
       started_at:
+        type: string
+      target_env:
         type: string
       target_image:
         type: string
       updated_at:
         type: string
       version:
+        type: string
+      window:
         type: string
     type: object
   upgrader.TaskEvent:
@@ -3296,6 +3615,53 @@ definitions:
       phase:
         type: string
       time:
+        type: string
+    type: object
+  upgrader.TaskPage:
+    properties:
+      items:
+        items:
+          $ref: '#/definitions/upgrader.Task'
+        type: array
+      total:
+        type: integer
+    type: object
+  upgrader.Update:
+    properties:
+      architecture:
+        type: string
+      artifact_type:
+        type: string
+      blocked_reason:
+        type: string
+      from_versions:
+        items:
+          type: string
+        type: array
+      grade:
+        type: string
+      id:
+        type: string
+      impact:
+        type: string
+      notes:
+        type: string
+      os:
+        type: string
+      path:
+        type: string
+      published_at:
+        type: string
+      purpose:
+        type: string
+      schema_to:
+        type: string
+      sha256:
+        type: string
+      size:
+        format: int64
+        type: integer
+      version:
         type: string
     type: object
 info:
@@ -3354,11 +3720,83 @@ paths:
       summary: 旧升级入口已停用
       tags:
       - System
+  /app/upgrade/check:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 可选策略
+        in: body
+        name: body
+        schema:
+          $ref: '#/definitions/api.upgradeCheckInput'
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties:
+              type: boolean
+            type: object
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 检查并验证通道索引，传入草稿策略时仅测试连接
+      tags:
+      - System
+  /app/upgrade/download:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 发布文件编号与用途
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/upgrader.DownloadInput'
+      produces:
+      - application/json
+      - application/octet-stream
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: file
+        "202":
+          description: Accepted
+          schema:
+            $ref: '#/definitions/upgrader.Download'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 下载已签名索引中的手动文件或创建代理下载任务
+      tags:
+      - System
+  /app/upgrade/environment:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/upgrader.Environment'
+      security:
+      - BearerAuth: []
+      summary: 读取现场环境、更新能力和上次检查结果，不访问外部更新源
+      tags:
+      - System
   /app/upgrade/install:
     post:
       consumes:
       - application/json
-      description: 仅本平台管理员。备份配置与数据库后安装兼容镜像，健康检查失败自动回滚。用状态接口轮询，任务在重启后保留。
+      description: 缺少结构证明时返回 409，需使用预检及确认接口。
       parameters:
       - description: 已上传的发布包编号
         in: body
@@ -3403,7 +3841,77 @@ paths:
             $ref: '#/definitions/api.SwaggerErrorResponse'
       security:
       - BearerAuth: []
-      summary: 创建异步安装任务
+      summary: 旧版安装兼容入口
+      tags:
+      - System
+  /app/upgrade/installations:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 本次请求标识
+        in: header
+        name: Idempotency-Key
+        required: true
+        type: string
+      - description: 已确认的发布包和预检凭据
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/upgrader.Installation'
+      responses:
+        "202":
+          description: Accepted
+          schema:
+            $ref: '#/definitions/upgrader.Task'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 确认并幂等受理安装
+      tags:
+      - System
+  /app/upgrade/notice:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/upgrader.Notice'
+      security:
+      - BearerAuth: []
+      summary: 仅读取已验签的可用更新提示
+      tags:
+      - System
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: claim 领取，ignore 忽略指定版本
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/upgrader.NoticeAction'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/upgrader.Notice'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 领取登录提醒或忽略指定版本
       tags:
       - System
   /app/upgrade/packages:
@@ -3423,6 +3931,10 @@ paths:
       produces:
       - application/json
       responses:
+        "200":
+          description: 已存在相同发布包
+          schema:
+            $ref: '#/definitions/api.UpgradeRelease'
         "201":
           description: 发布包已保存
           schema:
@@ -3464,6 +3976,67 @@ paths:
       summary: 上传并校验签名发布包
       tags:
       - System
+  /app/upgrade/policy:
+    get:
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/upgrader.Policy'
+      security:
+      - BearerAuth: []
+      summary: 读取更新策略
+      tags:
+      - System
+    put:
+      consumes:
+      - application/json
+      parameters:
+      - description: 含当前策略版本
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/upgrader.Policy'
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/upgrader.Policy'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 更新策略并使旧版授权失效
+      tags:
+      - System
+  /app/upgrade/preflight:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 发布包编号
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.UpgradeInstallInput'
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/upgrader.Preflight'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 对发布包执行只读预检
+      tags:
+      - System
   /app/upgrade/status:
     get:
       description: '仅接受本平台管理员 Authorization: Bearer JWT。'
@@ -3489,6 +4062,65 @@ paths:
       security:
       - BearerAuth: []
       summary: 读取签名发布库和最近升级任务
+      tags:
+      - System
+  /app/upgrade/tasks:
+    get:
+      parameters:
+      - description: 原安装请求标识
+        in: header
+        name: Idempotency-Key
+        type: string
+      - description: 页码
+        in: query
+        name: page
+        type: integer
+      - description: 每页条数
+        in: query
+        name: size
+        type: integer
+      - description: 开始时间 RFC3339
+        in: query
+        name: from
+        type: string
+      - description: 截止时间 RFC3339，不包含
+        in: query
+        name: to
+        type: string
+      - description: 执行结果
+        in: query
+        name: phase
+        type: string
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/upgrader.TaskPage'
+      security:
+      - BearerAuth: []
+      summary: 查询安装历史或按本管理员的请求标识找回任务
+      tags:
+      - System
+  /app/upgrade/tasks/{id}:
+    get:
+      parameters:
+      - description: 任务编号
+        in: path
+        name: id
+        required: true
+        type: string
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/upgrader.Task'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 读取安装或下载任务详情，下载编号以 d- 开头
       tags:
       - System
   /app/version/check:

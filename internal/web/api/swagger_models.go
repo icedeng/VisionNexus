@@ -582,11 +582,16 @@ type SwaggerGBAppendixA4SnapshotOutput struct {
 
 // UpgradeRelease 复用升级代理返回的发布包清单。
 type UpgradeRelease struct {
-	upgrader.Release
+	upgrader.CatalogItem
 }
 
 // UpgradeStatus 对应升级代理的 /status 响应。
 type UpgradeStatus struct {
+	AgentVersion   string           `json:"agent_version"`
+	Verified       bool             `json:"verified"`
+	Mode           string           `json:"mode"`
+	OS             string           `json:"os"`
+	Architecture   string           `json:"architecture"`
 	Available      bool             `json:"available"`
 	Source         string           `json:"source"`
 	MaxUploadBytes int64            `json:"max_upload_bytes" format:"int64"`
