@@ -2,12 +2,13 @@
 import ListPagination from "../components/ListPagination.vue";
 import { DEFAULT_PAGE_SIZE } from "../utils/pagination";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { useRoute } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import {
   ChevronLeft,
   ChevronRight,
   Download,
   Film,
+  Info,
   LoaderCircle,
   Play,
   RefreshCcw,
@@ -20,6 +21,7 @@ import type { ApiRecording, MonthlyStats, TimelineRange } from "../types/api";
 import { formatBytes, formatDate, formatDuration } from "../utils/format";
 import {
   calendarCells,
+  eventSegments,
   localDateInput,
   recordingDateRange,
   recordingTime,
@@ -30,7 +32,7 @@ import ModalDialog from "../components/ModalDialog.vue";
 import StreamPlayer from "../components/StreamPlayer.vue";
 
 const ui = useUiStore();
-const route = useRoute();
+const route = useRoute(), router = useRouter();
 const query = ref("");
 const channelFilter = ref(
   typeof route.query.channel === "string" && route.query.channel
@@ -48,8 +50,26 @@ const loadError = ref(""),
   monthError = ref(""),
   timelineError = ref("");
 const recordings = ref<ApiRecording[]>([]);
+const recordingEnabled = ref<boolean>();
 const channelNames = ref<Record<string, string>>({});
 const timeline = ref<TimelineRange[]>([]);
+const eventAnchor = ref<{ id: string; time: number; date: string; channel: string }>();
+const segments = computed(() => eventAnchor.value ? eventSegments(timeline.value, eventAnchor.value.time) : { match: undefined, before: undefined, after: undefined });
+const eventPosition = computed(() => {
+  if (!eventAnchor.value) return "0%";
+  const { start_ms, end_ms } = recordingDateRange(eventAnchor.value.date);
+  return `${100 * (eventAnchor.value.time - start_ms) / (end_ms - start_ms)}%`;
+});
+let locatingEvent = typeof route.query.event === "string";
+watch([channelFilter, selectedDate, scope], () => {
+  const anchor = eventAnchor.value;
+  if (!locatingEvent && !anchor) return;
+  if (anchor && scope.value === "day" && anchor.channel === channelFilter.value && anchor.date === selectedDate.value) return;
+  locatingEvent = false;
+  eventAnchor.value = undefined;
+  void router.replace({ query: { channel: channelFilter.value === "all" ? undefined : channelFilter.value,
+    date: scope.value === "day" ? selectedDate.value : undefined } });
+});
 const monthly = ref<MonthlyStats | null>(null);
 const total = ref(0),
   page = ref(1);
@@ -76,10 +96,10 @@ const contextLabel = computed(() =>
 );
 const resultLabel = computed(() =>
   scope.value === "all"
-    ? "最新录像 · 全部日期"
+    ? "最新平台录像 · 全部日期"
     : scope.value === "month"
-    ? `${selectedMonth.value} · 整月录像`
-    : `${selectedDate.value} · 当天录像`
+    ? `${selectedMonth.value} · 整月平台录像`
+    : `${selectedDate.value} · 当天平台录像`
 );
 const cells = computed(() => calendarCells(selectedMonth.value));
 const recordDays = computed(
@@ -188,6 +208,7 @@ async function loadMonth() {
     const { data } = await api.monthly({
       year,
       month,
+      time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       cid: channelFilter.value === "all" ? undefined : channelFilter.value,
     });
     if (sequence === monthSequence) monthly.value = data;
@@ -232,6 +253,7 @@ async function load(requestedPage = 1) {
       ...range.value,
     });
     if (sequence !== loadSequence) return;
+    recordingEnabled.value = data.recording_enabled;
     const next = data.items || [];
     recordings.value = next;
     total.value = data.total ?? next.length;
@@ -240,8 +262,8 @@ async function load(requestedPage = 1) {
       channelFilter.value === "all" ? undefined : channelFilter.value
     );
     // 默认展示所有日期的最新结果，月历自动定位到最新录像所在月。
-    if (requestedPage === 1 && scope.value === "all" && next[0]?.started_at) {
-      const time = recordingTime(next[0].started_at);
+    if (requestedPage === 1 && scope.value === "all" && next[0]) {
+      const time = next[0].start_ms ?? recordingTime(next[0].started_at);
       if (Number.isFinite(time))
         selectedMonth.value = localDateInput(new Date(time)).slice(0, 7);
     }
@@ -259,7 +281,7 @@ function refresh() {
 }
 function timelineStyle(item: TimelineRange) {
   const { start_ms, end_ms } = recordingDateRange(selectedDate.value);
-  const duration = end_ms - start_ms + 1;
+  const duration = end_ms - start_ms;
   return {
     left: `${Math.max(0, ((item.start_ms - start_ms) / duration) * 100)}%`,
     width: `${Math.max(
@@ -317,7 +339,8 @@ async function playDay() {
       .filter(playable)
       .sort(
         (a, b) =>
-          recordingTime(a.started_at) - recordingTime(b.started_at) ||
+          (a.start_ms ?? recordingTime(a.started_at)) -
+            (b.start_ms ?? recordingTime(b.started_at)) ||
           a.id - b.id
       );
     if (!items.length) return ui.toast("当前日期没有可播放的录像片段");
@@ -405,12 +428,19 @@ onMounted(async () => {
     selectDay(dateQuery);
   else if (typeof route.query.event === "string") {
     try {
-      const { data } = await api.event(route.query.event);
-      if (disposed) return;
+      const id = route.query.event;
+      const { data } = await api.event(id);
+      if (disposed || !locatingEvent) return;
       const time = recordingTime(data.started_at || data.created_at);
-      if (Number.isFinite(time)) selectDay(localDateInput(new Date(time)));
+      if (!Number.isFinite(time) || !data.cid || data.cid !== channelFilter.value || String(data.id) !== id) {
+        ui.toast("事件时间或通道不匹配，无法定位录像");
+      } else {
+        const date = localDateInput(new Date(time));
+        eventAnchor.value = { id, time, date, channel: data.cid };
+        selectDay(date);
+      }
     } catch {
-      ui.toast("事件日期读取失败，已显示该通道最新录像");
+      if (!disposed && locatingEvent) ui.toast("事件日期读取失败，已显示该通道最新录像");
     }
   }
   if (scope.value === "all") await load();
@@ -431,7 +461,8 @@ onBeforeUnmount(() => {
       <div>
         <h1 class="page-title">录像中心</h1>
         <p class="page-desc">
-          先查看最新录像，或从月历中选择有录像的日期。点击片段即可打开弹窗回放。
+          这里仅展示平台保存的录像。摄像机 SD 卡和 NVR 录像需单独查询。<br />
+          国标设备请前往「通道详情 → 录像与回看 → 设备本地录像」，ONVIF 设备请前往「设备详情 → 设备录像」。
         </p>
       </div>
       <div class="head-actions">
@@ -441,6 +472,10 @@ onBeforeUnmount(() => {
         </button>
       </div>
     </header>
+    <div v-if="recordingEnabled === false" class="recording-notice" role="status">
+      <Info :size="16" aria-hidden="true" />
+      <span>平台录制已关闭，不影响已有录像回放和设备本地录像查询。</span>
+    </div>
     <div class="recording-workspace">
       <aside class="card recording-filter" aria-label="录像筛选">
         <div class="recording-filter-section">
@@ -530,7 +565,7 @@ onBeforeUnmount(() => {
             v-if="!monthLoading && !monthError && !recordDays.size"
             class="form-help"
           >
-            本月没有录像，可切换月份或查看最新录像。
+            本月没有平台录像，可切换月份或查看最新录像。
           </p>
         </div>
       </aside>
@@ -579,6 +614,7 @@ onBeforeUnmount(() => {
                 :key="item.id"
                 :style="timelineStyle(item)"
                 :class="{
+                  matched: item.id === segments.match?.id,
                   event: item.object_count,
                   unavailable: item.delete_flag,
                 }"
@@ -589,10 +625,20 @@ onBeforeUnmount(() => {
                 :aria-label="`播放 ${formatDate(item.start_ms)} 的录像`"
                 @click="playTimeline(item)"
               />
+              <i v-if="eventAnchor" class="event-marker" :style="{ left: eventPosition }" aria-hidden="true" />
+            </div>
+            <div v-if="eventAnchor && !timelineLoading" class="button-row" role="status">
+              <strong>事件 #{{ eventAnchor.id }} · {{ formatDate(eventAnchor.time) }}</strong>
+              <button v-if="segments.match" class="btn btn-primary btn-sm" @click="playTimeline(segments.match)">播放对应片段</button>
+              <template v-else>
+                <span>当天没有覆盖事件时刻的可用录像</span>
+                <button v-if="segments.before" class="btn btn-sm" @click="playTimeline(segments.before)">前一段 · {{ formatDate(segments.before.end_ms) }} 结束</button>
+                <button v-if="segments.after" class="btn btn-sm" @click="playTimeline(segments.after)">后一段 · {{ formatDate(segments.after.start_ms) }} 开始</button>
+              </template>
             </div>
             <p v-if="timelineLoading" class="form-help">正在加载时间轴…</p>
             <p v-else-if="!timeline.length" class="form-help">
-              该通道当天没有录像，可选择月历中有标记的日期。
+              该通道当天没有平台录像，可选择月历中有标记的日期。
             </p>
           </div>
         </section>
@@ -603,8 +649,8 @@ onBeforeUnmount(() => {
               <p class="card-sub">
                 {{ contextLabel }} ·
                 {{ loading ? "正在检索…" : `共 ${total} 条，按开始时间倒序`
-                }}<span v-if="route.query.event">
-                  · 关联事件 #{{ route.query.event }}</span
+                }}<span v-if="eventAnchor">
+                  · 关联事件 #{{ eventAnchor.id }}</span
                 >
               </p>
             </div>
@@ -649,7 +695,7 @@ onBeforeUnmount(() => {
                   v-for="record in filtered"
                   :key="record.id"
                   :class="{
-                    'recording-row-active': playerRecord?.id === record.id,
+                    'recording-row-active': playerRecord?.id === record.id || segments.match?.id === record.id,
                   }"
                 >
                   <td data-label="通道 / 录像">
@@ -671,8 +717,8 @@ onBeforeUnmount(() => {
                   </td>
                   <td data-label="录像时间">
                     <div class="recording-time-cell">
-                      <span>{{ formatDate(record.started_at) }}</span
-                      ><small>至 {{ formatDate(record.ended_at) }}</small>
+                      <span>{{ formatDate(record.start_ms ?? record.started_at) }}</span
+                      ><small>至 {{ formatDate(record.end_ms ?? record.ended_at) }}</small>
                     </div>
                   </td>
                   <td data-label="时长 / 大小">
@@ -726,25 +772,22 @@ onBeforeUnmount(() => {
               v-else-if="!filtered.length && !loadError"
               class="empty-state empty-action"
             >
-              <Film /><strong>{{
-                query
-                  ? "本页没有符合搜索条件的录像"
-                  : scope === "all"
-                  ? "当前通道暂无录像"
-                  : "所选日期范围暂无录像"
-              }}</strong
-              ><span>{{
-                query
-                  ? "可以清除搜索，或翻页查看其他结果。"
-                  : scope === "all"
-                  ? "可切换通道，已生成的平台录像会出现在这里。"
-                  : "月历中的蓝色标记表示有录像，也可以返回最新录像查看。"
-              }}</span
-              ><button v-if="query" class="btn" @click="query = ''">
-                清除搜索</button
-              ><button v-else-if="scope !== 'all'" class="btn" @click="latest">
-                查看最新录像
-              </button>
+              <Film />
+              <template v-if="query">
+                <strong>本页没有符合搜索条件的录像</strong>
+                <span>可以清除搜索，或翻页查看其他结果。</span>
+                <button class="btn" @click="query = ''">清除搜索</button>
+              </template>
+              <template v-else-if="scope !== 'all'">
+                <strong>所选日期范围暂无平台录像</strong>
+                <span>可选择月历中有标记的日期，或返回最新录像查看。</span>
+                <button class="btn" @click="latest">查看最新录像</button>
+              </template>
+              <template v-else>
+                <strong>{{ channelFilter === 'all' ? '暂无平台录像' : '当前通道暂无平台录像' }}</strong>
+                <span v-if="recordingEnabled === false">如需录制新片段，请联系管理员开启平台录制。</span>
+                <span v-else>开启通道云端录制后，已完成的录像片段会显示在这里。</span>
+              </template>
             </div>
           </div>
           <ListPagination v-model:size="pageSize" label="录像列表分页" :page="page" :total="total" :disabled="loading" @change="load" />
@@ -758,7 +801,7 @@ onBeforeUnmount(() => {
       } · 录像回放`"
       :description="
         playerRecord
-          ? `REC-${playerRecord.id} · ${formatDate(playerRecord.started_at)}${
+          ? `REC-${playerRecord.id} · ${formatDate(playerRecord.start_ms ?? playerRecord.started_at)}${
               continuous
                 ? ` · 连续播放 ${queueIndex + 1} / ${queue.length}`
                 : ''
@@ -799,6 +842,22 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.recording-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 16px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--blue-soft);
+  color: var(--ink-strong);
+  font-size: 13px;
+}
+.recording-notice svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--blue);
+}
 .recording-workspace {
   display: grid;
   grid-template-columns: 276px minmax(0, 1fr);
@@ -1005,6 +1064,8 @@ onBeforeUnmount(() => {
   border-radius: 2px;
   cursor: pointer;
 }
+.recording-time-track .event-marker { position: absolute; inset-block: 0; z-index: 2; width: 3px; background: var(--red); pointer-events: none; }
+.recording-time-track button.matched { outline: 2px solid var(--blue); outline-offset: -2px; z-index: 1; }
 .recording-time-track button.event {
   background: var(--amber);
 }

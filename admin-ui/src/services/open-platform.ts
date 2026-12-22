@@ -1,5 +1,6 @@
 import { http } from './http'
 export interface OpenApp {
+ has_credential?: boolean;
  id: string; name: string; organization: string; owner: string; contact: string; purpose: string; status: string; expires_at: string | null;
  scopes: string[]; device_access_mode: 'all' | 'selected_devices'; device_ids: string[]; allowed_actions: string[]; allow_any_ip: boolean; cidrs: string[];
  qps: number; burst: number; live_limit: number; channel_limit: number; download_limit: number; snapshot_limit: number; subscription_limit: number; delivery_limit: number; revision: number;

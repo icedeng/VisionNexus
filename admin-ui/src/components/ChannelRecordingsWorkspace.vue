@@ -78,7 +78,8 @@ async function queryRemote(scope: 'month' | 'day') {
   const sequence = ++remoteSequence;
   remoteLoading.value = true; remoteError.value = ''; remoteQueried.value = true; remotePage.value = 1;
   try {
-    const { data } = await api.queryDeviceRecords(props.channel.id, { start_at: Math.floor(range.start_ms / 1000), end_at: Math.min(Math.floor(range.end_ms / 1000), Math.floor(Date.now() / 1000)), timeout: 15, type: 'all' });
+    // 设备目录仍按秒传递当天或当月的最后一秒。
+    const { data } = await api.queryDeviceRecords(props.channel.id, { start_at: Math.floor(range.start_ms / 1000), end_at: Math.min(Math.floor((range.end_ms - 1) / 1000), Math.floor(Date.now() / 1000)), timeout: 15, type: 'all' });
     if (sequence !== remoteSequence) return;
     remoteResult.value = data; remoteScope.value = scope === 'month' ? `${value} 整月` : value;
     const available = (data?.list || []).filter(day => day.items?.length).map(day => day.date).sort();
@@ -135,7 +136,7 @@ void loadCloud();
       <div v-if="cloudError" class="inline-resource-error" role="alert"><span>{{ cloudError }}</span><button class="btn btn-sm" @click="loadCloud">重试</button></div>
       <div v-else-if="cloudLoading" class="empty-state" role="status"><LoaderCircle class="animate-spin" />正在读取云端录像…</div>
       <div v-else-if="!cloudItems.length" class="empty-state"><Cloud /><strong>{{ cloudDate ? '当天没有云端录像' : '暂无云端录像' }}</strong><p>{{ cloudDate ? '可切换日期或查看全部日期。' : '开启云端录制后，完成的录像片段会显示在这里。' }}<template v-if="isGb && !cloudDate">设备存储中的录像请切换到「设备本地录像」。</template></p></div>
-      <div v-else class="table-wrap"><table class="data-table channel-records-table"><thead><tr><th>开始时间</th><th>结束时间</th><th>时长</th><th>大小</th><th class="text-right">操作</th></tr></thead><tbody><tr v-for="record in cloudItems" :key="record.id"><td data-label="开始时间">{{ formatDate(record.started_at) }}<small class="section-note"> · 节点 {{ record.media_server_id || '归属待确认' }}</small></td><td data-label="结束时间">{{ formatDate(record.ended_at) }}</td><td data-label="时长">{{ record.duration ? durationLabel(0, Math.round(record.duration)) : '—' }}</td><td data-label="大小">{{ formatBytes(record.size) }}</td><td data-label="操作"><div class="row-actions"><button class="btn btn-sm" :disabled="record.delete_flag || !record.path" @click="playCloud(record)"><Play />播放</button><a class="device-row-action" :href="api.recordingDownloadUrl(record.id)" download :aria-label="`下载 ${formatDate(record.started_at)} 的云端录像`" title="下载录像"><Download /></a></div></td></tr></tbody></table></div>
+      <div v-else class="table-wrap"><table class="data-table channel-records-table"><thead><tr><th>开始时间</th><th>结束时间</th><th>时长</th><th>大小</th><th class="text-right">操作</th></tr></thead><tbody><tr v-for="record in cloudItems" :key="record.id"><td data-label="开始时间">{{ formatDate(record.start_ms ?? record.started_at) }}<small class="section-note"> · 节点 {{ record.media_server_id || '归属待确认' }}</small></td><td data-label="结束时间">{{ formatDate(record.end_ms ?? record.ended_at) }}</td><td data-label="时长">{{ record.duration ? durationLabel(0, Math.round(record.duration)) : '—' }}</td><td data-label="大小">{{ formatBytes(record.size) }}</td><td data-label="操作"><div class="row-actions"><button class="btn btn-sm" :disabled="record.delete_flag || !record.path" @click="playCloud(record)"><Play />播放</button><a class="device-row-action" :href="api.recordingDownloadUrl(record.id)" download :aria-label="`下载 ${formatDate(record.start_ms ?? record.started_at)} 的云端录像`" title="下载录像"><Download /></a></div></td></tr></tbody></table></div>
       <ListPagination v-model:size="cloudPageSize" label="云端录像分页" :page="cloudPage" :total="cloudTotal" :disabled="cloudLoading" @change="cloudPaging" />
     </div>
 
@@ -168,7 +169,7 @@ void loadCloud();
       <details class="device-record-advanced"><summary>下载与高级回放<span>自定义时间范围、下载传输与会话状态</span></summary><div class="device-record-advanced-body"><slot name="advanced" /></div></details>
     </div>
 
-    <ModalDialog :open="Boolean(activeRecord)" :title="`${channel.name || channel.id} · 云端录像回放`" :description="activeRecord ? formatDate(activeRecord.started_at) : ''" size="wide" scroll-body @close="closeCloudPlayer">
+    <ModalDialog :open="Boolean(activeRecord)" :title="`${channel.name || channel.id} · 云端录像回放`" :description="activeRecord ? formatDate(activeRecord.start_ms ?? activeRecord.started_at) : ''" size="wide" scroll-body @close="closeCloudPlayer">
       <div class="media-player-stage"><StreamPlayer v-if="activeRecord" ref="cloudPlayer" :src="mediaUrl" :duration="activeRecord.duration || 0" :loading="mediaLoading" :error="mediaError" loading-text="正在读取云端录像…" @error="message => mediaError = message" @retry="playCloud(activeRecord)" /></div>
       <div class="media-player-foot"><p>支持暂停、拖动进度、倍速和全屏。</p><a v-if="activeRecord" class="btn btn-sm" :href="api.recordingDownloadUrl(activeRecord.id)" download><Download aria-hidden="true" />下载录像</a></div>
     </ModalDialog>

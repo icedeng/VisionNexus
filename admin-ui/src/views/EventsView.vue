@@ -9,7 +9,7 @@ import ModalDialog from '../components/ModalDialog.vue'
 import EventPolicyEditor from '../components/EventPolicyEditor.vue'
 import EventDetailDialog from '../features/events/EventDetailDialog.vue'
 import EventPreviewCard from '../features/events/EventPreviewCard.vue'
-import { alarmSummary, channelLabel, deviceLabel, eventTitle, evidenceLabel, isAlarm, sourceLabel, statusLabels } from '../features/events/format'
+import { alarmSummary, channelLabel, deviceLabel, eventTitle, evidenceLabel, sourceLabel, statusLabels } from '../features/events/format'
 import { api, errorMessage } from '../services/api'
 import type { ApiEvent, EventStatus } from '../types/api'
 import { formatDate } from '../utils/format'
@@ -17,6 +17,9 @@ import { useEventNoticesStore } from '../stores/event-notices'
 const route = useRoute(), router = useRouter()
 const eventNotices = useEventNoticesStore()
 type Presentation = 'cards' | 'table'
+const compact = window.matchMedia?.('(max-width: 900px)')
+const presentationKey = () => compact?.matches ? 'visionnexus.events.presentation.compact' : 'visionnexus.events.presentation'
+function restorePresentation() { presentation.value = readPresentation() }
 const presentation = ref<Presentation>(readPresentation())
 const view = ref('events'), query = ref(''), source = ref('all'), period = ref('all'), status = ref('pending')
 const device = ref('all'), channel = ref('all'), evidence = ref(''), policyDevice = ref('all')
@@ -34,12 +37,18 @@ const hasFilters = computed(() => Boolean(query.value || source.value !== 'all' 
 const refreshPaused = computed(() => Boolean(selected.value.length || selectedId.value || bulkItems.value.length))
 const canAutoRefresh = computed(() => autoRefresh.value && view.value === 'events' && pageVisible.value && !refreshPaused.value)
 function readPresentation(): Presentation {
- try { return window.localStorage.getItem('visionnexus.events.presentation') === 'table' ? 'table' : 'cards' }
+ try { return window.localStorage.getItem(presentationKey()) === 'table' ? 'table' : 'cards' }
  catch { return 'cards' }
 }
 function changePresentation(value: Presentation) {
  presentation.value = value
- try { window.localStorage.setItem('visionnexus.events.presentation', value) } catch { /* 存储不可用时仍允许切换视图。 */ }
+ try { window.localStorage.setItem(presentationKey(), value) } catch { /* 存储不可用时仍允许切换视图。 */ }
+}
+function closeEvent() {
+ if (route.query.event) {
+  const { event, ...query } = route.query
+  void router.replace({ query })
+ } else selectedId.value = 0
 }
 function selectEvent(id: number, checked: boolean) {
  selected.value = checked ? [...new Set([...selected.value, id])] : selected.value.filter(value => value !== id)
@@ -112,17 +121,19 @@ function restore() {
  evidence.value = ['image', 'video', 'failed'].includes(String(q.evidence)) ? String(q.evidence) : ''
  page.value = Math.max(1, Math.min(1000000, Math.trunc(Number(q.page)) || 1)); size.value = pageSizeFromQuery(q.size)
  policyDevice.value = String(q.policy_device || q.did || 'all')
- if (q.event && Number(q.event) > 0) selectedId.value = Number(q.event)
+ selectedId.value = Number(q.event) > 0 ? Number(q.event) : 0
  if (view.value === 'events') void load()
 }
 watch(() => route.query, restore, { immediate: true })
 watch(canAutoRefresh, active => { if (active) void load(true) })
 onMounted(() => {
+ compact?.addEventListener('change', restorePresentation)
  timer = window.setInterval(() => { void load(true) }, 30000)
  document.addEventListener('visibilitychange', refreshVisiblePage)
  window.addEventListener('focus', refreshVisiblePage)
 })
 onBeforeUnmount(() => {
+ compact?.removeEventListener('change', restorePresentation)
  ++loadSequence; window.clearInterval(timer)
  document.removeEventListener('visibilitychange', refreshVisiblePage)
  window.removeEventListener('focus', refreshVisiblePage)
@@ -150,7 +161,7 @@ onBeforeUnmount(() => {
       <button type="button" class="btn btn-sm" :class="{ active: presentation === 'table' }" :aria-pressed="presentation === 'table'" @click="changePresentation('table')"><Rows3 aria-hidden="true" />表格</button>
      </div>
     </div>
-    <div v-if="presentation === 'table'" class="table-wrap" :aria-busy="loading"><table class="data-table event-table"><thead><tr><th class="check-cell"><input type="checkbox" :checked="allSelected" :indeterminate="selected.length > 0 && !allSelected" :disabled="loading || !events.length" aria-label="选择本页全部事件" @change="selectAll(($event.target as HTMLInputElement).checked)"></th><th>发生时间</th><th>事件</th><th>设备 / 通道</th><th>现场证据</th><th>处理状态</th><th class="event-action-cell">操作</th></tr></thead><tbody v-if="!loading && !loadError"><tr v-for="item in events" :key="item.id" :class="{ 'event-row-selected': selected.includes(item.id) }"><td class="check-cell"><input v-model="selected" type="checkbox" :value="item.id" :aria-label="`选择 ${deviceLabel(item)} 的 ${eventTitle(item)}事件`"></td><td class="event-table-time">{{ formatDate(item.started_at || item.created_at) }}<small>事件 #{{ item.id }}<template v-if="(item.occurrence_count || 1) > 1"> · 连续 {{ item.occurrence_count }} 次</template></small></td><td><button class="event-title-link" @click="selectedId = item.id">{{ eventTitle(item) }}</button><small>{{ sourceLabel(item) }}<template v-if="alarmSummary(item)"> · {{ alarmSummary(item) }}</template></small></td><td class="event-device"><strong>{{ deviceLabel(item) }}</strong><span>{{ channelLabel(item) }}</span><small>{{ item.device_code || item.did || item.channel_code || item.cid }}</small></td><td><span v-if="item.historical" class="section-note">历史补报、现场取证不可用</span><span v-else-if="item.model === 'AccessGateway'" class="section-note">网关运行事件</span><div v-else class="event-evidence-status"><button v-if="item.image_path && !imageErrors.has(item.id)" class="event-thumb" :aria-label="`查看 ${deviceLabel(item)} 的报警抓拍`" @click="selectedId = item.id"><img :src="api.eventThumbnail(item.image_path)" loading="lazy" alt="" @error="imageErrors.add(item.id)"></button><div><span :class="{ 'evidence-failed': item.evidence?.snapshot_state === 'failed' }"><Camera />{{ item.image_path ? (imageErrors.has(item.id) ? '图片不可用' : '有抓拍') : evidenceLabel(item.evidence?.snapshot_state) }}</span><span :class="{ 'evidence-failed': item.evidence?.video_state === 'failed' }"><Clapperboard />{{ item.video_path ? '有视频片段' : evidenceLabel(item.evidence?.video_state) }}</span></div></div></td><td><span class="status" :class="item.status === 'resolved' ? 'online' : item.status === 'ignored' ? '' : 'pending'">{{ statusLabels[item.status] }}</span></td><td class="event-action-cell"><div class="event-row-actions"><button class="btn btn-sm" @click="selectedId = item.id">查看 / 处理</button><RouterLink v-if="item.cid" class="btn btn-sm" :to="`/live?channel=${encodeURIComponent(item.cid)}`"><Play aria-hidden="true" />实时画面</RouterLink></div></td></tr></tbody></table>
+    <div v-if="presentation === 'table'" class="table-wrap" :aria-busy="loading"><table class="data-table event-table"><thead><tr><th class="check-cell"><input type="checkbox" :checked="allSelected" :indeterminate="selected.length > 0 && !allSelected" :disabled="loading || !events.length" aria-label="选择本页全部事件" @change="selectAll(($event.target as HTMLInputElement).checked)"></th><th>发生时间</th><th>事件</th><th>设备 / 通道</th><th>现场证据</th><th>处理状态</th><th class="event-action-cell">操作</th></tr></thead><tbody v-if="!loading && !loadError"><tr v-for="item in events" :key="item.id" :class="{ 'event-row-selected': selected.includes(item.id) }"><td class="check-cell"><input v-model="selected" type="checkbox" :value="item.id" :aria-label="`选择 ${deviceLabel(item)} 的 ${eventTitle(item)}事件`"></td><td class="event-table-time">{{ formatDate(item.started_at || item.created_at) }}<small>事件 #{{ item.id }}<template v-if="(item.occurrence_count || 1) > 1"> · 连续 {{ item.occurrence_count }} 次</template></small></td><td><button class="event-title-link" @click="selectedId = item.id">{{ eventTitle(item) }}</button><small>{{ sourceLabel(item) }}<template v-if="alarmSummary(item)"> · {{ alarmSummary(item) }}</template></small></td><td class="event-device"><strong>{{ deviceLabel(item) }}</strong><span>{{ channelLabel(item) }}</span><small>{{ item.device_code || item.did || item.channel_code || item.cid }}</small></td><td><span v-if="item.historical" class="section-note">历史补报、现场取证不可用</span><span v-else-if="item.model === 'AccessGateway'" class="section-note">网关运行事件</span><div v-else class="event-evidence-status"><button v-if="item.image_path && !imageErrors.has(item.id)" class="event-thumb" :aria-label="`查看 ${deviceLabel(item)} 的报警抓拍`" @click="selectedId = item.id"><img :src="api.eventThumbnail(item.image_path)" loading="lazy" alt="" @error="imageErrors.add(item.id)"></button><div><span :class="{ 'evidence-failed': item.evidence?.snapshot_state === 'failed' }"><Camera />{{ item.image_path ? (imageErrors.has(item.id) ? '图片不可用' : '有抓拍') : evidenceLabel(item.evidence?.snapshot_state) }}</span><span :class="{ 'evidence-failed': item.evidence?.video_state === 'failed' }"><Clapperboard />{{ item.video_path ? '有视频片段' : evidenceLabel(item.evidence?.video_state) }}</span></div></div></td><td><span class="status" :class="item.status === 'resolved' ? 'online' : item.status === 'ignored' ? '' : 'pending'">{{ statusLabels[item.status] }}</span></td><td class="event-action-cell"><div class="event-row-actions"><button class="btn btn-sm" @click="selectedId = item.id">查看 / 处理</button><RouterLink v-if="item.cid && item.video_path?.trim()" class="btn btn-sm" :to="`/live?channel=${encodeURIComponent(item.cid)}`"><Play aria-hidden="true" />实时画面</RouterLink></div></td></tr></tbody></table>
     </div>
     <div v-else-if="!loading && !loadError && events.length" class="event-preview-grid" aria-label="事件卡片">
      <EventPreviewCard v-for="item in events" :key="item.id" :item="item" :selected="selected.includes(item.id)" :image-failed="imageErrors.has(item.id)" @open="selectedId = $event" @select="selectEvent" @image-error="imageErrors.add($event)" />
@@ -159,7 +170,7 @@ onBeforeUnmount(() => {
     <ListPagination v-model:size="size" label="事件分页" :page="page" :total="total" :disabled="loading" @change="navigate" />
    </section>
   </template>
-  <EventDetailDialog :event-id="selectedId" @close="selectedId = 0" @processed="load()" @policy="showPolicy"/>
+  <EventDetailDialog :event-id="selectedId" @close="closeEvent" @processed="load()" @policy="showPolicy"/>
   <ModalDialog :open="bulkItems.length > 0" title="批量处理事件" description="对所选事件应用相同处理结果和说明，并逐条保留操作记录。" @close="!bulkSaving && (bulkItems = [])"><form class="bulk-form" @submit.prevent="submitBatch"><p>已选 {{ bulkItems.length }} 条事件。若其中有事件已被他人更新，本次批量操作将全部取消。</p><label class="form-group"><span class="form-label">处理结果</span><select v-model="bulkStatus" class="select" :disabled="bulkSaving"><option v-if="bulkItems.every(isClosed)" value="pending">重新打开 · 待处理</option><template v-else><option value="processing">开始处理</option><option value="resolved">处理完成</option><option value="ignored">忽略事件</option></template></select></label><label class="form-group"><span class="form-label">处理说明 {{ bulkStatus === 'processing' ? '（选填）' : '（必填）' }}</span><textarea v-model="bulkNote" class="input" rows="4" maxlength="1000" :required="bulkStatus !== 'processing'" :disabled="bulkSaving" placeholder="填写核实情况、处置结果或忽略原因"/></label><div v-if="bulkError" class="warning-box" role="alert">{{ bulkError }}</div><div class="button-row"><button type="button" class="btn" :disabled="bulkSaving" @click="bulkItems = []">取消</button><button class="btn btn-primary" :disabled="bulkSaving"><LoaderCircle v-if="bulkSaving" class="animate-spin"/>{{ bulkSaving ? '正在提交…' : '保存处理结果' }}</button></div></form></ModalDialog>
  </main>
 </template>

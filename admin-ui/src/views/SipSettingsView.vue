@@ -1,7 +1,8 @@
 <script setup lang="ts">
+import { useLeaveGuard } from '../utils/leaveGuard'
 import GatewaySelector from "../features/access-gateway/components/GatewaySelector.vue";
 import MigrationPanel from "../features/access-gateway/components/MigrationPanel.vue";
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { RouterLink, useRoute } from "vue-router";
 import {
   Copy,
@@ -87,6 +88,9 @@ const saving = ref(false);
 const mediaSaving = ref(false);
 const mediaIdleSeconds = ref(180);
 
+const savedIdle = ref(180);
+const mediaDirty = computed(() => savedIdle.value !== mediaIdleSeconds.value);
+const invalidIdle = computed(() => !Number.isInteger(mediaIdleSeconds.value) || mediaIdleSeconds.value < 1 || mediaIdleSeconds.value > 86400);
 async function saveMedia() {
   if (!Number.isInteger(mediaIdleSeconds.value) || mediaIdleSeconds.value < 1 || mediaIdleSeconds.value > 86400) {
     ui.toast("请输入 1–86400 之间的整数秒数");
@@ -94,7 +98,9 @@ async function saveMedia() {
   }
   mediaSaving.value = true;
   try {
-    await api.updateMedia(mediaIdleSeconds.value);
+    const seconds = mediaIdleSeconds.value;
+    await api.updateMedia(seconds);
+    savedIdle.value = seconds;
     ui.toast("已保存，新的无人观看计时将使用此值");
   } catch (cause) {
     ui.toast(errorMessage(cause, "媒体设置保存失败"));
@@ -313,7 +319,34 @@ const directDownloadConfigValid = computed(() => {
     !directCIDRError.value
   );
 });
+const dirty = ref(false);
+const sipFields = [form, registerCertificateAuth, signalDigest, directDownload, passwordInput, signalDigestSeedInput, clearSignalDigestSeed,
+  deviceCertificatesInput, directDeviceAllowlistInput, directAllowedCIDRsInput, alarmReceivers, upstreams];
+watch(sipFields, () => { dirty.value = true; }, { deep: true, flush: "sync" });
+useLeaveGuard(() => dirty.value || mediaDirty.value);
+const scopes: Record<string, string> = { base: "监听需重启", security: "证书需重启", media: "独立保存", "annex-g": "只读", "direct-download": "即时生效", "alarm-receivers": "即时生效", upstreams: "即时生效" };
+const issues = computed(() => {
+  const errors: { section: string; id: string; message: string }[] = [];
+  if (loading.value || loadError.value) return errors;
+  if (!form.port || form.port < 1 || form.port > 65535 || !Number.isInteger(form.port)) errors.push({ section: "base", id: "form.port", message: "监听端口应为 1–65535 的整数" });
+  if (!/^\d{18,20}$/.test(form.id)) errors.push({ section: "base", id: "form.id", message: "服务 ID 需为 18–20 位数字" });
+  if (!form.domain.trim()) errors.push({ section: "base", id: "form.domain", message: "请输入域" });
+  if (!tlsConfigValid.value) errors.push({ section: "security", id: !form.tls_cert ? "form.tls_cert" : !form.tls_key ? "form.tls_key" : "form.tls_client_ca", message: "请补齐 TLS 证书路径" });
+  if (!certificateConfigValid.value) errors.push({ section: "security", id: !registerCertificateAuth.platform_cert ? "registerCertificateAuth.platform_cert" : !registerCertificateAuth.platform_key ? "registerCertificateAuth.platform_key" : "deviceCertificatesInput", message: "请检查注册证书和设备映射" });
+  if (!directDownloadConfigValid.value) errors.push({ section: "direct-download", id: directCIDRError.value ? "directAllowedCIDRsInput" : "directDeviceAllowlistInput", message: directCIDRError.value || "请检查 2014 下载白名单、地址和资源限制" });
+  return errors;
+});
+function locate() {
+  const input = document.getElementById(`sip-${issues.value[0]?.id}`);
+  const details = input?.closest("details");
+  if (details) details.open = true;
+  input?.focus();
+}
+function sectionErrors(id: string) {
+  return id === "media" ? Number(invalidIdle.value) : issues.value.filter(item => item.section === id).length;
+}
 let statusTimer: number | undefined;
+let statusSequence = 0;
 
 function durationSeconds(value?: number) {
   const duration = Number(value || 0);
@@ -577,15 +610,16 @@ function statusFor(name: string) {
 }
 
 async function loadCascadeStatuses() {
+  const sequence = ++statusSequence;
   statusLoading.value = true;
   statusError.value = "";
   try {
     const { data } = await api.cascadeStatuses();
-    cascadeStatuses.value = data.items || [];
+    if (sequence === statusSequence) cascadeStatuses.value = data.items || [];
   } catch (cause) {
-    statusError.value = errorMessage(cause, "级联状态加载失败");
+    if (sequence === statusSequence) statusError.value = errorMessage(cause, "级联状态加载失败");
   } finally {
-    statusLoading.value = false;
+    if (sequence === statusSequence) statusLoading.value = false;
   }
 }
 
@@ -593,7 +627,8 @@ async function focusRouteSection() {
   if (!route.hash) return;
   await nextTick();
   requestAnimationFrame(() => {
-    const target = document.getElementById(route.hash.slice(1));
+    const index = upstreams.value.findIndex(item => item.name === route.query.upstream);
+    const target = document.getElementById(route.hash === "#upstreams" && index >= 0 ? `upstream-${index}` : route.hash.slice(1));
     if (!target) return;
     if (!target.hasAttribute("tabindex")) target.setAttribute("tabindex", "-1");
     target.scrollIntoView({ block: "start" });
@@ -602,11 +637,12 @@ async function focusRouteSection() {
 }
 
 async function load() {
+  if ((dirty.value || mediaDirty.value) && !window.confirm("重新加载会丢弃尚未保存的修改，确定继续吗？")) return;
   loading.value = true;
   loadError.value = "";
   try {
     const { data } = await api.configInfo();
-    mediaIdleSeconds.value = data.media?.stream_none_reader_delay_seconds ?? 180;
+    savedIdle.value = mediaIdleSeconds.value = data.media?.stream_none_reader_delay_seconds ?? 180;
     const sip = data.sip || {};
     sipSecrets.value = data.sip_secrets || {};
     Object.assign(form, {
@@ -686,6 +722,7 @@ async function load() {
       editableUpstream(item, sipSecrets.value.upstreams?.[item.name]),
     );
     passwordInput.value = "";
+    dirty.value = false;
     await loadCascadeStatuses();
   } catch (cause) {
     loadError.value = errorMessage(cause, "SIP 配置加载失败");
@@ -696,6 +733,7 @@ async function load() {
 }
 
 async function save() {
+  if (issues.value.length) return locate();
   if (loadError.value) {
     ui.toast("SIP 配置尚未加载成功，请先重试加载再保存");
     return;
@@ -786,6 +824,7 @@ async function save() {
       item.clear_password = false;
       item.clear_signal_digest_seed = false;
     });
+    dirty.value = false;
     ui.toast("SIP 配置已保存；可热更新项已生效");
     await loadCascadeStatuses();
   } catch (cause) {
@@ -797,10 +836,13 @@ async function save() {
 
 onMounted(() => {
   void load();
-  statusTimer = window.setInterval(() => void loadCascadeStatuses(), 10_000);
+  statusTimer = window.setInterval(() => {
+    if (!document.hidden && !statusLoading.value && !loading.value && !saving.value) void loadCascadeStatuses();
+  }, 10_000);
 });
 
 onUnmounted(() => {
+  statusSequence++;
   if (statusTimer !== undefined) window.clearInterval(statusTimer);
 });
 </script>
@@ -814,7 +856,7 @@ onUnmounted(() => {
       </div>
       <div class="head-actions">
         <span class="status" :class="loadError ? 'offline' : 'online'">{{ form.port || "—" }} / TCP+UDP</span>
-        <button class="btn" :disabled="loading" @click="load">
+        <button class="btn" :disabled="loading || saving || mediaSaving" @click="load">
           <RefreshCcw :class="{ 'animate-spin': loading }" />刷新
         </button>
       </div>
@@ -832,10 +874,11 @@ onUnmounted(() => {
           :to="{ name: 'sip-settings', query: route.query, hash: `#${section.id}` }"
           :class="{ active: activeSection === section.id }"
           :aria-current-value="activeSection === section.id ? 'location' : 'false'"
-        ><component :is="section.icon" aria-hidden="true" />{{ section.label }}</RouterLink>
+        ><component :is="section.icon" aria-hidden="true" />{{ section.label }}<small v-if="sectionErrors(section.id)" class="field-error">{{ sectionErrors(section.id) }} 项错误</small><small v-else>{{ scopes[section.id] }}</small></RouterLink>
       </nav>
 
-      <form class="card form-section sip-settings-form" @submit.prevent="save">
+      <form hidden id="media-delay" @submit.prevent="saveMedia" />
+      <form class="card form-section sip-settings-form" :inert="saving || loading" @submit.prevent="save">
         <div id="base" class="sip-section-heading sip-section-target">
           <RadioTower aria-hidden="true" />
           <div class="sip-section-copy"><h2 class="sip-section-title">SIP 服务</h2><p class="sip-section-description">修改服务 ID、域或密码前请同步设备侧配置</p></div>
@@ -846,10 +889,10 @@ onUnmounted(() => {
 
         <div class="form-grid">
           <label class="form-group"><span class="form-label">对外宣告地址</span><input v-model.trim="form.host" class="input plain w-full mono" placeholder="为空时自动探测" /></label>
-          <label class="form-group"><span class="form-label">监听端口</span><input v-model.number="form.port" class="input plain w-full" type="number" min="1" max="65535" required /></label>
+          <label class="form-group"><span class="form-label">监听端口</span><input v-model.number="form.port" id="sip-form.port" class="input plain w-full" type="number" min="1" max="65535" required /></label>
           <label class="form-group"><span class="form-label">传输协议</span><input class="input plain w-full" value="TCP + UDP" disabled /></label>
-          <label class="form-group full"><span class="form-label">SIP 服务 ID</span><input v-model="form.id" class="input plain w-full mono" minlength="18" maxlength="20" required /></label>
-          <label class="form-group"><span class="form-label">域</span><input v-model="form.domain" class="input plain w-full mono" required /></label>
+          <label class="form-group full"><span class="form-label">SIP 服务 ID</span><input v-model="form.id" id="sip-form.id" class="input plain w-full mono" minlength="18" maxlength="20" required /></label>
+          <label class="form-group"><span class="form-label">域</span><input v-model="form.domain" id="sip-form.domain" class="input plain w-full mono" required /></label>
           <label class="form-group"><span class="form-label">新注册密码</span><input v-model="passwordInput" class="input plain w-full" type="password" autocomplete="new-password" placeholder="留空保留当前密码" /></label>
         </div>
 
@@ -860,9 +903,9 @@ onUnmounted(() => {
         <label class="toggle-row"><span><strong>启用 SIP-TLS</strong><small>需要同时配置证书与私钥</small></span><span class="switch"><input v-model="form.enable_tls" type="checkbox" /><span class="slider" /></span></label>
         <div v-if="form.enable_tls" class="form-grid mt-4">
           <label class="form-group"><span class="form-label">TLS 端口</span><input v-model.number="form.tls_port" class="input plain w-full" type="number" min="1" max="65535" /></label>
-          <label class="form-group"><span class="form-label">证书路径</span><input v-model.trim="form.tls_cert" class="input plain w-full mono" required :aria-invalid="!tlsConfigValid" /></label>
-          <label class="form-group"><span class="form-label">私钥路径</span><input v-model.trim="form.tls_key" class="input plain w-full mono" required :aria-invalid="!tlsConfigValid" /></label>
-          <label class="form-group"><span class="form-label">客户端 CA 路径</span><input v-model.trim="form.tls_client_ca" class="input plain w-full mono" placeholder="配置后校验客户端提交的证书" :required="form.tls_require_client_cert" :aria-invalid="!tlsConfigValid" /></label>
+          <label class="form-group"><span class="form-label">证书路径</span><input v-model.trim="form.tls_cert" id="sip-form.tls_cert" class="input plain w-full mono" required :aria-invalid="!tlsConfigValid" /></label>
+          <label class="form-group"><span class="form-label">私钥路径</span><input v-model.trim="form.tls_key" id="sip-form.tls_key" class="input plain w-full mono" required :aria-invalid="!tlsConfigValid" /></label>
+          <label class="form-group"><span class="form-label">客户端 CA 路径</span><input v-model.trim="form.tls_client_ca" id="sip-form.tls_client_ca" class="input plain w-full mono" placeholder="配置后校验客户端提交的证书" :required="form.tls_require_client_cert" :aria-invalid="!tlsConfigValid" /></label>
           <label class="toggle-row full"><span><strong>强制客户端证书</strong><small>拒绝未提交或证书不受客户端 CA 信任的 TLS 连接</small></span><span class="switch"><input v-model="form.tls_require_client_cert" type="checkbox" /><span class="slider" /></span></label>
           <p v-if="!tlsConfigValid" class="field-error full" role="alert">启用 SIP-TLS 时必须配置证书与私钥；强制客户端证书时还必须配置客户端 CA。</p>
         </div>
@@ -897,11 +940,11 @@ onUnmounted(() => {
             <label class="toggle-row"><span><strong>接受数字证书注册</strong><small>接受 Capability / Asymmetric REGISTER 认证</small></span><span class="switch"><input v-model="registerCertificateAuth.enabled" type="checkbox" /><span class="slider" /></span></label>
             <label class="toggle-row"><span><strong>强制证书注册</strong><small>拒绝回退到普通 Digest 注册；设置后隐式启用</small></span><span class="switch"><input v-model="registerCertificateAuth.required" type="checkbox" /><span class="slider" /></span></label>
             <div class="form-grid mt-4">
-              <label class="form-group"><span class="form-label">平台 X.509 证书</span><input v-model.trim="registerCertificateAuth.platform_cert" class="input plain w-full mono" :required="registerCertificateAuth.enabled || registerCertificateAuth.required" /></label>
-              <label class="form-group"><span class="form-label">平台 RSA 私钥</span><input v-model.trim="registerCertificateAuth.platform_key" class="input plain w-full mono" :required="registerCertificateAuth.enabled || registerCertificateAuth.required" /></label>
+              <label class="form-group"><span class="form-label">平台 X.509 证书</span><input v-model.trim="registerCertificateAuth.platform_cert" id="sip-registerCertificateAuth.platform_cert" class="input plain w-full mono" :required="registerCertificateAuth.enabled || registerCertificateAuth.required" /></label>
+              <label class="form-group"><span class="form-label">平台 RSA 私钥</span><input v-model.trim="registerCertificateAuth.platform_key" id="sip-registerCertificateAuth.platform_key" class="input plain w-full mono" :required="registerCertificateAuth.enabled || registerCertificateAuth.required" /></label>
               <label class="form-group"><span class="form-label">设备 CA</span><input v-model.trim="registerCertificateAuth.device_ca" class="input plain w-full mono" placeholder="留空时固定信任设备证书映射" /></label>
               <label class="form-group"><span class="form-label">证书撤销列表 CRL</span><input v-model.trim="registerCertificateAuth.crl" class="input plain w-full mono" :required="Boolean(registerCertificateAuth.crl && !registerCertificateAuth.device_ca)" /></label>
-              <label class="form-group full"><span class="form-label">设备证书映射</span><textarea v-model="deviceCertificatesInput" class="input plain w-full cascade-textarea mono" :required="registerCertificateAuth.enabled || registerCertificateAuth.required" placeholder="每行一条：20 位设备 ID=/absolute/path/device.pem" /><span class="form-help">设备 ID 与证书必须一一绑定；启用时至少配置一条。</span></label>
+              <label class="form-group full"><span class="form-label">设备证书映射</span><textarea v-model="deviceCertificatesInput" id="sip-deviceCertificatesInput" class="input plain w-full cascade-textarea mono" :required="registerCertificateAuth.enabled || registerCertificateAuth.required" placeholder="每行一条：20 位设备 ID=/absolute/path/device.pem" /><span class="form-help">设备 ID 与证书必须一一绑定；启用时至少配置一条。</span></label>
               <p v-if="!certificateConfigValid" class="field-error full" role="alert">请补齐平台证书、私钥和有效设备证书映射；使用 CRL 时还必须配置设备 CA。</p>
             </div>
           </div>
@@ -937,9 +980,11 @@ onUnmounted(() => {
             <SquareStack aria-hidden="true" />
             <div class="sip-section-copy"><h2 class="sip-section-title">无人观看自动断流</h2><p class="sip-section-description">关闭视频后等待指定时间，自动停止设备推流并释放媒体端口。手动录像期间保持推流。</p></div>
           </div>
-          <label class="form-group"><span class="form-label">等待时间（秒）</span><input v-model.number="mediaIdleSeconds" class="input plain w-full" type="number" min="1" max="86400" step="1" required /></label>
+          <label class="form-group"><span class="form-label">等待时间（秒）</span><input v-model.number="mediaIdleSeconds" form="media-delay" :aria-invalid="invalidIdle" :disabled="mediaSaving" class="input plain w-full" type="number" min="1" max="86400" step="1" required /></label>
           <p class="card-sub mt-2">默认 180 秒。保存后用于新一轮无人观看计时；已开始的计时仍使用原值。</p>
-          <button class="btn btn-primary mt-4" type="button" :disabled="loading || Boolean(loadError) || mediaSaving || saving" @click="saveMedia"><LoaderCircle v-if="mediaSaving" class="animate-spin" /><Save v-else />保存断流设置</button>
+          <p v-if="invalidIdle" class="field-error" role="alert">等待时间应为 1–86400 之间的整数秒。</p>
+          <p v-else-if="mediaDirty" role="status">断流时间尚未独立保存</p>
+          <button class="btn btn-primary mt-4" type="button" :disabled="invalidIdle || loading || Boolean(loadError) || mediaSaving || saving" @click="saveMedia"><LoaderCircle v-if="mediaSaving" class="animate-spin" /><Save v-else />保存断流设置</button>
         </section>
 
         <div id="direct-download" class="sip-section-heading sip-section-target">
@@ -953,7 +998,7 @@ onUnmounted(() => {
           <div class="warning-box mb-4"><ShieldAlert /><span>启用前应确认设备地址、端口暴露和网络隔离。非 2014 设备继续使用 RTP 下载链路；真实设备与上级平台互通仍需上线验收。</span></div>
           <div class="form-grid">
             <div class="form-subheading full"><strong>共享安全与资源边界</strong><span>两条裸 TCP 链路共用并发额度和地址策略</span></div>
-            <label class="form-group full"><span class="form-label">允许设备 ID</span><textarea v-model="directDeviceAllowlistInput" class="input plain w-full cascade-textarea mono" required placeholder="每行一个 20 位设备国标编码" /></label>
+            <label class="form-group full"><span class="form-label">允许设备 ID</span><textarea v-model="directDeviceAllowlistInput" id="sip-directDeviceAllowlistInput" class="input plain w-full cascade-textarea mono" required placeholder="每行一个 20 位设备国标编码" /></label>
             <label class="form-group"><span class="form-label">SDP 占位端口</span><input v-model.number="directDownload.offer_port" class="input plain w-full" type="number" min="1" max="65535" required /></label>
             <label class="form-group"><span class="form-label">单文件上限（MB）</span><input v-model.number="directDownload.max_file_size_mb" class="input plain w-full" type="number" min="1" required /></label>
             <label class="form-group"><span class="form-label">全局并发</span><input v-model.number="directDownload.global_concurrency" class="input plain w-full" type="number" min="1" max="128" required /></label>
@@ -963,7 +1008,7 @@ onUnmounted(() => {
             <label class="form-group"><span class="form-label">空闲超时（秒）</span><input v-model.number="directDownload.idle_timeout_seconds" class="input plain w-full" type="number" min="1" required /></label>
             <label class="form-group"><span class="form-label">总超时（秒）</span><input v-model.number="directDownload.total_timeout_seconds" class="input plain w-full" type="number" min="1" required /></label>
             <label class="toggle-row full"><span><strong>允许 SDP 地址与注册地址不一致</strong><small>仅在设备媒体与信令分离部署时开启，并同时配置允许网段</small></span><span class="switch"><input v-model="directDownload.allow_address_mismatch" type="checkbox" /><span class="slider" /></span></label>
-            <label v-if="directDownload.allow_address_mismatch" class="form-group full"><span class="form-label">允许设备媒体地址 CIDR</span><textarea v-model="directAllowedCIDRsInput" class="input plain w-full cascade-textarea mono" required placeholder="每行一个 CIDR，例如 192.0.2.0/24" :aria-invalid="Boolean(directCIDRError)" aria-describedby="direct-cidr-help direct-cidr-error direct-download-error" /><span id="direct-cidr-help" class="form-help">仅约束下级设备 200 OK SDP 中的 TCP 服务地址；不能授权上级平台连接中继。</span><span v-if="directCIDRError" id="direct-cidr-error" class="field-error" role="alert">{{ directCIDRError }}</span></label>
+            <label v-if="directDownload.allow_address_mismatch" class="form-group full"><span class="form-label">允许设备媒体地址 CIDR</span><textarea v-model="directAllowedCIDRsInput" id="sip-directAllowedCIDRsInput" class="input plain w-full cascade-textarea mono" required placeholder="每行一个 CIDR，例如 192.0.2.0/24" :aria-invalid="Boolean(directCIDRError)" aria-describedby="direct-cidr-help direct-cidr-error direct-download-error" /><span id="direct-cidr-help" class="form-help">仅约束下级设备 200 OK SDP 中的 TCP 服务地址；不能授权上级平台连接中继。</span><span v-if="directCIDRError" id="direct-cidr-error" class="field-error" role="alert">{{ directCIDRError }}</span></label>
 
             <template v-if="directDownload.enabled">
               <div class="form-subheading full"><strong>设备直连落盘</strong><span>仅影响平台本地文件保存和清理</span></div>
@@ -1077,7 +1122,7 @@ onUnmounted(() => {
         </div>
 
         <div v-if="!upstreams.length" class="read-only mt-4">尚未配置上级平台。添加后可选择 2011、2014、2016 或 2022 档案。</div>
-        <fieldset v-for="(item, index) in upstreams" :key="`${item.name}-${index}`" class="cascade-card mt-4">
+        <fieldset v-for="(item, index) in upstreams" :id="`upstream-${index}`" :key="`${item.name}-${index}`" class="cascade-card mt-4">
           <legend class="sr-only">上级平台 {{ index + 1 }}</legend>
           <div class="cascade-card-head">
             <label class="toggle-row cascade-enabled">
@@ -1188,8 +1233,9 @@ onUnmounted(() => {
         <div v-else-if="statusLoading" class="read-only mt-4"><LoaderCircle class="animate-spin" />正在刷新级联状态…</div>
 
         <div class="settings-savebar">
-          <span>保存会热更新摘要安全策略、下载、接警终端和上级平台；监听、证书上下文与附录 G 需修改配置文件并重启</span>
-          <button class="btn btn-primary" :disabled="saving || loading || Boolean(loadError) || !tlsConfigValid || !certificateConfigValid || !directDownloadConfigValid">
+          <button v-if="issues.length" type="button" class="form-problem" @click="locate">{{ issues.length }} 项错误 · {{ issues[0]?.message }}，点击定位</button>
+          <span>{{ dirty ? 'SIP 有未保存修改。' : '' }}下载、摘要、接警和上级平台可热更新。监听、证书需重启，附录 G 只读，断流时间独立保存。</span>
+          <button class="btn btn-primary" :disabled="saving || loading || Boolean(loadError) || issues.length > 0">
             <LoaderCircle v-if="saving" class="animate-spin" /><Save v-else />{{ saving ? "正在保存…" : "保存配置" }}
           </button>
         </div>
