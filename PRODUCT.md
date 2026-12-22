@@ -51,7 +51,7 @@ Vue 3、TypeScript、Vite、Vue Router、Pinia、Axios、Tailwind CSS、Lucide I
 
 ## Evidence on Hand
 
-- [功能清单与使用条件](docs/features.md)和[中文说明](README_CN.md)。
+- [功能清单与使用条件](docs/features.md)和[中文说明](README.md)。
 - 后端路由和数据模型：`internal/web/api`、`internal/core`。
 - 品牌资产：`admin-ui/src/assets/brand-mark.svg`。
 
