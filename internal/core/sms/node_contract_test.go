@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync/atomic"
 	"testing"
 )
 
@@ -62,5 +63,56 @@ func TestNodesKeepIndependentControlAndStreamState(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestLalmaxPublishHookRequiresCurrentConnection(t *testing.T) {
+	core := NewCore(&nodeManagerTestStore{})
+	defer core.Close()
+	var published atomic.Value
+	published.Store("")
+	simulated := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/config/svr_config", "/api/config/set_server_config":
+			w.WriteHeader(404)
+		case "/index/api/getServerConfig":
+			fmt.Fprintf(w, `{"code":0,"data":[{"rtmp.port":"1935","rtsp.port":"554","general.mediaServerId":"edge","hook.enable":"1","hook.on_publish":%q}]}`, published.Load())
+		case "/index/api/setServerConfig":
+			var fields map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&fields); err != nil {
+				t.Error(err)
+			}
+			target, _ := fields["hook.on_publish"].(string)
+			published.Store(target)
+			hook, err := url.Parse(target)
+			if err != nil || hook.Path != "/webhook/on_publish" || hook.Query().Get("media_server_id") != "edge" || hook.Query().Get("secret") != "test-only" {
+				t.Error("推流回调未绑定节点")
+			}
+			fmt.Fprint(w, `{"code":0}`)
+		default:
+			t.Error(r.URL.Path)
+			w.WriteHeader(404)
+		}
+	}))
+	defer simulated.Close()
+	addr := simulated.Listener.Addr().(*net.TCPAddr)
+	ms := &MediaServer{ID: "edge", Type: ProtocolLalmax, IP: addr.IP.String(), HookIP: "127.0.0.1", Secret: "test-only", Ports: MediaServerPorts{HTTP: addr.Port}}
+	if core.PublishHookVerified(ms) {
+		t.Fatal("尚未连接时误报可用")
+	}
+	if err := core.connection(ms, 9090); err != nil {
+		t.Fatal(err)
+	}
+	if !core.PublishHookVerified(ms) {
+		t.Fatal("已应用的鉴权回调未生效")
+	}
+	changed := *ms
+	changed.Secret = "rotated"
+	if core.PublishHookVerified(&changed) {
+		t.Fatal("密钥轮换沿用了旧回调")
+	}
+	core.cacheServers.Delete(ms.ID)
+	if core.PublishHookVerified(ms) {
+		t.Fatal("断开后仍允许签发地址")
 	}
 }

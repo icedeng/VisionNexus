@@ -52,7 +52,11 @@ func (e *Engine) fetchFrame(request *http.Request, stream string) ([]byte, error
 		return nil, fmt.Errorf("lalmax: request failed: %w", err)
 	}
 	defer reply.Body.Close()
-	content, err := frameBytes(reply.Body, reply.ContentLength)
+	const maxFrameBytes = 20 << 20
+	content, err := frameBytes(io.LimitReader(reply.Body, maxFrameBytes+1), reply.ContentLength)
+	if len(content) > maxFrameBytes {
+		return nil, fmt.Errorf("lalmax: 单帧超过 20 MiB")
+	}
 	if err != nil {
 		return nil, fmt.Errorf("lalmax: read response failed: %w", err)
 	}
@@ -74,20 +78,26 @@ func frameBytes(body io.Reader, length int64) ([]byte, error) {
 	return buf.Bytes(), err
 }
 
+type missingFrame string
+
+func (m missingFrame) Error() string { return "lalmax: stream not found: " + string(m) }
+func (m missingFrame) Unwrap() error { return ErrEndpointUnavailable }
+
 func frameError(stream string, reply *http.Response, content []byte) error {
 	switch reply.StatusCode {
-	case http.StatusNotFound:
-		return fmt.Errorf("lalmax: stream not found: %s", stream)
+	case http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusNotImplemented:
+		return missingFrame(stream)
 	case http.StatusTooManyRequests:
 		return fmt.Errorf("lalmax: keyframe is being generated, please try again later")
 	case http.StatusOK:
 		// 部分节点将业务失败作为 HTTP 200 返回，正文可能没有 MIME 声明。
 		looksJSON := len(content) > 0 && (content[0] == '{' || content[0] == '[')
 		if looksJSON || strings.Contains(reply.Header.Get("Content-Type"), "application/json") {
-			var status FixedHeader
-			if json.Unmarshal(content, &status) == nil {
-				return ErrHandle(status.Code, status.Msg)
+			var status CommonResp
+			if json.Unmarshal(content, &status) == nil && status.Err() != nil {
+				return status.Err()
 			}
+			return fmt.Errorf("lalmax: 未返回有效媒体帧")
 		}
 		return nil
 	default:

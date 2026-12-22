@@ -23,14 +23,17 @@ func publishSettings(node *sms.MediaServer, legacy conf.LegacyAPI) sms.PublishSe
 }
 
 func fillPublishAddresses(ch *ipc.Channel, node *sms.MediaServer, cfg *conf.Bootstrap) {
+	fillVerifiedPublishAddresses(ch, node, cfg, false)
+}
+func fillVerifiedPublishAddresses(ch *ipc.Channel, node *sms.MediaServer, cfg *conf.Bootstrap, verified bool) {
 	out := &ch.Config
 	out.PushAddr, out.PushTLSAddr, out.PushNotice = "", "", ""
 	if node == nil || node.Disabled {
 		out.PushNotice = "媒体节点不存在或已停用"
 		return
 	}
-	if node.Type == sms.ProtocolLalmax && !out.IsAuthDisabled {
-		out.PushNotice = "当前 Lalmax 驱动不支持推流鉴权回调，请使用支持鉴权的媒体节点"
+	if node.Type == sms.ProtocolLalmax && !out.IsAuthDisabled && !verified {
+		out.PushNotice = "未确认 Lalmax 节点已应用推流鉴权回调，请检查节点版本和回调配置"
 		return
 	}
 	p := publishSettings(node, cfg.LegacyAPI)
@@ -86,7 +89,7 @@ func (a IPCAPI) fillRTMPPushAddr(c *gin.Context, items []*ipc.Channel) {
 			node, _ = a.uc.SMSAPI.smsCore.GetMediaServer(c.Request.Context(), id)
 			servers[id] = node
 		}
-		fillPublishAddresses(ch, node, a.uc.Conf)
+		fillVerifiedPublishAddresses(ch, node, a.uc.Conf, a.uc.SMSAPI.smsCore.PublishHookVerified(node))
 		c.Header("Cache-Control", "no-store")
 	}
 }

@@ -53,7 +53,7 @@ const hasScheduledTime = computed(() => Boolean(schedule.value.next_run_at && ne
 const scheduleConfigured = computed(() => hasScheduledTime.value || Boolean(schedule.value.last_run_at))
 const scheduleSummary = computed(() => {
   if (!scheduleLoaded.value) return scheduleError.value ? '定时计划读取失败，请重试。' : '正在读取定时计划…'
-  if (!schedule.value.enabled) return '未开启定时抓拍，已有图片继续保留。'
+  if (!schedule.value.enabled) return '未开启定时抓拍，历史图片按抓拍设置保留。'
   const next = hasScheduledTime.value ? `，下一次将于 ${formatDate(schedule.value.next_run_at)} 开始执行。` : '，正在等待调度。'
   return `已开启，每 ${schedule.value.interval_seconds} 秒抓拍一次${next}`
 })
@@ -116,7 +116,7 @@ async function poll(current: number) {
         pending.value = null
         selected.value = data
         emit('captured', data)
-        ui.toast('抓拍图片已永久保存')
+        ui.toast('抓拍图片已保存')
       } else if (data.state === 'failed' || data.state === 'deleting') {
         pending.value = null
         taskError.value = data.error || '抓拍未完成，请检查设备状态后重试'
@@ -308,7 +308,7 @@ onBeforeUnmount(() => { sequence += 1; clearTimeout(pollTimer) })
       <p v-if="scheduleLoaded && schedule.last_error" class="capture-error capture-plan-error">最近执行异常：{{ schedule.last_error }}</p>
     </section>
 
-    <ModalDialog :open="scheduleOpen" title="定时抓拍配置" description="按固定间隔自动保存当前通道图片；停用计划会保留已有图片。" scroll-body @close="closeSchedule">
+    <ModalDialog :open="scheduleOpen" title="定时抓拍配置" description="按固定间隔自动保存当前通道图片；停用计划不改变图片保留规则。" scroll-body @close="closeSchedule">
       <form :id="`capture-schedule-${channelId}`" class="capture-plan-form" @submit.prevent="saveSchedule">
         <fieldset :disabled="savingSchedule">
           <legend class="sr-only">定时抓拍计划</legend>
@@ -329,7 +329,7 @@ onBeforeUnmount(() => { sequence += 1; clearTimeout(pollTimer) })
     </ModalDialog>
 
     <section aria-label="抓拍图片">
-      <div class="capture-heading"><div><h3>抓拍图片 <span class="capture-count">{{ total }}</span></h3><p>长期保存，可预览、下载和重命名；删除会同时移除原文件。</p></div><div class="button-row"><button class="btn" type="button" :disabled="loading" @click="refresh"><RefreshCw :class="{ 'animate-spin': loading }" />刷新记录</button><button v-if="channelId" class="btn btn-primary" type="button" :disabled="disabled || busy" @click="capture"><LoaderCircle v-if="busy" class="animate-spin" /><Camera v-else />{{ pending ? captureStatus(pending) : submitting ? '提交中' : '立即抓拍' }}</button></div></div>
+      <div class="capture-heading"><div><h3>抓拍图片 <span class="capture-count">{{ total }}</span></h3><p>图片按抓拍设置保留，可预览、下载和重命名。删除时会同时移除原文件。</p></div><div class="button-row"><button class="btn" type="button" :disabled="loading" @click="refresh"><RefreshCw :class="{ 'animate-spin': loading }" />刷新记录</button><button v-if="channelId" class="btn btn-primary" type="button" :disabled="disabled || busy" @click="capture"><LoaderCircle v-if="busy" class="animate-spin" /><Camera v-else />{{ pending ? captureStatus(pending) : submitting ? '提交中' : '立即抓拍' }}</button></div></div>
       <p v-if="pending" class="capture-progress" role="status">{{ captureStatus(pending) }}，成功后会自动打开图片。离开页面后任务仍会继续，可在记录中查看结果。</p>
       <p v-if="taskError" class="warning-box" role="alert">{{ taskError }}</p>
       <p v-if="error" class="warning-box" role="alert">{{ error }}</p>

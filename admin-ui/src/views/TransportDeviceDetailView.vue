@@ -20,6 +20,7 @@ import TransportReview from '../components/TransportReview.vue'
 import TransportAccessLog from '../components/TransportAccessLog.vue'
 import TransportDeviceForm from '../components/TransportDeviceForm.vue'
 import TransportDeviceEditDialog from '../components/TransportDeviceEditDialog.vue'
+import TransportTrack from '../components/TransportTrack.vue'
 import TransportPreview from '../components/TransportPreview.vue'
 import ListPagination from '../components/ListPagination.vue'
 import { terminalState, terminalVersion, terminalURL, useTerminalDirectory } from '../services/transport'
@@ -278,6 +279,10 @@ async function operate(action: 'locate' | 'reset' | 'delete') {
                 <Video aria-hidden="true" class="inline-block mr-2" :size="16" />
                 实时预览
               </h2>
+              <div v-if="channel <= item.channels" class="button-row">
+                <RouterLink class="btn btn-sm" :to="{ path: '/live', query: { channel: `jt-${item.sim}-${channel}` } }">进入视频墙</RouterLink>
+                <RouterLink class="btn btn-sm" :to="{ path: '/recordings', query: { channel: `jt-${item.sim}-${channel}` } }">平台录像</RouterLink>
+              </div>
             </div>
             <TransportPreview
               v-if="channel <= item.channels"
@@ -404,6 +409,7 @@ async function operate(action: 'locate' | 'reset' | 'delete') {
                   <dd>{{ item.alarm ? `0x${item.alarm}` : '—' }}</dd>
                 </div>
               </dl>
+              <TransportTrack :key="item.sim" :sim="item.sim" />
             </section>
             <section v-else class="detail-channel-list">
               <div class="toolbar device-channel-toolbar">

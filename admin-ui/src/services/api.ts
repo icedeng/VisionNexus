@@ -106,7 +106,7 @@ export const api = {
     if (!item && id.startsWith('pr')) {
       const size = 200
       for (let page = 1; ; page++) {
-        const { data } = await http.get<ApiPage<ApiChannel>>('/channels', { params: { type: 'ONVIF', page, size } })
+        const { data } = await http.get<ApiPage<ApiChannel>>('/channels', { params: { type: 'ONVIF', page, size, include_stream_status: includeStreamStatus || undefined } })
         const batch = data.items || []
         item = batch.find(channel => channel.id === id)
         if (item || batch.length < size || page * size >= (data.total ?? Infinity)) break

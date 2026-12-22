@@ -136,5 +136,7 @@ func mountTransport(r gin.IRouter, uc *Usecase) func() {
 			result(c, err)
 		}
 	})
+	mountTransportMedia(r, g, svc, uc)
+	mountTransportHistory(g, svc, uc)
 	return svc.Close
 }

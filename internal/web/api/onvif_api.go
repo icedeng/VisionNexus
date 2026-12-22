@@ -50,6 +50,7 @@ func registerONVIFAdmin(r gin.IRouter, uc *Usecase) {
 		c.JSON(200, gin.H{"items": a.DiscoverList(c.Request.Context(), strings.Split(uc.Conf.Server.ONVIF.DiscoveryTargets, ","))})
 	})
 	g := group.Group("/:id")
+	registerONVIFEvents(g, uc)
 	fail := func(c *gin.Context, err error) {
 		if !c.Writer.Written() {
 			msg := "ONVIF 请求失败，请检查设备连接、权限及能力"

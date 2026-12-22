@@ -1,11 +1,12 @@
 import type { ApiEvent, EventStatus } from '../../types/api'
 export const statusLabels: Record<EventStatus, string> = { pending: '待处理', processing: '处理中', resolved: '已处理', ignored: '已忽略' }
-export function sourceLabel(item: ApiEvent) { return item.model === 'AccessGateway' ? '网关故障' : isAlarm(item) ? '设备报警' : 'AI 检测' }
+export function sourceLabel(item: ApiEvent) { return item.model === 'ONVIFAlarm' ? 'ONVIF 事件' : item.model === 'JT808Alarm' ? '部标报警' : item.model === 'AccessGateway' ? '网关故障' : isAlarm(item) ? '设备报警' : 'AI 检测' }
 export function isAlarm(item: ApiEvent) { if(item.model === 'AccessGateway') return false; return /gb28181|alarm|报警/i.test(`${item.model || ''}${item.label || ''}`) }
 export function alarmData(item: ApiEvent): Record<string, unknown> {
  try { const value: unknown = JSON.parse(item.zones || '{}'); return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {} } catch { return {} }
 }
 export function eventTitle(item: ApiEvent) {
+ if (item.model === 'JT808Alarm' || item.model === 'ONVIFAlarm') return item.label || sourceLabel(item)
  if (!isAlarm(item)) return item.label || '未分类事件'
  const data = alarmData(item)
  const methods: Record<string, string> = { '1': '电话报警', '2': '设备报警', '3': '短信报警', '4': 'GPS 报警', '5': '视频报警', '6': '设备故障', '7': '其他报警' }
@@ -20,6 +21,8 @@ export function eventTitle(item: ApiEvent) {
 }
 export function alarmSummary(item: ApiEvent) {
  const data = alarmData(item)
+ if (item.model === 'JT808Alarm') return `终端 ${item.did?.slice(3)} · 当前报警位 0x${data.alarm}`
+ if (item.model === 'ONVIFAlarm') return [data.operation, ...Object.entries(data.data || {}).map(([key, value]) => `${key} = ${value}`)].filter(Boolean).join(' · ')
  if (item.model === 'AccessGateway') return String(data.description || item.label || '')
  const versions: Record<string, string> = { '1.0': '2011', '1.1': '2014', '2.0': '2016', '3.0': '2022' }
  const phases: Record<string, string> = { '1': '进入', '2': '离开' }

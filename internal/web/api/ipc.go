@@ -1219,7 +1219,7 @@ func fillChannelPTZStatus(ch *ipc.Channel) {
 // @Param is_playing query string false "通道是否播放中" Enums(true, false)
 // @Param app query string false "应用名"
 // @Param stream query string false "流 ID"
-// @Param include_stream_status query bool false "查询媒体节点实际直播推流状态"
+// @Param include_stream_status query bool false "查询媒体节点实际直播推流和 MP4 录像状态"
 // @Success 200 {object} SwaggerChannelsResponse
 // @Failure 400 {object} SwaggerErrorResponse
 // @Router /channels [get]
@@ -1229,6 +1229,7 @@ func (a IPCAPI) findChannel(c *gin.Context, in *ipc.FindChannelInput) (any, erro
 		return nil, err
 	}
 	for _, item := range items {
+		item.Ext.RecordMode = item.Ext.GetRecordMode()
 		fillChannelPTZStatus(item)
 	}
 

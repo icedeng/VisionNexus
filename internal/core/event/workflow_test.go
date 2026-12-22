@@ -319,3 +319,26 @@ func TestEventEvidenceRestartDoesNotReplayInterruptedOrStaleJobs(t *testing.T) {
 		t.Fatal("interrupted/stale work replayed", task, calls.Load())
 	}
 }
+
+func TestEventPreRecordingPolicyFreeze(t *testing.T) {
+	db, c, w := workflowDB(t)
+	p := event.Policy{DID: "device", Record: true, PreSeconds: 4, ClipSeconds: 10, CooldownSeconds: 30}
+	if _, err := w.SavePolicy(t.Context(), p, "operator"); err == nil {
+		t.Fatal("预录时长越界")
+	}
+	p.PreSeconds = 15
+	saved, err := w.SavePolicy(t.Context(), p, "operator")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := makeEvent(t, c, "channel", time.Now())
+	saved.Record = false
+	off, err := w.SavePolicy(t.Context(), *saved, "operator")
+	if err != nil || off.PreSeconds != 0 {
+		t.Fatal("关闭录像后仍然预录", off, err)
+	}
+	var task event.EvidenceTask
+	if err := db.First(&task, e.ID).Error; err != nil || task.PreSeconds != 15 || task.PreRecordedSeconds != 0 {
+		t.Fatal("冻结计划和实际结果混淆", task, err)
+	}
+}

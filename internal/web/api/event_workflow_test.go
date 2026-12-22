@@ -72,6 +72,15 @@ func TestEventWorkflowAPIAuthenticationIdentityAndPolicyBinding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	out = request(http.MethodGet, fmt.Sprintf("/events/%d", e.ID), "", true)
+	var detail struct {
+		ID       int64  `json:"id"`
+		Original string `json:"started_at"`
+		Millis   int64  `json:"started_at_ms"`
+	}
+	if out.Code != 200 || json.Unmarshal(out.Body.Bytes(), &detail) != nil || detail.ID != e.ID || detail.Original == "" || detail.Millis != e.StartedAt.UnixMilli() {
+		t.Fatal("事件定位时间缺失或偏移", out.Code, out.Body.String())
+	}
 	out = request(http.MethodGet, "/events?key=大门摄像机&status=pending&page=1&size=20", "", true)
 	var page struct {
 		Items []event.Event
@@ -113,6 +122,16 @@ func TestEventWorkflowAPIAuthenticationIdentityAndPolicyBinding(t *testing.T) {
 	}
 	if out.Code != 200 || json.Unmarshal(out.Body.Bytes(), &reports) != nil || reports.Total != 3 || len(reports.Items) != 1 || reports.Items[0].Payload != `{"sn":0}` || strings.Contains(out.Body.String(), "report_key") {
 		t.Fatal("聚合上报分页错误", out.Code, out.Body.String())
+	}
+	for _, step := range []struct {
+		fields string
+		want   int
+	}{{`,"pre_seconds":10`, 10}, {"", 10}, {`,"pre_seconds":0`, 0}} {
+		body := fmt.Sprintf(`{"record":true,"clip_seconds":15,"cooldown_seconds":60,"revision":%d%s}`, p.Revision, step.fields)
+		out = request(http.MethodPut, "/event_policies/device", body, true)
+		if out.Code != 200 || json.Unmarshal(out.Body.Bytes(), p) != nil || p.PreSeconds != step.want {
+			t.Fatal("预录设置或旧客户端兼容失败", out.Code, out.Body.String())
+		}
 	}
 }
 

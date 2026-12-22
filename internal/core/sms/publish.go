@@ -54,3 +54,16 @@ func (p *PublishSettings) normalize() error {
 	}
 	return nil
 }
+
+// PublishHookVerified 只信任当前在线、连接配置一致的节点在配置下发后的回读结果。
+func (c Core) PublishHookVerified(node *MediaServer) bool {
+	if node == nil || node.Disabled || c.NodeManager == nil {
+		return false
+	}
+	state, ok := c.cacheServers.Load(node.ID)
+	if !ok {
+		return false
+	}
+	online, _, current := state.status()
+	return online && current != nil && current.publishHookVerified && current.Type == node.Type && current.IP == node.IP && current.Ports.HTTP == node.Ports.HTTP && current.Secret == node.Secret && current.HookIP == node.HookIP
+}

@@ -259,7 +259,14 @@ func (c *Core) UpdateChannelConfigAndOnline(ctx context.Context, id string, isOn
 }
 
 func (c *Core) BatchOfflineRTMP(ctx context.Context) error {
-	return c.store.Channel().BatchEdit(ctx, "is_online", false, orm.Where("type=?", TypeRTMP))
+	return c.offlineRTMP(ctx)
+}
+
+func (c *Core) offlineRTMP(ctx context.Context, scopes ...func(*gorm.DB) *gorm.DB) error {
+	return c.store.Channel().Session(ctx, func(tx *gorm.DB) error {
+		return tx.Model(&Channel{}).Where("type = ?", TypeRTMP).Scopes(scopes...).
+			UpdateColumns(map[string]any{"is_online": false, "is_playing": false}).Error
+	})
 }
 
 func (c *Core) editStreamConfig(ctx context.Context, app, stream string, online *bool, fn func(*StreamConfig)) (*Channel, error) {
@@ -292,7 +299,7 @@ func (c *Core) editPlayback(ctx context.Context, stream string, online *bool, pl
 		if online != nil {
 			ch.IsOnline = *online
 		}
-		ch.IsPlaying = playing
+		ch.setPlaying(playing)
 		return nil
 	}
 	var err error
@@ -325,5 +332,5 @@ func (c *Core) UpdateChannelOnlineAndPlaying(ctx context.Context, stream string,
 
 // BatchOfflineRTMPOnMediaServer 仅清理重启节点上的推流通道。
 func (c *Core) BatchOfflineRTMPOnMediaServer(ctx context.Context, id string) error {
-	return c.store.Channel().BatchEdit(ctx, "is_online", false, orm.Where("type=?", TypeRTMP), dbexpr.ChannelMediaServer(id))
+	return c.offlineRTMP(ctx, dbexpr.ChannelMediaServer(id))
 }

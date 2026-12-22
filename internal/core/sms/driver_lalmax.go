@@ -2,6 +2,7 @@ package sms
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -142,19 +143,31 @@ func (l *LalmaxDriver) CloseRTPServer(ctx context.Context, ms *MediaServer, req 
 	return &zlm.CloseRTPServerResponse{Code: 0, Hit: 1}, nil
 }
 
-func (l *LalmaxDriver) StartSendRTP(_ context.Context, _ *MediaServer, req *zlm.StartSendRTPRequest) (*zlm.StartSendRTPResponse, error) {
+func (l *LalmaxDriver) StartSendRTP(ctx context.Context, ms *MediaServer, req *zlm.StartSendRTPRequest) (*zlm.StartSendRTPResponse, error) {
 	if req != nil && req.TCPRTCP {
 		return nil, fmt.Errorf("lalmax: RTP/RTCP over RFC 4571 TCP is not supported")
 	}
-	return nil, fmt.Errorf("lalmax 暂不支持 RTP 发送")
+	if ms == nil || req == nil || req.Stream == "" || req.DstURL == "" || req.DstPort <= 0 {
+		return nil, fmt.Errorf("lalmax: RTP 发送参数不完整")
+	}
+	engine := l.withConfig(ms)
+	return engine.StartSendRTP(ctx, req)
 }
 
-func (l *LalmaxDriver) StartSendRTPTalk(context.Context, *MediaServer, *zlm.StartSendRTPTalkRequest) (*zlm.StartSendRTPResponse, error) {
-	return nil, fmt.Errorf("lalmax 暂不支持 RTP 语音对讲")
+func (l *LalmaxDriver) StartSendRTPTalk(ctx context.Context, ms *MediaServer, req *zlm.StartSendRTPTalkRequest) (*zlm.StartSendRTPResponse, error) {
+	if ms == nil || req == nil || req.Stream == "" || req.RecvStreamID == "" {
+		return nil, fmt.Errorf("lalmax: 对讲收发流标识不完整")
+	}
+	engine := l.withConfig(ms)
+	return engine.StartSendRTPTalk(ctx, req)
 }
 
-func (l *LalmaxDriver) StopSendRTP(context.Context, *MediaServer, *zlm.StopSendRTPRequest) (*zlm.StopSendRTPResponse, error) {
-	return nil, fmt.Errorf("lalmax 暂不支持 RTP 发送")
+func (l *LalmaxDriver) StopSendRTP(ctx context.Context, ms *MediaServer, req *zlm.StopSendRTPRequest) (*zlm.StopSendRTPResponse, error) {
+	if ms == nil || req == nil || req.Stream == "" {
+		return nil, fmt.Errorf("lalmax: 停止发送时缺少流标识")
+	}
+	engine := l.withConfig(ms)
+	return engine.StopSendRTP(ctx, req)
 }
 
 func (l *LalmaxDriver) CloseStreams(ctx context.Context, ms *MediaServer, req *zlm.CloseStreamsRequest) (*zlm.CloseStreamsResponse, error) {
@@ -212,7 +225,7 @@ func (l *LalmaxDriver) Connect(ctx context.Context, ms *MediaServer) error {
 // GetSnapshot implements Driver.
 func (l *LalmaxDriver) GetSnapshot(ctx context.Context, ms *MediaServer, req *GetSnapRequest) ([]byte, error) {
 	engine := l.withConfig(ms)
-	return engine.GetKeyFrameImage(ctx, req.Stream)
+	return engine.DriverSnapshot(ctx, req.Stream, req.GetSnapRequest)
 }
 
 // OpenRTPServer implements Driver.
@@ -258,6 +271,7 @@ func (l *LalmaxDriver) Protocol() string {
 func (l *LalmaxDriver) Setup(ctx context.Context, ms *MediaServer, webhookURL string) error {
 	engine := l.withConfig(ms)
 	hookURL := mediaHooks(webhookURL)
+	ms.publishHookVerified = false
 
 	var media lalmax.MediaConfig
 	if low, high, ok := strings.Cut(ms.RTPPortRange, "-"); ok && !strings.Contains(high, "-") {
@@ -268,6 +282,14 @@ func (l *LalmaxDriver) Setup(ctx context.Context, ms *MediaServer, webhookURL st
 	notify := lalmax.HttpNotifyConfig{Enable: true, ClientSize: 50, KeepaliveIntervalSec: ms.HookAliveInterval,
 		OnStreamChanged: hookURL("/on_stream_changed"), OnKeepalive: hookURL("/on_server_keepalive"), OnSubStartWithoutStream: hookURL("/on_stream_not_found")}
 	if err := engine.SetHttpNotifyConfig(ctx, notify, media); err != nil {
+		if errors.Is(err, lalmax.ErrEndpointUnavailable) {
+			publish := hookURL("/on_publish")
+			if err := engine.SetCompatHooks(ctx, ms.ID, notify, hookURL("/on_record_mp4"), publish); err != nil {
+				return err
+			}
+			ms.publishHookVerified = engine.PublishHookMatches(ctx, ms.ID, publish)
+			return nil
+		}
 		return err
 	}
 
@@ -334,7 +356,11 @@ func (l *LalmaxDriver) StopRecord(ctx context.Context, ms *MediaServer, req *zlm
 	}, nil
 }
 
-// GetMediaList 当前 LALMAX 状态接口不暴露录像状态，不能返回空列表伪装成功。
+// GetMediaList 使用兼容接口获取含 MP4 录制状态的媒体列表。
 func (l *LalmaxDriver) GetMediaList(ctx context.Context, ms *MediaServer) (*zlm.GetMediaListResponse, error) {
-	return nil, fmt.Errorf("lalmax: media list with recording state is unsupported")
+	if ms == nil || ms.IP == "" || ms.Ports.HTTP <= 0 {
+		return nil, fmt.Errorf("lalmax: 无效的节点地址")
+	}
+	engine := l.withConfig(ms)
+	return engine.MediaList(ctx)
 }

@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"strings"
 
+	"github.com/icedeng/VisionNexus/internal/core/event"
 	"github.com/icedeng/VisionNexus/internal/core/ipc"
 	"github.com/icedeng/VisionNexus/pkg/gbs"
 	"github.com/ixugo/goddd/pkg/orm"
@@ -60,7 +61,13 @@ func (d *Device) Delete(ctx context.Context, dev *ipc.Device, opts ...orm.QueryO
 			return tx.Where(condition, dev.DeviceID).Delete(model).Error
 		}
 	}
-	err := d.Storer.Device().Session(ctx, removeDevice, removeChannels,
+	removeMonitor := func(tx *gorm.DB) error {
+		if !dev.IsOnvif() || !tx.Migrator().HasTable(&event.ONVIFSubscription{}) {
+			return nil
+		}
+		return tx.Where("did = ?", dev.ID).Delete(&event.ONVIFSubscription{}).Error
+	}
+	err := d.Storer.Device().Session(ctx, removeDevice, removeChannels, removeMonitor,
 		dependent(new(ipc.DeviceHistoryRecord), "device_id = ?", false),
 		dependent(new(ipc.GBTaskStateRecord), "device_id = ?", true),
 		dependent(new(ipc.GBCascadeTaskRouteRecord), "downstream_device_id = ?", true))

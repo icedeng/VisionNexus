@@ -236,6 +236,11 @@ func (c Core) UpdateStreamState(ctx context.Context, source *Channel, change fun
 	return err
 }
 
+// 缺流重试也会触发 on_play。以事务内的推流状态为准，RTSP 仍允许先点播再拉流。
+func (ch *Channel) setPlaying(playing bool) {
+	ch.IsPlaying = playing && (ch.GetType() != TypeRTMP || ch.IsOnline)
+}
+
 // UpdateStreamPlaying 仅更新原通道，未命中应用和流名时不能再按同名流写入。
 func (c Core) UpdateStreamPlaying(ctx context.Context, source *Channel, stream string, playing bool) error {
 	if source == nil {
@@ -253,7 +258,7 @@ func (c Core) UpdateStreamPlaying(ctx context.Context, source *Channel, stream s
 		if source.Stream != stream {
 			return nil
 		}
-		return c.UpdateStreamState(ctx, source, func(row *Channel) { row.IsPlaying = playing })
+		return c.UpdateStreamState(ctx, source, func(row *Channel) { row.setPlaying(playing) })
 	}
 	return c.store.Channel().Update(ctx, new(Channel), func(row *Channel) error {
 		if row.GetType() != source.GetType() {

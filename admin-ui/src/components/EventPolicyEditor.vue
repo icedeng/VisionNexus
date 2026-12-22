@@ -12,7 +12,7 @@ async function load() {
  const current = ++sequence; policy.value = null; saved.value = false; error.value = ''
  if (!props.deviceId || props.deviceId === 'all') return
  loading.value = true
- try { const { data } = await api.eventPolicy(props.deviceId); if (current === sequence) policy.value = data }
+ try { const { data } = await api.eventPolicy(props.deviceId); if (current === sequence) policy.value = { pre_seconds: 0, ...data } }
  catch (cause) { if (current === sequence) error.value = errorMessage(cause, '联动策略加载失败') }
  finally { if (current === sequence) loading.value = false }
 }
@@ -35,9 +35,18 @@ watch(() => props.deviceId, load, { immediate: true })
    <fieldset :disabled="saving">
     <legend class="sr-only">报警取证设置</legend>
     <label class="policy-option"><input v-model="policy.snapshot" type="checkbox" @change="saved = false"><Camera aria-hidden="true" /><span><strong>报警时自动抓拍</strong><small>平台从实时流抓拍，将现场图片保存到对应事件。</small></span></label>
-    <label class="policy-option"><input v-model="policy.record" type="checkbox" @change="saved = false"><Clapperboard aria-hidden="true" /><span><strong>报警时录制视频片段</strong><small>平台收到报警并取流后开始录制，不依赖设备 SD 卡，不包含报警前画面。</small></span></label>
+    <label class="policy-option"><input v-model="policy.record" type="checkbox" @change="saved = false"><Clapperboard aria-hidden="true" /><span><strong>报警时录制视频片段</strong><small>可提前缓冲现场画面，报警后独立保存视频，无需设备 SD 卡。</small></span></label>
     <div class="policy-fields">
-     <label class="form-group"><span class="form-label">视频片段时长（秒）</span><input v-model.number="policy.clip_seconds" class="input" type="number" min="5" max="120" required :disabled="!policy.record" @input="saved = false"><small>5–120 秒；独立保存，不中断常规平台录像。</small></label>
+     <label class="form-group"><span class="form-label">报警后录制（秒）</span><input v-model.number="policy.clip_seconds" class="input" type="number" min="5" max="120" required :disabled="!policy.record" @input="saved = false"><small>5–120 秒，不中断常规平台录像。</small></label>
+     <label class="form-group">
+      <span class="form-label">报警前预录</span>
+      <select v-model.number="policy.pre_seconds" class="select" :disabled="!policy.record" @change="saved = false">
+       <option :value="0">关闭</option>
+       <option v-for="seconds in 11" :key="seconds" :value="seconds + 4">{{ seconds + 4 }} 秒</option>
+      </select>
+      <small v-if="policy.record && policy.pre_seconds">持续拉流并占用内存。缓存不足时只保存报警后画面。<template v-if="policy.pre_capacity">全平台上限 {{ policy.pre_capacity }} 路，加载时本设备已就绪 {{ policy.pre_ready }} 路。</template><template v-else>保存后重新加载可查看就绪路数。</template></small>
+      <small v-else>关闭时，收到报警并取流后开始录制。</small>
+     </label>
      <label class="form-group"><span class="form-label">同通道取证间隔（秒）</span><input v-model.number="policy.cooldown_seconds" class="input" type="number" min="10" max="3600" required :disabled="!policy.record && !policy.snapshot" @input="saved = false"><small>10–3600 秒；间隔内或正在取证时仍记录报警，跳过重复取证。</small></label>
     </div>
    </fieldset>

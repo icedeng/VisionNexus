@@ -44,7 +44,7 @@ func (a PushAPI) listStreamPushs(c *gin.Context, in *push.FindStreamPushInput) (
 	for i, source := range items {
 		ch := source.PublishChannel()
 		node, _ := a.smsCore.GetMediaServer(c.Request.Context(), channelMediaServerID(ch))
-		fillPublishAddresses(ch, node, a.conf)
+		fillVerifiedPublishAddresses(ch, node, a.conf, a.smsCore.PublishHookVerified(node))
 		page.Items[i] = &push.FindStreamPushOutputItem{StreamPush: *source, PushAddrs: publishAddressList(ch)}
 	}
 	return page, nil

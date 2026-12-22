@@ -335,7 +335,10 @@ func TestRoundTrip(t *testing.T) {
 				t.Fatal(err)
 			}
 			snapshot := capture.Record{ID: "snap", State: "succeeded", RequestURL: "rtsp://example.invalid/camera"}
-			for _, row := range []any{&terminal, &request, &access, &video, &snapshot} {
+			point := transport.Position{ID: 91, SIM: terminal.SIM, Serial: terminal.Serial, PositionAt: when.Unix(), ReceivedAt: when.Unix(), Latitude: terminal.Latitude, Positioned: true, Alarm: "80000000", NewAlarm: 1 << 31, Pending: true}
+			sub := event.ONVIFSubscription{DID: device.ID, Generation: "test-generation"}
+			policy := event.Policy{DID: device.ID, Record: true, PreSeconds: 10}
+			for _, row := range []any{&terminal, &request, &access, &video, &snapshot, &point, &sub, &policy} {
 				if err := db.Create(row).Error; err != nil {
 					t.Fatal(err)
 				}
@@ -365,6 +368,18 @@ func TestRoundTrip(t *testing.T) {
 				}
 				if err := dst.First(&ev, 41).Error; err != nil || !ev.StartedAt.Equal(when) || ev.Score != 0.85 {
 					t.Fatalf("%s event mismatch: %v", kind, err)
+				}
+				var gotPoint transport.Position
+				var gotSub event.ONVIFSubscription
+				var gotPolicy event.Policy
+				if err := dst.First(&gotPoint, point.ID).Error; err != nil || gotPoint != point {
+					t.Fatalf("%s 轨迹或待投递报警不一致: %v", kind, err)
+				}
+				if err := dst.First(&gotSub, "did = ?", sub.DID).Error; err != nil || gotSub != sub {
+					t.Fatalf("%s ONVIF 订阅不一致: %v", kind, err)
+				}
+				if err := dst.First(&gotPolicy, "did = ?", policy.DID).Error; err != nil || !gotPolicy.Record || gotPolicy.PreSeconds != policy.PreSeconds {
+					t.Fatalf("%s 预录策略不一致: %v", kind, err)
 				}
 				var gotTerminal transport.Terminal
 				var gotRequest transport.Registration

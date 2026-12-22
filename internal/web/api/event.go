@@ -87,12 +87,15 @@ func (a EventAPI) listEvents(c *gin.Context, in *event.FindEventInput) (any, err
 }
 
 // getEvent 获取单个事件详情
-func (a EventAPI) getEvent(c *gin.Context, in *eventIDInput) (*event.Event, error) {
+func (a EventAPI) getEvent(c *gin.Context, in *eventIDInput) (*eventDetail, error) {
 	out, err := a.eventCore.GetEvent(c.Request.Context(), in.ID)
 	if err == nil && a.eventCore.Workflow() != nil {
 		err = a.eventCore.Workflow().FillNames(c.Request.Context(), []*event.Event{out})
 	}
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	return &eventDetail{Event: out, StartedAtMS: out.StartedAt.UnixMilli()}, nil
 }
 
 // updateEvent 更新事件信息

@@ -65,6 +65,7 @@ var (
 )
 
 type Usecase struct {
+	monitor       onvifMonitor
 	AccessGateway *agplatform.Module
 	Conf          *conf.Bootstrap
 	DB            *gorm.DB
@@ -101,7 +102,7 @@ func NewHTTPHandler(uc *Usecase) http.Handler {
 
 	uc.GB28181API.captures = capture.New(uc.DB, filepath.Join(uc.Conf.ConfigDir, "cover", "captures"))
 	snapshot := uc.GB28181API.captureSettings()
-	uc.GB28181API.captures.SetScheduling(time.Duration(snapshot.ScanIntervalMS)*time.Millisecond, snapshot.ImmediateDispatch)
+	snapshot.applyScheduling(uc.GB28181API.captures)
 	setupRouter(g, uc) // 设置路由处理函数
 	closeTransport := mountTransport(g, uc)
 	// 将 SIP 层 GB 报警上报桥接到事件中心，统一落库到 events 表。
@@ -120,6 +121,7 @@ func NewHTTPHandler(uc *Usecase) http.Handler {
 		var workers sync.WaitGroup
 		workers.Go(func() { stat.LoadTopContext(ctx, system.Getwd()) })
 		workers.Go(func() { sampleGoroutines(ctx) })
+		workers.Go(func() { uc.runONVIFEvents(ctx) })
 		workers.Add(1)
 		go func() { defer workers.Done(); sightcore.Run(ctx) }()
 		workers.Add(1)

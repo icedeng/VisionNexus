@@ -11,8 +11,10 @@
   # 事件保留天数，非正数使用默认 7 天
   [Server.Event]
     RetainDays = 7
+    # 同时维护预录缓存的通道数，需在设备联动策略中单独启用预录
+    PreRecordChannels = 4
 
-  # 部标设备页面始终可用。仅在可信设备网启用 TCP 监听，例如 17608 和 17678。
+  # 部标设备页面始终可用。仅在可信设备网启用信令 TCP 和媒体 TCP 监听。UDP 点播按需监听同号媒体端口。
   [Server.Transport]
     SignalPort = 0
     MediaPort = 0
@@ -64,8 +66,8 @@
     RetainDays = 3
     # 磁盘使用率阈值（百分比），超过则触发循环覆盖
     DiskUsageThreshold = 95.0
-    # MP4 切片时长（秒）
-    SegmentSeconds = 10
+    # MP4 切片时长（秒），有效范围 60–3600
+    SegmentSeconds = 300
 
   [Server.Webhook]
     # 推送目标 URL 数组，secret 内嵌于 URL query 参数（如 http://host/webhook/events?secret=xxx）
@@ -253,6 +255,10 @@
   GBSnapshotUploadTimeoutSeconds = 15
   # GB28181 FFmpeg 抓拍最大并发数，0 表示使用默认值 2
   GBSnapshotFFmpegConcurrency = 2
+  # 抓拍保留天数与容量上限，0 表示关闭相应清理规则。告警只发送提醒。
+  GBSnapshotRetainDays = 0
+  GBSnapshotMaxMiB = 0
+  GBSnapshotWarnPercent = 90
   # 用于流媒体 webhook 回调
   WebHookIP = '127.0.0.1'
   # 媒体服务器 RTP 端口范围

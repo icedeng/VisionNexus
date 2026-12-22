@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { recordingLabel } from "../utils/recordings";
+import { syncRecording } from "../services/recordingStatus";
 import { canPreview, channelListName, channelStatus } from "../utils/channelAccess";
 import { sightCoreChannel } from "../features/sightcore/navigation";
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
@@ -553,7 +555,7 @@ async function load() {
   loading.value = true;
   loadError.value = "";
   try {
-    const { data } = await api.channel(id, channelListName(id) === "devices");
+    const { data } = await api.channel(id, true);
     if (sequence !== loadSequence) return;
     if (!data?.id) throw new Error("通道不存在或响应格式错误");
     channel.value = data;
@@ -665,6 +667,7 @@ async function disconnectLivePreview(id: string) {
 function updateStreamStatus(latest: ApiChannel) {
   if (channel.value?.id !== latest.id) return;
   channel.value.stream_status = latest.stream_status;
+  channel.value.recording_status = latest.recording_status;
   channel.value.is_playing = latest.is_playing;
 }
 
@@ -866,14 +869,12 @@ async function loadUpgradeState() {
   }
 }
 
-async function saveRecordMode() {
-  if (!channel.value) return;
-  const id = channel.value.id;
-  const mode = recordMode.value;
-  const succeeded = await runAction("保存录像模式", () => api.recordMode(id, mode));
-  if (succeeded && channel.value?.id === id) {
-    channel.value.ext = { ...channel.value.ext, record_mode: mode };
-  }
+async function saveRecordMode(refreshOnly = false) {
+  const current = channel.value;
+  if (!current || actionLoading.value) return;
+  const mode = refreshOnly ? undefined : recordMode.value;
+  await runAction(refreshOnly ? "刷新录像状态" : "保存录像策略", () => syncRecording(current, mode));
+  if (channel.value === current) recordMode.value = current.ext?.record_mode || "none";
 }
 
 function historyUnix(value: string) {
@@ -1156,7 +1157,7 @@ watch([supportsVoiceTalk, supportsStandardVoiceTalk, supportsVoiceBroadcast], ([
           <article class="card video-workspace channel-video-workspace">
             <div class="video-tile !border-0 !aspect-video">
               <StreamPlayer ref="livePlayer" :result="play" :poster="snapshotUrl" :autoplay="Boolean(play)" :protocol-priority="liveProtocolPriority" :loading="actionLoading === '开始预览'" loading-text="正在开始预览…" idle-action="开始预览" :idle-hint="canPreview(channel) ? '点击开始预览，查看实时画面' : `${statusLabel}，暂时无法预览`" :disabled="!canPreview(channel) || Boolean(actionLoading) || !!stopTarget" @request-play="startPlay" @retry="startPlay" @protocol-change="previewReady = false" @ready="previewReady = true" @ended="onPreviewEnded()" @error="onPreviewEnded" />
-              <span class="video-meta"><span class="status" :class="channel.is_online || previewReady ? 'online' : canPreview(channel) ? '' : 'offline'">{{ statusLabel }}</span><span v-if="recordMode !== 'none'" class="record-policy">已启用录像</span></span>
+              <span class="video-meta"><span class="status" :class="channel.is_online || previewReady ? 'online' : canPreview(channel) ? '' : 'offline'">{{ statusLabel }}</span><span v-if="channel.ext?.record_mode === 'always' || channel.recording_status === 'recording'" class="record-policy">{{ recordingLabel(channel) }}</span></span>
             </div>
             <div class="video-foot channel-video-foot">
               <div class="stream-context">
@@ -1241,7 +1242,7 @@ watch([supportsVoiceTalk, supportsStandardVoiceTalk, supportsVoiceBroadcast], ([
       </section>
 
       <section v-else-if="activeTab === 'recordings'" id="channel-panel-recordings" class="channel-detail-section" role="tabpanel" aria-labelledby="channel-tab-recordings" tabindex="0">
-        <ChannelRecordingsWorkspace :channel="channel" :is-gb="isGb" v-model:record-mode="recordMode" :busy="Boolean(actionLoading)" :history-active="historyActive" @save="saveRecordMode" @play-device="playDeviceRange">
+        <ChannelRecordingsWorkspace :channel="channel" :is-gb="isGb" v-model:record-mode="recordMode" :busy="Boolean(actionLoading)" :history-active="historyActive" @save="saveRecordMode()" @refresh="saveRecordMode(true)" @play-device="playDeviceRange">
           <template #device-link>
             <RouterLink v-if="onvifDeviceRoute" class="btn" :to="onvifDeviceRoute">前往设备详情查询录像</RouterLink>
           </template>

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { recordingLabel } from "../utils/recordings";
+import { syncRecording } from "../services/recordingStatus";
 import { canPreview, channelStatus } from "../utils/channelAccess";
 import { sightCoreChannel } from "../features/sightcore/navigation";
 import ListPagination from "../components/ListPagination.vue";
@@ -33,6 +35,8 @@ import { useUiStore } from "../stores/ui";
 import { canAttemptPTZ, ptzCapabilityLabel } from "../utils/ptz";
 import SnapshotWorkspace from "../components/SnapshotWorkspace.vue";
 import type { CaptureRecord } from "../types/api";
+import TransportPreview from "../components/TransportPreview.vue";
+import { terminalChannels, useTerminalDirectory } from "../services/transport";
 import StreamPlayer from "../components/StreamPlayer.vue";
 
 const ui = useUiStore();
@@ -74,6 +78,20 @@ function liveStatus(channel: ApiChannel) {
 }
 const actionLoading = ref("");
 const channels = ref<ApiChannel[]>([]);
+const { directory, rows: terminals, error: terminalError, load: loadTerminals } = useTerminalDirectory(true);
+const transportEnabled = computed(() => Boolean(directory.value?.enabled && directory.value.media_port));
+const transportChannels = computed(() => terminals.value.flatMap(terminalChannels));
+const transportGroups = computed(() => {
+  const key = query.value.trim().toLowerCase();
+  return terminals.value.map(t => ({ sim: t.sim, name: t.name,
+    channels: terminalChannels(t).filter(c => `${c.name} ${c.id} ${t.plate}`.toLowerCase().includes(key)),
+  })).filter(g => g.channels.length);
+});
+const isTransport = (channel?: ApiChannel | null) => channel?.type === 'JT/T 1078';
+watch(transportChannels, (items) => {
+  if (!previewSlots.value.some(isTransport)) return;
+  previewSlots.value = previewSlots.value.map(slot => isTransport(slot) ? items.find(item => item.id === slot?.id) || null : slot);
+});
 const devices = ref<ApiDevice[]>([]);
 const channelPage = ref(1);
 const channelTotal = ref(0);
@@ -206,6 +224,7 @@ async function loadChannels(requestedPage = 1) {
   try {
     const { data } = await api.channels({
       page: requestedPage,
+      include_stream_status: true,
       size: channelPageSize.value,
       key: query.value.trim() || undefined,
     });
@@ -254,9 +273,12 @@ async function syncRouteContext() {
     selected.value = "";
     if (previewSlots.value.length) previewSlots.value[activeSlot.value] = null;
     try {
-      if (!matched && route.query.channel) matched = (await api.channel(target)).data;
-      else if (!matched && target) matched = (await api.channels({ stream: target, page: 1, size: 2 })).data.items?.find(item => item.stream === target);
-      else if (!target) matched = (await api.channels({ did: device, page: 1, size: 1 })).data.items?.[0];
+      if (route.query.channel && target.startsWith('jt-')) {
+        if (!directory.value) await loadTerminals();
+        matched = transportChannels.value.find(item => item.id === target);
+      } else if (!matched && route.query.channel) matched = (await api.channel(target, true)).data;
+      else if (!matched && target) matched = (await api.channels({ include_stream_status: true, stream: target, page: 1, size: 2 })).data.items?.find(item => item.stream === target);
+      else if (!target) matched = (await api.channels({ include_stream_status: true, did: device, page: 1, size: 1 })).data.items?.[0];
       if (seq !== targetSequence) return;
       if (!matched || (route.query.channel && matched.id !== target) || (device && matched.did !== device)) {
         targetError.value = `未找到目标 ${target || device}，请核对通道或同步目录。`;
@@ -439,23 +461,14 @@ function openVoiceControls() {
   void router.push({ name: "channel-detail", params: { id: selectedChannel.value.id } });
 }
 
-async function toggleRecording() {
-  if (!selectedChannel.value || actionLoading.value) return;
+async function toggleRecording(refreshOnly = false) {
   const channel = selectedChannel.value;
-  const next =
-    (channel.ext?.record_mode || "none") === "none"
-      ? "always"
-      : "none";
+  if (!channel || isTransport(channel) || actionLoading.value) return;
+  const next = channel.ext?.record_mode === "always" ? "none" : "always";
   try {
-    await action(next === "always" ? "开启手动录像" : "停止录像", () =>
-      api.recordMode(channel.id, next)
-    );
-    channel.ext = {
-      ...channel.ext,
-      record_mode: next,
-    };
+    await action(refreshOnly ? "刷新录像状态" : "保存录像策略", () => syncRecording(channel, refreshOnly ? undefined : next));
   } catch {
-    /* 保持原状态 */
+    // action 已显示服务端返回的错误，syncRecording 已回读策略。
   }
 }
 
@@ -499,7 +512,7 @@ onBeforeUnmount(() => {
       </div>
       <div class="head-actions">
         <button ref="resourceToggle" class="btn" type="button" :aria-expanded="resourcesOpen" aria-controls="live-resources" :aria-label="resourcesOpen ? '收起通道资源' : '展开通道资源'" :title="resourcesOpen ? '收起通道资源' : '展开通道资源'" @click="resourcesOpen = !resourcesOpen"><PanelLeftClose v-if="resourcesOpen" aria-hidden="true" /><PanelLeftOpen v-else aria-hidden="true" />通道资源</button>
-        <button class="btn" :disabled="loading" @click="load">
+        <button class="btn" :disabled="loading" @click="load(); loadTerminals()">
           <RefreshCcw :class="{ 'animate-spin': loading }" />刷新</button>
       </div>
     </header>
@@ -511,13 +524,13 @@ onBeforeUnmount(() => {
       <ShieldAlert /><span>{{ targetError }}</span><button class="btn btn-sm" @click="syncRouteContext">重试</button>
       <button class="btn btn-sm" @click="openResourcePicker">重新选择</button>
     </div>
-    <section v-if="channels.length || previewSlots.length || query || targetError" class="live-monitor-layout" :class="{ 'resources-hidden': !resourcesOpen, 'has-controls': controlsOpen && selectedChannel }">
+    <section v-if="channels.length || transportChannels.length || previewSlots.length || query || targetError" class="live-monitor-layout" :class="{ 'resources-hidden': !resourcesOpen, 'has-controls': controlsOpen && selectedChannel && !isTransport(selectedChannel) }">
       <aside v-if="resourcesOpen" id="live-resources" class="card resource-panel" aria-label="通道资源">
         <div class="card-head live-resource-heading">
           <h2 class="card-title">通道资源</h2>
           <button class="icon-btn" type="button" aria-label="收起通道资源" title="收起通道资源" aria-controls="live-resources" :aria-expanded="resourcesOpen" @click="closeResources"><PanelLeftClose aria-hidden="true" /></button>
           <p class="card-sub">
-              本页 {{ channels.filter((item) => item.is_online).length }} / {{ channels.length }} 路在线
+              本页 {{ channels.filter((item) => item.is_online).length }} / {{ channels.length }} 路在线 · 部标 {{ transportChannels.length }} 路
           </p>
         </div>
         <label class="field mb-3"
@@ -529,6 +542,17 @@ onBeforeUnmount(() => {
             placeholder="搜索通道名称、编号或流"
         /></label>
         <div :key="`${channelPage}-${channelPageSize}`" class="resource-tree">
+          <p v-if="terminalError" class="warning-box" role="alert">{{ terminalError }}</p>
+          <template v-for="group in transportGroups" :key="group.sim">
+            <button class="tree-group" type="button" :aria-expanded="resourceGroupExpanded(group.sim)" @click="toggleResourceGroup(group.sim)">
+              <span>部标 · {{ group.name }}</span><small>{{ group.channels.length }}</small><ChevronDown :class="{ rotated: resourceGroupExpanded(group.sim) }" />
+            </button>
+            <div v-if="resourceGroupExpanded(group.sim)" class="tree-group-items">
+              <button v-for="item in group.channels" :key="item.id" type="button" class="tree-item" :class="{ active: selected === item.id }" :aria-pressed="selected === item.id" @click="selectResource(item)">
+                <Radio aria-hidden="true" /><span class="resource-channel-name">通道 {{ item.channel_id }}</span><i class="resource-status-dot" :class="{ 'is-online': item.is_online }" />
+              </button>
+            </div>
+          </template>
           <template v-for="device in devices" :key="device.id">
             <button
               v-if="channelsForDevice(device.id).length"
@@ -593,7 +617,7 @@ onBeforeUnmount(() => {
               <Radio aria-hidden="true" /><span class="resource-channel-name">{{ channel.name || channel.channel_id || channel.id }}</span><i class="resource-status-dot" :class="{ 'is-online': channel.is_online }" aria-hidden="true" />
             </button>
           </div>
-          <p v-if="!filteredChannels.length" class="live-resource-empty" role="status">{{ loading ? '正在搜索通道…' : '未找到匹配通道，请调整关键词。' }}</p>
+          <p v-if="!filteredChannels.length && !transportGroups.length" class="live-resource-empty" role="status">{{ loading ? '正在搜索通道…' : '未找到匹配通道，请调整关键词。' }}</p>
         </div>
         <ListPagination v-model:size="channelPageSize" label="通道资源分页" :page="channelPage" :total="channelTotal" :disabled="loading" @change="changeChannelPage" />
         <p class="live-resource-hint">选择通道以替换窗口 {{ activeSlot + 1 }}</p>
@@ -619,7 +643,7 @@ onBeforeUnmount(() => {
               }}
               ·
               {{
-                playResults[selectedChannel?.id || ""] ? "地址已加载" : "待加载"
+                isTransport(selectedChannel) ? liveStatus(selectedChannel) : playResults[selectedChannel?.id || ""] ? "地址已加载" : "待加载"
               }}</span
             >
           </div>
@@ -627,8 +651,9 @@ onBeforeUnmount(() => {
             <div class="segmented live-layout-switch" aria-label="分屏布局"><button v-for="item in ['1', '4', '9', '16']" :key="item" type="button" :class="{ active: layout === item }" :aria-pressed="layout === item" @click="layout = item">{{ item }} 分屏</button></div>
             <button v-if="wallImmersive" class="btn" type="button" @click="openResourcePicker"><PanelLeftOpen aria-hidden="true" />选择通道</button>
             <button v-if="playResults[selectedChannel?.id || '']" class="btn" type="button" :disabled="!canPreview(selectedChannel) || Boolean(actionLoading)" @click="startPlay()"><LoaderCircle v-if="previewLoadingId === selectedChannel?.id" class="animate-spin" aria-hidden="true" /><RefreshCcw v-else aria-hidden="true" />重新预览</button>
-            <button class="btn" type="button" :disabled="!(selectedChannel && (selectedChannel.is_online || readyChannels[selectedChannel.id])) || Boolean(actionLoading)" @click="snapshot"><LoaderCircle v-if="actionLoading === '抓拍'" class="animate-spin" aria-hidden="true" /><Aperture v-else aria-hidden="true" />抓拍</button>
-            <button ref="controlsToggle" class="btn" type="button" :disabled="!selectedChannel" :aria-expanded="controlsOpen && Boolean(selectedChannel)" aria-controls="live-controls" @click="toggleControls"><PanelRight aria-hidden="true" />通道控制</button>
+            <RouterLink v-if="selectedChannel && isTransport(selectedChannel)" class="btn" :to="{ name: 'transport-channel-detail', params: { sim: selectedChannel.device_id, channel: selectedChannel.channel_id } }">部标通道与录像</RouterLink>
+            <button v-if="!isTransport(selectedChannel)" class="btn" type="button" :disabled="!(selectedChannel && (selectedChannel.is_online || readyChannels[selectedChannel.id])) || Boolean(actionLoading)" @click="snapshot"><LoaderCircle v-if="actionLoading === '抓拍'" class="animate-spin" aria-hidden="true" /><Aperture v-else aria-hidden="true" />抓拍</button>
+            <button v-if="!isTransport(selectedChannel)" ref="controlsToggle" class="btn" type="button" :disabled="!selectedChannel" :aria-expanded="controlsOpen && Boolean(selectedChannel)" aria-controls="live-controls" @click="toggleControls"><PanelRight aria-hidden="true" />通道控制</button>
             <button ref="fullscreenToggle" class="btn" type="button" :disabled="fullscreenBusy" :aria-pressed="wallImmersive" :title="wallImmersive ? '退出电视墙全屏（Esc）' : '电视墙全屏'" @click="toggleWallFullscreen"><Minimize v-if="wallImmersive" aria-hidden="true" /><Maximize v-else aria-hidden="true" />{{ wallImmersive ? '退出全屏' : '电视墙全屏' }}</button>
           </div>
         </div>
@@ -643,8 +668,14 @@ onBeforeUnmount(() => {
             @pointerdown.capture="$event.pointerType !== 'mouse' && showTileControls(index)"
           >
             <div class="live-tile-picture">
+            <TransportPreview
+              v-if="channel && isTransport(channel)" :key="channel.id" compact
+              :sim="channel.device_id || ''" :channel="Number(channel.channel_id)"
+              :online="Boolean(channel.is_online)" :enabled="transportEnabled"
+              @ready="readyChannels[channel.id] = $event"
+            />
             <StreamPlayer
-              v-if="channel"
+              v-else-if="channel"
               :key="channel.id"
               wall
               :result="playResults[channel.id]"
@@ -667,12 +698,12 @@ onBeforeUnmount(() => {
               <button class="channel-preview-start" type="button" :aria-label="`为窗口 ${index + 1} 选择通道`" @click="openResourcePicker"><Plus aria-hidden="true" /><span class="live-preview-label">选择通道</span></button>
               <small class="live-preview-hint">从通道资源添加画面</small>
             </div>
-            <span v-if="channel && (!channel.is_online || readyChannels[channel.id] || (channel.ext?.record_mode || 'none') !== 'none')" class="video-meta"
+            <span v-if="channel && (!channel.is_online || readyChannels[channel.id] || channel.recording_status === 'recording' || channel.ext?.record_mode === 'always')" class="video-meta"
               ><span v-if="readyChannels[channel.id] || !channel.is_online" class="status" :class="readyChannels[channel.id] ? 'online' : canPreview(channel) ? 'info' : 'offline'">{{ liveStatus(channel) }}</span
               ><span
-                v-if="(channel.ext?.record_mode || 'none') !== 'none'"
+                v-if="channel.recording_status === 'recording' || channel.ext?.record_mode === 'always'"
                 class="record-policy"
-                >已启用录像</span
+                >{{ recordingLabel(channel) }}</span
               ></span
             >
             <button class="live-tile-caption" type="button" :aria-pressed="activeSlot === index" :title="channel ? `${channel.name || '未命名通道'} · ${channel.channel_id || channel.id}` : '选择此窗口'" @click="selectSlot(index)">
@@ -700,7 +731,7 @@ onBeforeUnmount(() => {
           >
         </details>
       </article>
-      <aside v-if="controlsOpen && selectedChannel" id="live-controls" ref="controlsPanel" class="card live-controls" aria-label="当前通道控制">
+      <aside v-if="controlsOpen && selectedChannel && !isTransport(selectedChannel)" id="live-controls" ref="controlsPanel" class="card live-controls" aria-label="当前通道控制">
         <div class="live-controls-heading"><div><h2 class="card-title">通道控制</h2><p class="card-sub">{{ selectedChannel.name || selectedChannel.channel_id || selectedChannel.id }}</p></div><button class="icon-btn" type="button" aria-label="收起通道控制" @click="closeControls"><X aria-hidden="true" /></button></div>
         <section class="control-panel">
           <div class="card-head">
@@ -871,19 +902,20 @@ onBeforeUnmount(() => {
           </div>
           <label class="toggle-row"
             ><span
-              ><strong>手动录像</strong
+              ><strong>持续录像策略</strong
               ><small class="text-slate-500"
-                >开启后录制，手动停止后结束</small
+                >{{ selectedChannel ? recordingLabel(selectedChannel) : '请选择通道' }}</small
               ></span
             ><span class="switch"
               ><input
-                :disabled="Boolean(actionLoading)"
+                :disabled="!selectedChannel || Boolean(actionLoading)"
                 :checked="
                   (selectedChannel?.ext?.record_mode || 'none') !== 'none'
                 "
                 type="checkbox"
-                @change="toggleRecording" /><span class="slider" /></span
+                @click.prevent="toggleRecording()" /><span class="slider" /></span
           ></label>
+          <button class="btn btn-sm" type="button" :disabled="Boolean(actionLoading)" @click="toggleRecording(true)"><RefreshCcw />刷新录像状态</button>
           <div class="button-row mt-3">
             <RouterLink
               class="btn btn-sm flex-1"

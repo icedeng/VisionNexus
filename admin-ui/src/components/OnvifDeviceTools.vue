@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { Bell, History, Play } from '@lucide/vue'
 import { apiUrl, errorMessage } from '../services/api'
 import { http } from '../services/http'
@@ -18,6 +18,7 @@ interface Notice {
   data: Record<string, string>
 }
 const props = defineProps<{
+  deviceId: string
   path: string
   features?: { events: boolean; recording: boolean; replay: boolean }
   fetching: boolean
@@ -38,11 +39,33 @@ const end = ref('')
 const querying = ref(false)
 const recordingError = ref('')
 const queryController = new AbortController()
+const monitor = ref<{ enabled: boolean; state: 'disabled' | 'waiting' | 'connected' | 'retrying' }>()
+const monitorStatus = { disabled: '已关闭', waiting: '等待连接', connected: '订阅正常', retrying: '连接中断，正在重试' }
+const monitorError = ref('')
+const saving = ref(false)
+let poll: number | undefined
+async function updateMonitor(enabled?: boolean) {
+  if (saving.value) return
+  saving.value = true
+  try {
+    const path = `${props.path}/event-monitor`
+    const config = { signal: queryController.signal }
+    const { data } = enabled === undefined ? await http.get(path, config) : await http.put(path, { enabled }, config)
+    monitor.value = data
+    monitorError.value = ''
+  } catch (e) { monitorError.value = errorMessage(e, '后台订阅状态不可用') }
+  finally { saving.value = false }
+}
+onMounted(() => {
+  void updateMonitor()
+  poll = window.setInterval(() => { if (!document.hidden) void updateMonitor() }, 10000)
+})
 let eventsController: AbortController | undefined
 
 onBeforeUnmount(() => {
   eventsController?.abort()
   queryController.abort()
+  window.clearInterval(poll)
 })
 
 function capabilityNote(enabled: boolean | undefined, service: string, hint: string) {
@@ -127,14 +150,21 @@ function replay() {
             {{
               listening
                 ? `正在订阅，已保留 ${events.length} 条事件`
-                : capabilityNote(features?.events, '事件订阅', '订阅后显示最近 100 条事件，仅在本页接收。')
+                : capabilityNote(features?.events, '事件订阅', '临时订阅仅在本页显示最近 100 条事件。')
             }}
           </p>
         </div>
         <button class="btn" :disabled="!listening && !features?.events" @click="subscribe">
-          {{ listening ? '停止订阅' : '订阅事件' }}
+          {{ listening ? '停止临时订阅' : '临时订阅' }}
         </button>
       </div>
+      <p class="card-sub">后台订阅会持续把设备事件写入事件中心，离开页面后继续运行。初始状态仅供本页查看。</p>
+      <div class="button-row">
+        <button class="btn btn-sm" :disabled="saving || !monitor || (!monitor.enabled && !features?.events)" @click="updateMonitor(!monitor?.enabled)">{{ monitor?.enabled ? '关闭后台订阅' : '开启后台订阅' }}</button>
+        <span v-if="monitor && !monitorError" role="status">{{ monitorStatus[monitor.state] }}</span>
+        <RouterLink class="btn btn-sm" :to="{ name: 'events', query: { did: deviceId, status: 'all' } }">查看事件中心</RouterLink>
+      </div>
+      <p v-if="monitorError" class="warning-box" role="alert">{{ monitorError }}</p>
       <p v-if="eventError" class="warning-box" role="alert">{{ eventError }}</p>
       <ol v-if="events.length" class="events" aria-label="最近设备事件" tabindex="0">
         <li v-for="(ev, i) in events" :key="i">

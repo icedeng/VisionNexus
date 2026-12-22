@@ -9,12 +9,55 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
+	"github.com/icedeng/VisionNexus/internal/adapter/rtmpadapter"
+	"github.com/icedeng/VisionNexus/internal/conf"
 	"github.com/icedeng/VisionNexus/internal/core/ipc"
 	"github.com/icedeng/VisionNexus/internal/core/ipc/store/ipcdb"
 	"github.com/icedeng/VisionNexus/internal/core/recording"
 	"github.com/ixugo/goddd/domain/uniqueid"
 	"gorm.io/gorm"
 )
+
+type webhookRecorder struct {
+	recording.SMSProvider
+	stops int
+}
+
+func (r *webhookRecorder) StopRecord(_, _, _, _ string) error {
+	r.stops++
+	return nil
+}
+
+func TestStreamUnregisterRecordingLifecycle(t *testing.T) {
+	ch := &ipc.Channel{ID: "mp7", Type: ipc.TypeRTMP, App: "live", Stream: "camera", IsOnline: true, IsPlaying: true}
+	core := newChannelMediaServerAPI(t, ch).ipc
+	recorder := new(webhookRecorder)
+	w := WebHookAPI{
+		ipcCore: core, log: slog.Default(),
+		recordingCore: recording.NewCore(nil, recording.WithSMSProvider(recorder)),
+		protocols:     map[string]ipc.Protocoler{ipc.TypeRTMP: rtmpadapter.NewAdapter(core, new(conf.Bootstrap))},
+	}
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest("POST", "/webhook/on_stream_changed", nil)
+	for _, schema := range []string{"rtmp", "rtsp", "hls.fmp4"} {
+		if _, err := w.onStreamChanged(c, &onStreamChangedInput{App: ch.App, Stream: ch.Stream, Schema: schema}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if recorder.stops != 0 {
+		t.Fatalf("ZLM 注销时重复下发停录 %d 次", recorder.stops)
+	}
+	if _, err := w.onPlay(c, &onPublishInput{App: ch.App, Stream: ch.Stream}); err != nil {
+		t.Fatal(err)
+	}
+	row, err := core.GetChannel(t.Context(), ch.ID)
+	if err != nil || row.IsOnline || row.IsPlaying || row.Config.StoppedAt == nil {
+		t.Fatal("缺流重试后应保持离线且未播放", err)
+	}
+	if _, err := w.onStreamChanged(c, &onStreamChangedInput{AppName: ch.App, StreamName: ch.Stream}); err != nil || recorder.stops != 1 {
+		t.Fatal("Lalmax 注销应保留显式停录", err)
+	}
+}
 
 type capturedGBMediaEvent struct {
 	mediaServerID string

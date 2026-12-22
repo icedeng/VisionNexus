@@ -216,9 +216,17 @@ func (c Core) ensureUnused(ctx context.Context, server *MediaServer, deleting bo
 				}
 			}
 		} else {
-			result, err := c.GetMediaList(server)
-			if err != nil || len(result.Data) > 0 {
-				return reason.ErrBadRequest.WithMsg("节点仍有媒体流或无法确认空闲，请先停止相关业务")
+			driver, ok := c.drivers[server.Type].(*LalmaxDriver)
+			if !ok {
+				return reason.ErrBadRequest.WithMsg("媒体驱动未提供空闲检查")
+			}
+			engine := driver.withConfig(server)
+			idle, err := engine.Idle(ctx)
+			if err != nil {
+				return reason.ErrBadRequest.WithMsg("无法确认节点空闲，请检查 Lalmax 的 getMediaList 和 listRtpServer 兼容接口")
+			}
+			if !idle {
+				return reason.ErrBadRequest.WithMsg("节点仍有媒体流或 RTP 会话，请先停止相关业务")
 			}
 		}
 	}

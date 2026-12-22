@@ -48,18 +48,20 @@ type Terminal struct {
 func (Terminal) TableName() string { return "jt_terminals" }
 
 type Service struct {
-	db        *gorm.DB
-	cfg       conf.Transport
-	Warning   string
-	mu        sync.Mutex
-	logMu     sync.Mutex
-	recent    map[AccessEvent]time.Time
-	sessions  map[string]*session
-	previews  map[string]*preview
-	listeners []net.Listener
-	ctx       context.Context
-	cancel    context.CancelFunc
-	wg        sync.WaitGroup
+	db         *gorm.DB
+	cfg        conf.Transport
+	Warning    string
+	mu         sync.Mutex
+	logMu      sync.Mutex
+	recent     map[AccessEvent]time.Time
+	sessions   map[string]*session
+	previews   map[string]*preview
+	listeners  []net.Listener
+	udp        *net.UDPConn
+	alarmReady chan struct{}
+	ctx        context.Context
+	cancel     context.CancelFunc
+	wg         sync.WaitGroup
 }
 
 type session struct {
@@ -67,11 +69,13 @@ type session struct {
 	conn    net.Conn
 	mu      sync.Mutex
 	seq     uint16
+	catalog *catalogRequest
+	parts   *catalogParts
 }
 
 // Models 仅列出部标持久数据，跨库工具复用此清单，无需启动监听或恢复在线会话。
 func Models() []any {
-	return []any{new(Terminal), new(Registration), new(AccessEvent)}
+	return []any{new(Terminal), new(Registration), new(AccessEvent), new(Position)}
 }
 
 func New(db *gorm.DB, cfg conf.Transport) (*Service, error) {
@@ -82,7 +86,7 @@ func New(db *gorm.DB, cfg conf.Transport) (*Service, error) {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Service{db: db, cfg: cfg, ctx: ctx, cancel: cancel, sessions: make(map[string]*session), previews: make(map[string]*preview)}
+	s := &Service{alarmReady: make(chan struct{}, 1), db: db, cfg: cfg, ctx: ctx, cancel: cancel, sessions: make(map[string]*session), previews: make(map[string]*preview)}
 	if cfg.SignalPort == 0 && cfg.MediaPort == 0 {
 		return s, nil
 	}
@@ -366,6 +370,7 @@ func (s *Service) endLocked(v *session) {
 		return
 	}
 	delete(s.sessions, v.sim)
+	s.endCatalogLocked(v)
 	for _, p := range s.previews {
 		if p.session == v {
 			p.cancel()
@@ -389,7 +394,7 @@ func (s *Service) signal(conn net.Conn) {
 	deadline := time.Now().Add(15 * time.Second)
 	for {
 		_ = conn.SetReadDeadline(deadline)
-		m, err := readMessage(r)
+		m, err := v.readMessage(r)
 		if err != nil {
 			if errors.Is(err, os.ErrDeadlineExceeded) {
 				closed = "终端心跳超时"
@@ -450,8 +455,11 @@ func (s *Service) signal(conn net.Conn) {
 	}
 }
 func (s *Service) report(v *session, m message) byte {
+	var point Position
 	updates := map[string]any{}
 	switch m.kind {
+	case 0x1205:
+		return s.acceptCatalog(v, m.body)
 	case 2, 3:
 		if len(m.body) != 0 {
 			return 2
@@ -468,7 +476,7 @@ func (s *Service) report(v *session, m message) byte {
 			body = body[2:]
 		}
 		var err error
-		updates, err = location(body)
+		point, err = location(body)
 		if err != nil {
 			return 2
 		}
@@ -480,7 +488,15 @@ func (s *Service) report(v *session, m message) byte {
 	if s.sessions[v.sim] != v {
 		return 1
 	}
-	updates["last_seen"] = time.Now().Unix()
+	now := time.Now().Unix()
+	if m.kind == 0x200 || m.kind == 0x201 {
+		point.SIM, point.ReceivedAt = v.sim, now
+		if err := s.savePosition(point); err != nil {
+			return 1
+		}
+		return 0
+	}
+	updates["last_seen"] = now
 	if s.db.WithContext(s.ctx).Model(&Terminal{}).Where("sim = ?", v.sim).Updates(updates).Error != nil {
 		return 1
 	}

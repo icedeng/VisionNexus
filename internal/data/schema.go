@@ -25,15 +25,15 @@ import (
 	"gorm.io/gorm"
 )
 
-const SchemaVersion = "0.0.40"
-const SchemaRemark = "移除旧推拉流表、校正虚拟设备通道数并清理已结束抓拍的临时地址"
+const SchemaVersion = "0.0.41"
+const SchemaRemark = "新增 ONVIF 后台事件订阅与报警预录策略及取证时长"
 
 func coreModels() []any {
 	return []any{
 		new(version.Version), new(sms.MediaServer), new(ipc.Device), new(ipc.Channel),
 		new(ipc.GBTaskStateRecord), new(ipc.GBCascadeTaskRouteRecord), new(ipc.DeviceHistoryRecord),
 		new(uniqueid.UniqueID), new(recording.Recording),
-		new(event.Event), new(event.Policy), new(event.Action),
+		new(event.Event), new(event.Policy), new(event.Action), new(event.ONVIFSubscription),
 		new(event.EvidenceTask), new(event.AlarmReport), new(event.MediaCleanupTask),
 		new(config.Config), new(metadata.Metadata),
 		new(capture.Record), new(capture.Schedule),

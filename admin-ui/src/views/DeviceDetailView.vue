@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { recordingLabel } from "../utils/recordings";
 import CopyIdentifier from '../components/CopyIdentifier.vue'
 import { sightCoreChannel } from "../features/sightcore/navigation";
 import ListPagination from "../components/ListPagination.vue";
@@ -557,6 +558,7 @@ function updateStreamStatus(latest: ApiChannel) {
   const row = relatedChannels.value.find(item => item.id === latest.id);
   if (!row) return;
   row.stream_status = latest.stream_status;
+  row.recording_status = latest.recording_status;
   row.is_playing = latest.is_playing;
 }
 
@@ -953,7 +955,7 @@ watch(() => route.params.id, () => {
                       <td data-label="通道名称"><RouterLink class="resource-name-link" :to="`/channels/${encodeURIComponent(channel.id)}`" @click="rememberChannel(channel.id)">{{ channel.name || "未命名通道" }}</RouterLink></td>
                       <td data-label="通道编码" class="mono"><CopyIdentifier :value="channel.channel_id || channel.id" /></td>
                       <td data-label="在线状态"><span class="status" :class="channel.is_online ? 'online' : 'offline'">{{ channel.is_online ? "在线" : "离线" }}</span></td>
-                      <td data-label="推流状态"><span class="status" :class="{ online: channel.stream_status === 'streaming' }" :title="channel.stream_status === 'streaming' ? '媒体节点已收到直播流' : channel.stream_status === 'idle' ? '媒体节点当前没有此通道的直播流' : '暂时无法获取媒体节点状态，请刷新重试'">{{ channel.stream_status === 'streaming' ? '推流中' : channel.stream_status === 'idle' ? '未推流' : '未知' }}</span></td>
+                      <td data-label="推流状态"><span class="status" :class="{ online: channel.stream_status === 'streaming' }" :title="channel.stream_status === 'streaming' ? '媒体节点已收到直播流' : channel.stream_status === 'idle' ? '媒体节点当前没有此通道的直播流' : '暂时无法获取媒体节点状态，请刷新重试'">{{ channel.stream_status === 'streaming' ? '推流中' : channel.stream_status === 'idle' ? '未推流' : '未知' }}</span><small class="block">{{ recordingLabel(channel) }}</small></td>
                       <td data-label="云台能力">{{ channel.ptz_capable ? "声明支持" : "未确认" }}</td>
                       <td data-label="AI 分析"><RouterLink class="resource-name-link" :to="sightCoreChannel(channel.id)" :aria-label="`管理${channel.name || channel.id}的分析任务`">管理分析</RouterLink></td>
                       <td data-label="操作" class="resource-actions-cell"><div class="resource-inline-actions">

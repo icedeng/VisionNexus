@@ -1,4 +1,4 @@
-// Package capture 管理永久抓拍文件、抓拍任务与持久化定时计划。
+// Package capture 管理抓拍文件、抓拍任务与持久化定时计划。
 package capture
 
 import (
@@ -63,6 +63,10 @@ type Service struct {
 	db                *gorm.DB
 	root              string
 	mu                sync.Mutex // 序列化文件重命名、删除与任务去重，避免元数据和磁盘相互覆盖。
+	retentionMu       sync.RWMutex
+	manualDeletion    uint64
+	retention         Retention
+	retentionWake     chan struct{}
 	wake              chan struct{}
 	schedulingMu      sync.RWMutex
 	scanInterval      time.Duration
@@ -70,7 +74,7 @@ type Service struct {
 }
 
 func New(db *gorm.DB, root string) *Service {
-	return &Service{db: db, root: root, wake: make(chan struct{}, 1), scanInterval: time.Second}
+	return &Service{db: db, root: root, retentionWake: make(chan struct{}, 1), wake: make(chan struct{}, 1), scanInterval: time.Second}
 }
 
 // SetScheduling 热更新队列扫描周期；默认每秒扫描，不主动唤醒入队任务。
@@ -301,6 +305,11 @@ func (s *Service) Rename(ctx context.Context, id, name string) (*Record, error) 
 func (s *Service) Delete(ctx context.Context, id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.manualDeletion++
+	return s.deleteLocked(ctx, id)
+}
+
+func (s *Service) deleteLocked(ctx context.Context, id string) error {
 	row, err := s.Get(ctx, id)
 	if err != nil {
 		return err

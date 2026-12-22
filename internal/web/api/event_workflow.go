@@ -17,8 +17,15 @@ import (
 	"gorm.io/gorm"
 )
 
+// 仅管理端详情返回绝对时间。保留原始 started_at，便于旧客户端继续展示。
+type eventDetail struct {
+	*event.Event
+	StartedAtMS int64 `json:"started_at_ms"`
+}
+
 type eventPolicyInput struct {
-	DID string `uri:"did" json:"-" binding:"required"`
+	DID        string `uri:"did" json:"-" binding:"required"`
+	PreSeconds *int   `json:"pre_seconds"`
 	event.Policy
 }
 
@@ -29,7 +36,14 @@ func (a EventAPI) eventWorkflow() (*event.Workflow, error) {
 	}
 	return w, nil
 }
-func (a EventAPI) getEventPolicy(c *gin.Context, _ *struct{}) (*event.Policy, error) {
+
+type eventPolicyStatus struct {
+	*event.Policy
+	PreReady    int `json:"pre_ready"`
+	PreCapacity int `json:"pre_capacity"`
+}
+
+func (a EventAPI) getEventPolicy(c *gin.Context, _ *struct{}) (*eventPolicyStatus, error) {
 	w, err := a.eventWorkflow()
 	if err != nil {
 		return nil, err
@@ -37,7 +51,12 @@ func (a EventAPI) getEventPolicy(c *gin.Context, _ *struct{}) (*event.Policy, er
 	if err = w.CheckDevice(c.Request.Context(), c.Param("did")); err != nil {
 		return nil, err
 	}
-	return w.Policy(c.Request.Context(), c.Param("did"))
+	p, err := w.Policy(c.Request.Context(), c.Param("did"))
+	if err != nil {
+		return nil, err
+	}
+	ready, capacity := w.PreBufferStatus(p.DID, p.PreSeconds)
+	return &eventPolicyStatus{p, ready, capacity}, nil
 }
 func (a EventAPI) saveEventPolicy(c *gin.Context, in *eventPolicyInput) (*event.Policy, error) {
 	w, err := a.eventWorkflow()
@@ -52,6 +71,16 @@ func (a EventAPI) saveEventPolicy(c *gin.Context, in *eventPolicyInput) (*event.
 	}
 	p := in.Policy
 	p.DID = in.DID
+	if in.PreSeconds != nil {
+		p.PreSeconds = *in.PreSeconds
+	} else if p.Record {
+		// 旧客户端修改报警后时长时保留当前预录值。SavePolicy 仍校验策略版本。
+		current, err := w.Policy(c.Request.Context(), in.DID)
+		if err != nil {
+			return nil, err
+		}
+		p.PreSeconds = current.PreSeconds
+	}
 	return w.SavePolicy(c.Request.Context(), p, eventActor(c))
 }
 func eventActor(c *gin.Context) string {

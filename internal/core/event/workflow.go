@@ -22,6 +22,7 @@ type Policy struct {
 	DID             string    `gorm:"column:did;primaryKey;size:128" json:"did"`
 	Snapshot        bool      `gorm:"not null;default:false" json:"snapshot"`
 	Record          bool      `gorm:"not null;default:false" json:"record"`
+	PreSeconds      int       `gorm:"not null;default:0" json:"pre_seconds"`
 	ClipSeconds     int       `gorm:"not null;default:15" json:"clip_seconds"`
 	CooldownSeconds int       `gorm:"not null;default:60" json:"cooldown_seconds"`
 	Revision        int       `gorm:"not null;default:1" json:"revision"`
@@ -55,10 +56,12 @@ type ProcessInput struct {
 }
 
 type Workflow struct {
-	db      *gorm.DB
-	mu      sync.RWMutex
-	execute EvidenceExecutor
-	change  func(*gorm.DB, int64, string) error
+	db           *gorm.DB
+	mu           sync.RWMutex
+	execute      EvidenceExecutor
+	buffer       func(context.Context)
+	bufferStatus func(string, int) (int, int)
+	change       func(*gorm.DB, int64, string) error
 }
 
 func NewWorkflow(db *gorm.DB) *Workflow      { return &Workflow{db: db} }
@@ -90,6 +93,12 @@ func (w *Workflow) Policy(ctx context.Context, did string) (*Policy, error) {
 	return &p, err
 }
 func (w *Workflow) SavePolicy(ctx context.Context, p Policy, actor string) (*Policy, error) {
+	if p.PreSeconds != 0 && (p.PreSeconds < 5 || p.PreSeconds > 15) {
+		return nil, reason.ErrBadRequest.WithMsg("预录时长须为 0 或 5–15 秒")
+	}
+	if !p.Record {
+		p.PreSeconds = 0
+	}
 	if p.ClipSeconds < 5 || p.ClipSeconds > 120 || p.CooldownSeconds < 10 || p.CooldownSeconds > 3600 {
 		return nil, reason.ErrBadRequest.WithMsg("视频时长须为 5–120 秒，取证间隔须为 10–3600 秒")
 	}
@@ -107,7 +116,7 @@ func (w *Workflow) SavePolicy(ctx context.Context, p Policy, actor string) (*Pol
 		if p.Revision != saved.Revision && !(p.Revision == 0 && saved.Revision == 1 && saved.UpdatedBy == "") {
 			return reason.ErrBadRequest.WithMsg("策略已被修改，请刷新后重新保存")
 		}
-		saved.Snapshot, saved.Record = p.Snapshot, p.Record
+		saved.Snapshot, saved.Record, saved.PreSeconds = p.Snapshot, p.Record, p.PreSeconds
 		saved.ClipSeconds, saved.CooldownSeconds = p.ClipSeconds, p.CooldownSeconds
 		saved.Revision++
 		saved.UpdatedBy = actor

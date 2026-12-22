@@ -76,7 +76,7 @@ func (a *API) listCaptures(c *gin.Context) {
 	}
 	q := a.S.ChannelQuery(a.S.DB.Model(&capture.Record{}), principal(c).App, "channel_captures.channel_id").Where("channel_captures.state = ?", "succeeded")
 	q, err := a.resourceFilter(c, q, "", "channel_captures.channel_id")
-	// 永久图片默认列出全部历史；只有显式时间参数才限制区间。
+	// 默认列出保留期内的全部图片。只有显式时间参数才限制查询区间。
 	if err == nil && (c.Query("start") != "" || c.Query("end") != "") {
 		q, err = timeFilter(c, q, "channel_captures.created_at")
 	}

@@ -15,19 +15,21 @@ import (
 
 // EvidenceTask 与事件在同一事务落库。策略冻结在任务中，历史事件不追溯补拍。
 type EvidenceTask struct {
-	EventID        int64      `gorm:"primaryKey" json:"event_id"`
-	CID            string     `gorm:"column:cid;size:128;index:idx_event_evidence_channel_time,priority:1" json:"cid"`
-	PolicyRevision int        `json:"policy_revision"`
-	ClipSeconds    int        `json:"clip_seconds"`
-	State          string     `gorm:"size:16;not null;index" json:"state"`
-	SnapshotState  string     `gorm:"size:16" json:"snapshot_state"`
-	VideoState     string     `gorm:"size:16" json:"video_state"`
-	SnapshotError  string     `json:"snapshot_error,omitempty"`
-	VideoError     string     `json:"video_error,omitempty"`
-	CreatedAt      time.Time  `gorm:"index:idx_event_evidence_channel_time,priority:2" json:"created_at"`
-	StartedAt      *time.Time `json:"started_at,omitempty"`
-	FinishedAt     *time.Time `json:"finished_at,omitempty"`
-	Event          Event      `gorm:"constraint:OnDelete:CASCADE" json:"-"`
+	EventID            int64      `gorm:"primaryKey" json:"event_id"`
+	CID                string     `gorm:"column:cid;size:128;index:idx_event_evidence_channel_time,priority:1" json:"cid"`
+	PolicyRevision     int        `json:"policy_revision"`
+	PreSeconds         int        `gorm:"not null;default:0" json:"pre_seconds"`
+	PreRecordedSeconds int        `gorm:"not null;default:0" json:"pre_recorded_seconds"`
+	ClipSeconds        int        `json:"clip_seconds"`
+	State              string     `gorm:"size:16;not null;index" json:"state"`
+	SnapshotState      string     `gorm:"size:16" json:"snapshot_state"`
+	VideoState         string     `gorm:"size:16" json:"video_state"`
+	SnapshotError      string     `json:"snapshot_error,omitempty"`
+	VideoError         string     `json:"video_error,omitempty"`
+	CreatedAt          time.Time  `gorm:"index:idx_event_evidence_channel_time,priority:2" json:"created_at"`
+	StartedAt          *time.Time `json:"started_at,omitempty"`
+	FinishedAt         *time.Time `json:"finished_at,omitempty"`
+	Event              Event      `gorm:"constraint:OnDelete:CASCADE" json:"-"`
 }
 
 func (EvidenceTask) TableName() string { return "event_evidence_tasks" }
@@ -55,7 +57,7 @@ func EnqueueEvidence(tx *gorm.DB, e *Event) error {
 	if !p.Snapshot && !p.Record {
 		return nil
 	}
-	t := EvidenceTask{EventID: e.ID, CID: e.CID, PolicyRevision: p.Revision, ClipSeconds: p.ClipSeconds, State: "queued", SnapshotState: "not_requested", VideoState: "not_requested"}
+	t := EvidenceTask{EventID: e.ID, CID: e.CID, PolicyRevision: p.Revision, ClipSeconds: p.ClipSeconds, PreSeconds: p.PreSeconds, State: "queued", SnapshotState: "not_requested", VideoState: "not_requested"}
 	if p.Snapshot {
 		t.SnapshotState = "queued"
 	}
@@ -107,6 +109,23 @@ func (w *Workflow) SetEvidenceExecutor(execute EvidenceExecutor) {
 	w.mu.Unlock()
 }
 
+// SetPreBuffer 与取证任务共用启停信号。状态查询只读，不能触发点播。
+func (w *Workflow) SetPreBuffer(run func(context.Context), status func(string, int) (int, int)) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.buffer, w.bufferStatus = run, status
+}
+
+func (w *Workflow) PreBufferStatus(did string, seconds int) (int, int) {
+	w.mu.RLock()
+	status := w.bufferStatus
+	w.mu.RUnlock()
+	if status == nil {
+		return 0, 0
+	}
+	return status(did, seconds)
+}
+
 // RunEvidenceWorkers 有限并发处理持久任务。失败不晚到补拍，防止用之后画面冒充报警现场。
 func (w *Workflow) RunEvidenceWorkers(ctx context.Context) {
 	// 单实例生命周期恢复：执行中的任务在重启后不重放。
@@ -115,6 +134,12 @@ func (w *Workflow) RunEvidenceWorkers(ctx context.Context) {
 		return
 	}
 	var wg sync.WaitGroup
+	w.mu.RLock()
+	buffer := w.buffer
+	w.mu.RUnlock()
+	if buffer != nil {
+		wg.Go(func() { buffer(ctx) })
+	}
 	for range 2 {
 		wg.Add(1)
 		go func() {
@@ -175,8 +200,9 @@ func (w *Workflow) processNextEvidence(ctx context.Context) {
 	taskCtx, cancel := context.WithTimeout(ctx, time.Duration(task.ClipSeconds+150)*time.Second)
 	defer cancel()
 	type result struct {
-		kind, path string
-		err        error
+		kind, path  string
+		preRecorded int
+		err         error
 	}
 	results := make(chan result, 2)
 	count := 0
@@ -189,12 +215,16 @@ func (w *Workflow) processNextEvidence(ctx context.Context) {
 			continue
 		}
 		count++
+		// 两个执行器并发，视频返回的实际预录时长必须与抓拍结果隔离。
+		input, frozen := e, task
+		input.Evidence = &frozen
 		go func(kind string) {
 			out := result{kind: kind}
 			if stale {
 				out.err = errors.New("排队超出实时取证窗口，未补拍之后的画面")
 			} else {
-				out.path, out.err = safeExecuteEvidence(execute, taskCtx, &e, kind, task.ClipSeconds)
+				out.path, out.err = safeExecuteEvidence(execute, taskCtx, &input, kind, frozen.ClipSeconds)
+				out.preRecorded = frozen.PreRecordedSeconds
 			}
 			results <- out
 		}(kind)
@@ -223,6 +253,7 @@ func (w *Workflow) processNextEvidence(ctx context.Context) {
 			task.VideoState, task.VideoError = state, message
 			if out.err == nil {
 				updates["video_path"] = out.path
+				task.PreRecordedSeconds = out.preRecorded
 			}
 		}
 		if i == count-1 {
@@ -245,7 +276,7 @@ func (w *Workflow) processNextEvidence(ctx context.Context) {
 					return err
 				}
 			}
-			if err := tx.Model(&EvidenceTask{}).Where("event_id = ?", e.ID).Select("state", "snapshot_state", "video_state", "snapshot_error", "video_error", "finished_at").Updates(&task).Error; err != nil {
+			if err := tx.Model(&EvidenceTask{}).Where("event_id = ?", e.ID).Select("state", "snapshot_state", "video_state", "pre_recorded_seconds", "snapshot_error", "video_error", "finished_at").Updates(&task).Error; err != nil {
 				return err
 			}
 			return w.changed(tx, e.ID, "event.evidence.updated")

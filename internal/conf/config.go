@@ -40,7 +40,7 @@ type AccessGateway struct {
 
 type Transport struct {
 	SignalPort int    `comment:"JT/T 808 TCP 端口，0 关闭监听"`
-	MediaPort  int    `comment:"JT/T 1078 TCP 端口，0 关闭预览"`
+	MediaPort  int    `comment:"JT/T 1078 媒体端口，TCP 常驻、UDP 按需，0 关闭媒体"`
 	MediaIP    string `comment:"终端可达的媒体接收 IPv4 地址"`
 }
 
@@ -94,7 +94,8 @@ type ServerRecording struct {
 }
 
 type ServerEvent struct {
-	RetainDays int `comment:"事件保留天数，非正数使用默认 7 天"`
+	PreRecordChannels int `comment:"报警预录并发通道上限，默认 4，最多 16，仅启用预录的报警策略使用"`
+	RetainDays        int `comment:"事件保留天数，非正数使用默认 7 天"`
 }
 
 type ServerHTTP struct {
@@ -946,6 +947,9 @@ type Media struct {
 	GBSnapshotProbeTimeoutSeconds  int    `comment:"多帧模式ffprobe超时秒数，默认10"`
 	GBSnapshotAnalyzeDurationMS    int    `comment:"FFmpeg分析预算毫秒，默认5000，不是固定等待时间"`
 	GBSnapshotProbeSizeBytes       int    `comment:"FFmpeg探测字节预算，默认5000000"`
+	GBSnapshotRetainDays           int    `comment:"抓拍成功后保留天数，0 关闭按天清理"`
+	GBSnapshotMaxMiB               int    `comment:"抓拍原图与缩略图容量上限 MiB，0 不限"`
+	GBSnapshotWarnPercent          int    `comment:"抓拍目录所在磁盘用量告警百分比，0 关闭"`
 	GBSnapshotJPEGQuality          int    `comment:"FFmpeg JPEG质量参数，默认2，范围2–31，越小质量越高"`
 	WebHookIP                      string `comment:"用于流媒体 webhook 回调"`
 	RTPPortRange                   string `comment:"媒体服务器 RTP 端口范围"`

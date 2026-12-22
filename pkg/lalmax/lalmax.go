@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -22,7 +23,7 @@ type Engine struct {
 
 func NewEngine() Engine {
 	pool := &http.Transport{MaxConnsPerHost: 100, MaxIdleConnsPerHost: 30, MaxIdleConns: 30}
-	return Engine{cli: &http.Client{Transport: pool, Timeout: 5 * time.Second}}
+	return Engine{cli: &http.Client{Transport: pool, Timeout: 5 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 func (e Engine) SetConfig(settings Config) Engine { return Engine{cfg: settings, cli: e.cli} }
 
@@ -61,10 +62,38 @@ func (e *Engine) exchange(ctx context.Context, method, path string, body io.Read
 	}
 	reply, err := e.cli.Do(request)
 	if err != nil {
-		return err
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("lalmax: 无法连接节点接口")
 	}
 	defer reply.Body.Close()
-	return json.NewDecoder(reply.Body).Decode(out)
+	switch reply.StatusCode {
+	case http.StatusOK:
+	case http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusNotImplemented:
+		return ErrEndpointUnavailable
+	default:
+		return fmt.Errorf("lalmax: 节点返回 HTTP %d", reply.StatusCode)
+	}
+	const maxBytes = 16 << 20
+	payload, err := io.ReadAll(io.LimitReader(reply.Body, maxBytes+1))
+	if err != nil {
+		return err
+	}
+	if len(payload) > maxBytes {
+		return fmt.Errorf("lalmax: 节点响应超过 16 MiB")
+	}
+	var status struct {
+		Code      *int `json:"code"`
+		ErrorCode *int `json:"error_code"`
+	}
+	if err := json.Unmarshal(payload, &status); err != nil {
+		return err
+	}
+	if status.Code == nil && status.ErrorCode == nil {
+		return fmt.Errorf("lalmax: 节点响应缺少状态码")
+	}
+	return json.Unmarshal(payload, out)
 }
 func (e *Engine) get(ctx context.Context, path string, out any) error {
 	return e.exchange(ctx, http.MethodGet, path, nil, out)
