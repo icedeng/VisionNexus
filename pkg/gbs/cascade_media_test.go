@@ -1071,9 +1071,12 @@ func TestCascadeMediaHooksRespectDisabledDeviceCapabilitiesBeforeSourceRegistrat
 			device := &ipc.Device{DeviceID: persistentDevice.DeviceID, StreamMode: test.streamMode}
 			mediaServer := &sms.MediaServer{ID: sms.DefaultMediaServerID}
 			calls := 0
-			api.cascadePlay = func(context.Context, *PlayInput) error {
+			api.cascadePlay = func(_ context.Context, in *PlayInput) error {
 				calls++
-				return nil
+				if in.StreamMode != 0 {
+					t.Fatalf("disabled RTP over TCP reached cascade hook with mode %d", in.StreamMode)
+				}
+				return errors.New("stop after checking UDP hook")
 			}
 			api.cascadeHistory = func(context.Context, *HistoryInput) error {
 				calls++
@@ -1083,7 +1086,11 @@ func TestCascadeMediaHooksRespectDisabledDeviceCapabilitiesBeforeSourceRegistrat
 			if _, err := api.acquireCascadeSource(t.Context(), mediaServer, device, channel, &test.offer); err == nil {
 				t.Fatalf("disabled %s cascade media source was accepted", test.disabled)
 			}
-			if calls != 0 {
+			wantCalls := 0
+			if test.disabled == "rtp_over_tcp" {
+				wantCalls = 1 // 收流可回退到 UDP，禁用的下载倍速仍必须拒绝。
+			}
+			if calls != wantCalls {
 				t.Fatalf("disabled %s reached custom media hook %d times", test.disabled, calls)
 			}
 			if len(api.cascadeSources) != 0 {
@@ -2967,10 +2974,6 @@ func newCascadeMediaCore(t *testing.T) (ipc.Adapter, *ipc.Device, *ipc.Channel) 
 	if err := db.Create(device).Error; err != nil {
 		t.Fatal(err)
 	}
-	// GORM 会对带 default 标签的零值写入数据库默认值 1；该夹具明确验证 UDP。
-	if err := db.Model(device).UpdateColumn("stream_mode", 0).Error; err != nil {
-		t.Fatal(err)
-	}
 	if err := db.Create(channel).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -3038,7 +3041,7 @@ func TestCascadeUnconfirmedRouteStopsBeforeForwarding(t *testing.T) {
 
 func testCascadeRealtimeRoute(t *testing.T, mismatch bool) {
 	t.Helper()
-	adapter, persistentDevice, persistentChannel := newCascadeMediaCore(t)
+	adapter, persistentDevice, _ := newCascadeMediaCore(t)
 	routeDevice := &ipc.Device{ID: "GB_cascade_path_c", DeviceID: testCascadePathC, Type: ipc.TypeGB28181, IsOnline: true}
 	routeChannel := &ipc.Channel{
 		ID: "GBC_cascade_path_c", DID: routeDevice.ID, DeviceID: routeDevice.DeviceID,
@@ -3050,7 +3053,7 @@ func testCascadeRealtimeRoute(t *testing.T, mismatch bool) {
 	if err := adapter.Store().Channel().Create(t.Context(), routeChannel); err != nil {
 		t.Fatal(err)
 	}
-	persistentChannel = routeChannel
+	persistentChannel := routeChannel
 	connection := newFlowConnection()
 	connection.remote = &net.UDPAddr{IP: net.ParseIP("192.0.2.30"), Port: 5060}
 	runtimeDevice := &Device{

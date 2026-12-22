@@ -2,8 +2,8 @@ package gbs
 
 import (
 	"net/url"
-	"time"
 
+	"github.com/icedeng/VisionNexus/pkg/gbs/m"
 	"github.com/icedeng/VisionNexus/pkg/gbs/sip"
 )
 
@@ -23,30 +23,23 @@ type Notify struct {
 
 // 兼容通知不参与报警入库结果判定，不重试，避免重复投递。
 func notify(event *Notify) {
-	if event == nil || config == nil {
+	notifyWithConfig(legacyConfig(), event)
+}
+
+func notifyWithConfig(cfg *m.Config, event *Notify) {
+	if event == nil || cfg == nil {
 		return
 	}
-	if endpoint, exists := config.NotifyMap[event.Method]; exists {
+	if endpoint, exists := cfg.NotifyMap[event.Method]; exists {
 		_ = sip.PostJSONNotification(endpoint, event)
 	}
 }
 
-func activityEvent(method, key, id string, status any) *Notify {
-	fields := map[string]any{key: id, "time": time.Now().Unix(), "status": status}
-	return &Notify{Method: method, Data: fields}
-}
-func notifyDevicesAcitve(id, status string) *Notify {
-	return activityEvent(NotifyMethodDevicesActive, "deviceid", id, status)
-}
-func notifyChannelsActive(ch Channels) *Notify {
-	return activityEvent(NotifyMethodChannelsActive, "channelid", ch.ChannelID, ch.Status)
-}
-func notifyDevicesRegister(device Devices) *Notify {
-	device.Sys = *config.GB28181
-	return &Notify{Data: device, Method: NotifyMethodDevicesRegister}
-}
-func notifyRecordStop(path string, args url.Values) *Notify {
-	fields := map[string]any{"url": config.Media.HTTP + "/" + path}
+func notifyRecordStop(cfg *m.Config, path string, args url.Values) *Notify {
+	if cfg == nil {
+		return nil
+	}
+	fields := map[string]any{"url": cfg.Media.HTTP + "/" + path}
 	for key := range args {
 		fields[key] = args.Get(key)
 	}

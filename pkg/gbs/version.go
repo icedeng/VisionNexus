@@ -1,6 +1,7 @@
 package gbs
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -409,11 +410,6 @@ func (g *GB28181API) getDeviceGBProtocolVersion(deviceID string) GBProtocolVersi
 	return GBVersion10
 }
 
-// getDeviceGBVersion 保留原有年份返回格式，未知时按 2011 处理。
-func (g *GB28181API) getDeviceGBVersion(deviceID string) string {
-	return g.getDeviceGBProtocolVersion(deviceID).StandardYear()
-}
-
 // validateCascadeRuntimeDeviceTarget 统一校验自定义级联下游钩子使用的设备运行态。
 // 未装配运行态存储时保留独立协议测试和嵌入调用兼容；生产 Server 始终装配该存储。
 func (g *GB28181API) validateCascadeRuntimeDeviceTarget(deviceID string) error {
@@ -489,12 +485,69 @@ func ValidateRTPStreamMode(streamMode int8) error {
 	return nil
 }
 
-func (g *GB28181API) requireMediaTransport(deviceID string, streamMode int8, feature string) error {
-	if p := g.externalMediaPort(); p != nil {
-		if _, err := p.CheckNewBusiness(g.serviceContext(), deviceID, streamMode, feature); err != nil {
-			return err
-		}
+// 仅适配 RTP 收流，SIP 连接和直接 TCP 文件下载分别由各自的协议流程决定。
+func compatibleRTPMode(version GBProtocolVersion, disabled bool, mode int8) int8 {
+	if (mode == 1 || mode == 2) && (disabled || version != "" && !version.Capabilities().RTPOverTCP) {
+		return 0
 	}
+	return mode
+}
+
+func adaptRTPMode(deviceID string, version GBProtocolVersion, disabled bool, mode *int8) {
+	next := compatibleRTPMode(version, disabled, *mode)
+	if next == *mode {
+		return
+	}
+	reason := "当前协议档案不支持 RTP over TCP"
+	if disabled {
+		reason = "设备已禁用 RTP over TCP"
+	}
+	slog.Info("自动调整国标 RTP 收流模式", "device_id", deviceID, "effective_version", version,
+		"old_stream_mode", *mode, "new_stream_mode", next, "reason", reason)
+	*mode = next
+}
+
+// 手动预建且从未注册的设备可以预选 TCP。无版本头的实际注册仍按协商档案处理。
+func deviceRTPProfile(device *ipc.Device) (GBProtocolVersion, bool) {
+	version, source := resolveGBProtocolVersion(device.Ext, "")
+	if source == "default" && device.Ext.GBEffectiveVersion == "" && !device.IsOnline &&
+		device.Address == "" && device.Ext.GBRegistrationClosed == nil {
+		version = ""
+	}
+	_, disabled := gbDisabledCapabilitySet(device.Ext.GBDisabledCapabilities)["rtp_over_tcp"]
+	return version, disabled
+}
+
+// NeedsRTPModeRepair 供启动恢复筛选旧记录，写入时仍需基于锁定后的档案重新判断。
+func NeedsRTPModeRepair(device *ipc.Device) bool {
+	version, disabled := deviceRTPProfile(device)
+	return compatibleRTPMode(version, disabled, device.StreamMode) != device.StreamMode
+}
+
+func applyNegotiatedProfile(device *ipc.Device, declared string) GBProtocolVersion {
+	version := applyGBProtocolVersion(&device.Ext, declared)
+	_, disabled := gbDisabledCapabilitySet(device.Ext.GBDisabledCapabilities)["rtp_over_tcp"]
+	adaptRTPMode(device.DeviceID, version, disabled, &device.StreamMode)
+	return version
+}
+
+// RTPModeError 仅封装可直接展示给管理端的协议校验错误。
+type RTPModeError struct{ error }
+
+// 播放请求可能持有重新注册前的旧值。先按当前档案适配，再校验协议和网关能力。
+func (g *GB28181API) prepareMediaTransport(ctx context.Context, deviceID string, mode *int8, feature string) error {
+	adaptRTPMode(deviceID, g.getDeviceGBProtocolVersion(deviceID), g.isDeviceCapabilityDisabled(deviceID, "rtp_over_tcp"), mode)
+	if err := g.requireMediaTransport(deviceID, *mode, feature); err != nil {
+		return &RTPModeError{err}
+	}
+	if p := g.externalMediaPort(); p != nil {
+		_, err := p.CheckNewBusiness(ctx, deviceID, *mode, feature)
+		return err
+	}
+	return nil
+}
+
+func (g *GB28181API) requireMediaTransport(deviceID string, streamMode int8, feature string) error {
 	if err := ValidateRTPStreamMode(streamMode); err != nil {
 		return err
 	}

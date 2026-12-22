@@ -1205,7 +1205,6 @@ func (tx *Transaction) Close() {
 		return
 	}
 	tx.closeOnce.Do(func() {
-		// logrus.Traceln("closed tx", tx.key, time.Now().Format("2006-01-02 15:04:05"))
 		if tx.owner != nil {
 			tx.owner.rmTX(tx)
 		}
@@ -1223,8 +1222,8 @@ func (tx *Transaction) Close() {
 // Response Response
 func (tx *Transaction) receiveResponse(msg *Response) {
 	defer func() {
-		if r := recover(); r != nil {
-			// logrus.Errorln("send to closed channel, txkey:", tx.key, "message: \n", msg.String())
+		if recover() != nil {
+			slog.Error("处理 SIP 响应时发生异常，已丢弃响应", "tx_key", tx.key)
 		}
 	}()
 	if security := tx.messageSecurity(); security != nil {

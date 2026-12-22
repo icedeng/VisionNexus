@@ -11,7 +11,7 @@ import (
 // GBDeviceControl 执行 GB 附录 A.2.3 统一设备控制。
 func (c Core) GBDeviceControl(ctx context.Context, deviceID string, in *GBDeviceControlInput) (*GBDeviceControlOutput, error) {
 	if in == nil {
-		return nil, reason.ErrBadRequest.SetMsg("invalid gb device control request")
+		return nil, reason.ErrBadRequest.WithMsg("invalid gb device control request")
 	}
 	dev, err := c.GetDevice(ctx, deviceID)
 	if err != nil {
@@ -19,16 +19,16 @@ func (c Core) GBDeviceControl(ctx context.Context, deviceID string, in *GBDevice
 	}
 	protocol, ok := c.protocols[dev.GetType()]
 	if !ok {
-		return nil, reason.ErrBadRequest.SetMsg("unsupported protocol")
+		return nil, reason.ErrBadRequest.WithMsg("unsupported protocol")
 	}
 	ctrl, ok := protocol.(GBDeviceControlCapable)
 	if !ok {
-		return nil, reason.ErrBadRequest.SetMsg("protocol does not support gb device control")
+		return nil, reason.ErrBadRequest.WithMsg("protocol does not support gb device control")
 	}
 
 	in.Action = strings.ToLower(strings.TrimSpace(in.Action))
 	if in.Action == "" {
-		return nil, reason.ErrBadRequest.SetMsg("action is required")
+		return nil, reason.ErrBadRequest.WithMsg("action is required")
 	}
 	if in.Timeout <= 0 {
 		in.Timeout = 6
@@ -42,7 +42,7 @@ func (c Core) GBDeviceControl(ctx context.Context, deviceID string, in *GBDevice
 // GBDeviceQuery 执行 GB 附录 A.2.4 统一设备查询。
 func (c Core) GBDeviceQuery(ctx context.Context, deviceID string, in *GBDeviceQueryInput) (*GBDeviceQueryOutput, error) {
 	if in == nil {
-		return nil, reason.ErrBadRequest.SetMsg("invalid gb device query request")
+		return nil, reason.ErrBadRequest.WithMsg("invalid gb device query request")
 	}
 	dev, err := c.GetDevice(ctx, deviceID)
 	if err != nil {
@@ -50,16 +50,16 @@ func (c Core) GBDeviceQuery(ctx context.Context, deviceID string, in *GBDeviceQu
 	}
 	protocol, ok := c.protocols[dev.GetType()]
 	if !ok {
-		return nil, reason.ErrBadRequest.SetMsg("unsupported protocol")
+		return nil, reason.ErrBadRequest.WithMsg("unsupported protocol")
 	}
 	query, ok := protocol.(GBDeviceQueryCapable)
 	if !ok {
-		return nil, reason.ErrBadRequest.SetMsg("protocol does not support gb device query")
+		return nil, reason.ErrBadRequest.WithMsg("protocol does not support gb device query")
 	}
 
 	in.Action = strings.ToLower(strings.TrimSpace(in.Action))
 	if in.Action == "" {
-		return nil, reason.ErrBadRequest.SetMsg("action is required")
+		return nil, reason.ErrBadRequest.WithMsg("action is required")
 	}
 	if in.Timeout <= 0 {
 		in.Timeout = 6
@@ -75,7 +75,7 @@ func (c Core) GBDeviceConfig(ctx context.Context, deviceID string, in *GBDeviceC
 	if in == nil || (in.BasicParam == nil && in.VideoParamConfig == nil && in.AudioParamConfig == nil && in.SVACEncodeConfig == nil && in.SVACDecodeConfig == nil &&
 		in.VideoParamAttribute == nil && in.VideoRecordPlan == nil && in.VideoAlarmRecord == nil && in.PictureMask == nil &&
 		in.FrameMirror == nil && in.AlarmReport == nil && in.OSDConfig == nil && in.SnapShotConfig == nil) {
-		return nil, reason.ErrBadRequest.SetMsg("at least one device config section is required")
+		return nil, reason.ErrBadRequest.WithMsg("at least one device config section is required")
 	}
 	dev, err := c.GetDevice(ctx, deviceID)
 	if err != nil {
@@ -83,11 +83,11 @@ func (c Core) GBDeviceConfig(ctx context.Context, deviceID string, in *GBDeviceC
 	}
 	protocol, ok := c.protocols[dev.GetType()]
 	if !ok {
-		return nil, reason.ErrBadRequest.SetMsg("unsupported protocol")
+		return nil, reason.ErrBadRequest.WithMsg("unsupported protocol")
 	}
 	configurer, ok := protocol.(GBDeviceConfigCapable)
 	if !ok {
-		return nil, reason.ErrBadRequest.SetMsg("protocol does not support gb device config")
+		return nil, reason.ErrBadRequest.WithMsg("protocol does not support gb device config")
 	}
 	if strings.TrimSpace(in.TargetID) == "" {
 		in.TargetID = dev.DeviceID
@@ -108,7 +108,7 @@ func (c Core) GBAppendixA4Snapshot(ctx context.Context, deviceID string, in *GBA
 		return nil, err
 	}
 	if !dev.IsGB28181() {
-		return nil, reason.ErrBadRequest.SetMsg("protocol does not support gb appendix a4 snapshot")
+		return nil, reason.ErrBadRequest.WithMsg("protocol does not support gb appendix a4 snapshot")
 	}
 	if in == nil {
 		in = &GBAppendixA4SnapshotInput{}

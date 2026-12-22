@@ -309,12 +309,6 @@ func (g *GB28181API) storeSnapshotStateMemoryLocked(state SnapshotState) {
 	}
 }
 
-func (g *GB28181API) deleteSnapshotState(deviceID, sessionID string) {
-	if err := g.deleteSnapshotStateContext(context.Background(), deviceID, sessionID); err != nil {
-		slog.Error("delete snapshot state", "device_id", deviceID, "session_id", sessionID, "err", err)
-	}
-}
-
 func (g *GB28181API) deleteSnapshotStateContext(ctx context.Context, deviceID, sessionID string) error {
 	if g == nil {
 		return nil

@@ -445,12 +445,8 @@ func (g *GB28181API) releaseInboundEventSubscriptionsOwnedByDeviceContext(ctx co
 	})
 }
 
-// releaseOutgoingSubscriptionsForDevice 在删除仍在线的设备前，尽力发送同对话退订。
+// releaseOutgoingSubscriptionsForDeviceContext 在删除仍在线的设备前，尽力发送同对话退订。
 // 发送或应答失败不能阻止设备删除，本地索引始终立即释放。
-func (g *GB28181API) releaseOutgoingSubscriptionsForDevice(deviceID string) {
-	g.releaseOutgoingSubscriptionsForDeviceContext(g.serviceContext(), deviceID)
-}
-
 func (g *GB28181API) releaseOutgoingSubscriptionsForDeviceContext(ctx context.Context, deviceID string) {
 	if g == nil {
 		return

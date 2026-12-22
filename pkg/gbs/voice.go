@@ -277,7 +277,7 @@ func (g *GB28181API) StartVoice(ctx context.Context, in *VoiceInput) error {
 		}
 	}
 	if in.Mode == voiceModeTalk || in.Mode == voiceModeTalkStandard {
-		if err := g.requireMediaTransport(in.Channel.DeviceID, in.StreamMode, "语音会话"); err != nil {
+		if err := g.prepareMediaTransport(ctx, in.Channel.DeviceID, &in.StreamMode, "语音会话"); err != nil {
 			return err
 		}
 	}
@@ -611,10 +611,6 @@ func (g *GB28181API) newBroadcastSessionContext(ctx context.Context, in *VoiceIn
 		CreatedAt: time.Now(),
 		ready:     make(chan error, 1),
 	}, nil
-}
-
-func (g *GB28181API) resolveVoiceMediaSource(in *VoiceInput) (*voiceMediaSource, error) {
-	return g.resolveVoiceMediaSourceContext(context.Background(), in)
 }
 
 func (g *GB28181API) resolveVoiceMediaSourceContext(ctx context.Context, in *VoiceInput) (*voiceMediaSource, error) {

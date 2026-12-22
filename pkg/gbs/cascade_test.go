@@ -1176,8 +1176,10 @@ func TestCascadeTLSDialerVerifiesServerCertificate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tlsConfig.RootCAs == nil || len(tlsConfig.RootCAs.Subjects()) != 1 {
-		t.Fatalf("custom TLS CA pool subjects = %d, want 1", len(tlsConfig.RootCAs.Subjects()))
+	wantRoots := x509.NewCertPool()
+	wantRoots.AddCert(certificate)
+	if tlsConfig.RootCAs == nil || !tlsConfig.RootCAs.Equal(wantRoots) {
+		t.Fatal("自定义 TLS 根证书池与指定证书不一致")
 	}
 
 	trusted := testCascadeTLSPlatform(t, "3.0")

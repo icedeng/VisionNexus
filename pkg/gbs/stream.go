@@ -159,20 +159,6 @@ func (g *GB28181API) compareAndDeleteChannelStream(key string, stream *Streams) 
 	return g.streams.CompareAndDelete(key, stream)
 }
 
-func (g *GB28181API) loadAndDeleteChannelStream(key string) (*Streams, bool) {
-	if g == nil || g.streams == nil {
-		return nil, false
-	}
-	stream, ok := g.streams.Load(key)
-	if !ok || stream == nil {
-		return stream, ok && g.streams.CompareAndDelete(key, stream)
-	}
-	if !g.compareAndDeleteChannelStream(key, stream) {
-		return nil, false
-	}
-	return stream, true
-}
-
 // 当前系统中存在的流列表
 type streamsList struct {
 	// key=ssrc value=PlayParams  播放对应的PlayParams 用来发送bye获取tag，callid等数据
@@ -181,7 +167,7 @@ type streamsList struct {
 	Succ *sync.Map
 }
 
-var StreamList streamsList
+var StreamList = streamsList{Response: new(sync.Map), Succ: new(sync.Map)}
 
 const gbSSRCSuffixCount = 10000
 

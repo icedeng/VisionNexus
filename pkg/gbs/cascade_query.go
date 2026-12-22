@@ -1689,7 +1689,7 @@ func rewriteCascadeQueryResponse(body []byte, query cascadeQueryEnvelope, platfo
 				if err := decoder.DecodeElement(&original, &value); err != nil {
 					return nil, fmt.Errorf("decode downstream %s: %w", name, err)
 				}
-				rewritten := original
+				var rewritten string
 				switch name {
 				case "CmdType":
 					rewritten = gbQueryCmdTypeForVersion(query.CmdType, version)

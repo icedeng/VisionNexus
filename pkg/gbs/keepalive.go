@@ -212,7 +212,7 @@ func (g *GB28181API) persistKeepaliveObservation(
 		device.Address = observation.address
 		device.Transport = observation.transport
 		setPersistedRegistrationClosed(device, false)
-		effectiveVersion = applyGBProtocolVersion(&device.Ext, observation.declaredVersion)
+		effectiveVersion = applyNegotiatedProfile(device, observation.declaredVersion)
 		disabledCapabilities = append([]string(nil), device.Ext.GBDisabledCapabilities...)
 		return nil
 	}, func(device *Device) {

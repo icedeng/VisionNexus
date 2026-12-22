@@ -98,8 +98,10 @@ func (s *DeviceHistoryStore) Record(ctx context.Context, deviceID, kind, address
 	}
 	var previous DeviceHistoryRecord
 	interval := 0
-	if err := s.db.WithContext(ctx).Where("device_id = ? AND kind = ?", deviceID, kind).Order("recorded_at DESC").First(&previous).Error; err == nil {
-		interval = maxInt(0, int(at.Sub(previous.RecordedAt.Time).Seconds()))
+	if err := s.db.WithContext(ctx).Where("device_id = ? AND kind = ?", deviceID, kind).Order("recorded_at DESC, id DESC").Take(&previous).Error; err == nil {
+		interval = max(0, int(at.Sub(previous.RecordedAt.Time).Seconds()))
+	} else if !orm.IsErrRecordNotFound(err) {
+		return err
 	}
 	record := &DeviceHistoryRecord{
 		DeviceID: deviceID, Kind: kind, RecordedAt: orm.Time{Time: at},
@@ -109,13 +111,6 @@ func (s *DeviceHistoryStore) Record(ctx context.Context, deviceID, kind, address
 		return err
 	}
 	return s.prune(ctx, deviceID, kind)
-}
-
-func maxInt(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
 }
 
 func (s *DeviceHistoryStore) prune(ctx context.Context, deviceID, kind string) error {
@@ -133,7 +128,7 @@ func (s *DeviceHistoryStore) prune(ctx context.Context, deviceID, kind string) e
 	db := s.db.WithContext(ctx)
 	candidates := db.Model(new(DeviceHistoryRecord)).
 		Where("device_id = ? AND kind = ?", deviceID, kind).
-		Order("recorded_at DESC")
+		Order("recorded_at DESC, id DESC")
 	overflow := retentionOverflowIDs(db, candidates, cfg.MaxRecords)
 	return db.Where("id IN (?)", overflow).Delete(new(DeviceHistoryRecord)).Error
 }
@@ -143,8 +138,8 @@ func (s *DeviceHistoryStore) List(ctx context.Context, deviceID, kind string, pa
 		return []*DeviceHistoryRecord{}, 0, nil
 	}
 	var items []*DeviceHistoryRecord
-	total, err := orm.FindWithContext(ctx, s.db, &items, page, func(db *gorm.DB) *gorm.DB {
-		return db.Where("device_id = ? AND kind = ?", deviceID, kind).Order("recorded_at DESC")
+	total, err := orm.ListWithContext(ctx, s.db, &items, page, func(db *gorm.DB) *gorm.DB {
+		return db.Where("device_id = ? AND kind = ?", deviceID, kind).Order("recorded_at DESC, id DESC")
 	})
 	return items, total, err
 }

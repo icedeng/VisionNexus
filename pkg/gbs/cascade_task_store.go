@@ -61,15 +61,6 @@ func (g *GB28181API) cascadeTaskRouteStorer() gbCascadeTaskRouteStorer {
 	return store
 }
 
-func (route *cascadeTaskRoute) persistentState() cascadeTaskRoutePersistentState {
-	if route == nil {
-		return cascadeTaskRoutePersistentState{}
-	}
-	route.notifyMu.Lock()
-	defer route.notifyMu.Unlock()
-	return route.persistentStateLocked()
-}
-
 func (route *cascadeTaskRoute) persistentStateLocked() cascadeTaskRoutePersistentState {
 	updatedAt := route.lastUpdatedAt()
 	state := cascadeTaskRoutePersistentState{

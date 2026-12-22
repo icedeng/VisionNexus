@@ -1333,16 +1333,6 @@ func (g *GB28181API) commitOutgoingSubscriptionNotifyState(ctx *sip.Context) err
 	return nil
 }
 
-// commitOutgoingSubscriptionNotify 在尚未确认 SIP 事务时提交 NOTIFY，并把对话错误映射为 SIP 错误响应。
-func (g *GB28181API) commitOutgoingSubscriptionNotify(ctx *sip.Context) bool {
-	if err := g.commitOutgoingSubscriptionNotifyState(ctx); err != nil {
-		respondOutgoingSubscriptionNotifyError(ctx, err)
-		ctx.Abort()
-		return false
-	}
-	return true
-}
-
 // commitOutgoingSubscriptionNotifyAfterResponse 用于业务正文已校验且 200 OK 已成功写出的路径。
 func (g *GB28181API) commitOutgoingSubscriptionNotifyAfterResponse(ctx *sip.Context) bool {
 	if err := g.commitOutgoingSubscriptionNotifyState(ctx); err != nil {
@@ -2404,20 +2394,6 @@ func clearEventNotifyOverload(sub *eventSubscription, expectedDialogCSeq uint32)
 	sub.notifyDispatchMu.Unlock()
 }
 
-func (g *GB28181API) eventSubscriptionCurrent(key any, sub *eventSubscription, now time.Time) bool {
-	if g == nil || sub == nil {
-		return false
-	}
-	current, exists := g.eventSubscribers.Load(key)
-	if !exists || current != sub {
-		return false
-	}
-	sub.mu.Lock()
-	expiresAt := sub.ExpiresAt
-	sub.mu.Unlock()
-	return !subscriptionExpiredAt(now, expiresAt)
-}
-
 func (g *GB28181API) eventSubscriptionCurrentForDispatch(key any, sub *eventSubscription, expectedCascade *cascadeWorker, expectedDialogCSeq uint32, now time.Time) bool {
 	if g == nil || sub == nil {
 		return false
@@ -2994,12 +2970,7 @@ func (g *GB28181API) sendCurrentEventNotifyAttemptContext(ctx context.Context, k
 	return sent, response, err
 }
 
-// sendEventNotifyForDispatchContext 发送已绑定订阅代次的事件，不要求调用方持有发送锁。
-func (g *GB28181API) sendEventNotifyForDispatchContext(ctx context.Context, sub *eventSubscription, expectedCascade *cascadeWorker, expectedDialogCSeq uint32, cmdType string, body []byte) (bool, error) {
-	sent, _, err := g.sendEventNotifyForDispatchAttemptContext(ctx, sub, expectedCascade, expectedDialogCSeq, cmdType, body)
-	return sent, err
-}
-
+// sendEventNotifyForDispatchAttemptContext 发送已绑定订阅代次的事件，不要求调用方持有发送锁。
 func (g *GB28181API) sendEventNotifyForDispatchAttemptContext(ctx context.Context, sub *eventSubscription, expectedCascade *cascadeWorker, expectedDialogCSeq uint32, cmdType string, body []byte) (bool, *sip.Response, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -3014,13 +2985,8 @@ func (g *GB28181API) sendEventNotifyForDispatchAttemptContext(ctx context.Contex
 	return sent, response, err
 }
 
-// sendEventNotifyLockedContextForDispatch 在实际生成请求的状态快照内再次核对订阅代次，
+// sendEventNotifyLockedContextForDispatchAttempt 在实际生成请求的状态快照内再次核对订阅代次，
 // 关闭预检查后并发续订把旧批次套用到新对话上的窗口。
-func (g *GB28181API) sendEventNotifyLockedContextForDispatch(ctx context.Context, sub *eventSubscription, expectedCascade *cascadeWorker, expectedDialogCSeq uint32, cmdType string, body []byte) ([]string, bool, error) {
-	downstreamKeys, sent, _, err := g.sendEventNotifyLockedContextForDispatchAttempt(ctx, sub, expectedCascade, expectedDialogCSeq, cmdType, body)
-	return downstreamKeys, sent, err
-}
-
 func (g *GB28181API) sendEventNotifyLockedContextForDispatchAttempt(ctx context.Context, sub *eventSubscription, expectedCascade *cascadeWorker, expectedDialogCSeq uint32, cmdType string, body []byte) ([]string, bool, *sip.Response, error) {
 	expectation := &eventNotifyDispatchExpectation{cascade: expectedCascade, dialogCSeq: expectedDialogCSeq}
 	var response *sip.Response
@@ -3066,10 +3032,6 @@ func (g *GB28181API) sendEventNotifyLockedContext(ctx context.Context, sub *even
 		downstreamKeys = g.detachEventSubscriptionAfterNotifyFailureContextExpected(ctx, sub, expectation)
 	}
 	return downstreamKeys, err
-}
-
-func (g *GB28181API) sendDirectEventNotifyContext(ctx context.Context, sub *eventSubscription, cmdType string, body []byte) (*sip.Response, error) {
-	return g.sendDirectEventNotifyContextExpected(ctx, sub, cmdType, body, nil)
 }
 
 func (g *GB28181API) sendDirectEventNotifyContextExpected(ctx context.Context, sub *eventSubscription, cmdType string, body []byte, expectation *eventNotifyDispatchExpectation) (*sip.Response, error) {
@@ -3631,16 +3593,7 @@ func isASCIIDigits(value string) bool {
 	return true
 }
 
-// detachEventSubscriptionAfterNotifyFailure 必须在持有 sub.notifyMu 时调用，防止等待中的旧 NOTIFY
-// 在订阅被删除后继续使用同一对话发送。
-func (g *GB28181API) detachEventSubscriptionAfterNotifyFailure(sub *eventSubscription) []string {
-	return g.detachEventSubscriptionAfterNotifyFailureContext(context.Background(), sub)
-}
-
-func (g *GB28181API) detachEventSubscriptionAfterNotifyFailureContext(ctx context.Context, sub *eventSubscription) []string {
-	return g.detachEventSubscriptionAfterNotifyFailureContextExpected(ctx, sub, nil)
-}
-
+// 必须持有 sub.notifyMu，防止等待中的旧 NOTIFY 在订阅被删除后继续使用同一对话发送。
 func (g *GB28181API) detachEventSubscriptionAfterNotifyFailureContextExpected(ctx context.Context, sub *eventSubscription, expectation *eventNotifyDispatchExpectation) []string {
 	if g == nil || sub == nil {
 		return nil

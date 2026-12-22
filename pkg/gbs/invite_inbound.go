@@ -372,43 +372,41 @@ func parseBroadcastSDPOffer(body []byte, version GBProtocolVersion) (*broadcastS
 	if len(medias) > 1 {
 		return nil, fmt.Errorf("Broadcast INVITE must contain exactly one audio media description")
 	}
-	for _, media := range medias {
-		if !strings.EqualFold(media.Description.Protocol, "RTP/AVP") {
-			return nil, fmt.Errorf("Broadcast requires RTP/AVP audio")
-		}
-		if media.Description.Port <= 0 || media.Description.Port > 65535 {
-			return nil, fmt.Errorf("invalid Broadcast RTP port")
-		}
-		direction, directionErr := effectiveSDPDirection(message, media)
-		if directionErr != nil {
-			return nil, fmt.Errorf("invalid Broadcast SDP direction: %w", directionErr)
-		}
-		if direction == "sendonly" || direction == "inactive" {
-			return nil, fmt.Errorf("Broadcast receiver SDP must accept media")
-		}
-		remoteIP := media.Connection.IP
-		networkType, addressType := media.Connection.NetworkType, media.Connection.AddressType
-		if remoteIP == nil {
-			remoteIP = message.Connection.IP
-			networkType, addressType = message.Connection.NetworkType, message.Connection.AddressType
-		}
-		if err := validateSDPConnectionAddress(networkType, addressType, remoteIP); err != nil {
-			return nil, fmt.Errorf("invalid Broadcast RTP address: %w", err)
-		}
-		if remoteIP == nil || remoteIP.IsUnspecified() || remoteIP.IsMulticast() {
-			return nil, fmt.Errorf("invalid Broadcast RTP address")
-		}
-		payload, mapping, rtpType, err := parseBroadcastPayload(media, version)
-		if err != nil {
-			return nil, err
-		}
-		rtcpIP, rtcpPort, rtcpErr := negotiatedUDPRTCP(message, media, remoteIP.String(), media.Description.Port)
-		if rtcpErr != nil {
-			return nil, rtcpErr
-		}
-		return &broadcastSDPOffer{RTCPIP: rtcpIP, RTCPPort: rtcpPort, RemoteIP: remoteIP, Port: media.Description.Port, Payload: payload, Mapping: mapping, RTPType: rtpType}, nil
+	media := medias[0]
+	if !strings.EqualFold(media.Description.Protocol, "RTP/AVP") {
+		return nil, fmt.Errorf("Broadcast requires RTP/AVP audio")
 	}
-	return nil, fmt.Errorf("Broadcast INVITE does not contain a usable audio media description")
+	if media.Description.Port <= 0 || media.Description.Port > 65535 {
+		return nil, fmt.Errorf("invalid Broadcast RTP port")
+	}
+	direction, directionErr := effectiveSDPDirection(message, media)
+	if directionErr != nil {
+		return nil, fmt.Errorf("invalid Broadcast SDP direction: %w", directionErr)
+	}
+	if direction == "sendonly" || direction == "inactive" {
+		return nil, fmt.Errorf("Broadcast receiver SDP must accept media")
+	}
+	remoteIP := media.Connection.IP
+	networkType, addressType := media.Connection.NetworkType, media.Connection.AddressType
+	if remoteIP == nil {
+		remoteIP = message.Connection.IP
+		networkType, addressType = message.Connection.NetworkType, message.Connection.AddressType
+	}
+	if err := validateSDPConnectionAddress(networkType, addressType, remoteIP); err != nil {
+		return nil, fmt.Errorf("invalid Broadcast RTP address: %w", err)
+	}
+	if remoteIP == nil || remoteIP.IsUnspecified() || remoteIP.IsMulticast() {
+		return nil, fmt.Errorf("invalid Broadcast RTP address")
+	}
+	payload, mapping, rtpType, err := parseBroadcastPayload(media, version)
+	if err != nil {
+		return nil, err
+	}
+	rtcpIP, rtcpPort, rtcpErr := negotiatedUDPRTCP(message, media, remoteIP.String(), media.Description.Port)
+	if rtcpErr != nil {
+		return nil, rtcpErr
+	}
+	return &broadcastSDPOffer{RTCPIP: rtcpIP, RTCPPort: rtcpPort, RemoteIP: remoteIP, Port: media.Description.Port, Payload: payload, Mapping: mapping, RTPType: rtpType}, nil
 }
 
 func (g *GB28181API) sipInviteBroadcast(ctx *sip.Context, callID string, session *broadcastSession) {
@@ -1488,11 +1486,6 @@ func parseMANSRTSPRange(value string) (start, end float64, startNow, endPresent,
 	return start, end, false, true, ok
 }
 
-func validMANSRTSPSeconds(value string) bool {
-	_, ok := parseMANSRTSPSeconds(value)
-	return ok
-}
-
 func parseMANSRTSPSeconds(value string) (float64, bool) {
 	if value == "" || value == "." || strings.Count(value, ".") > 1 {
 		return 0, false
@@ -1504,11 +1497,6 @@ func parseMANSRTSPSeconds(value string) (float64, bool) {
 	}
 	seconds, err := strconv.ParseFloat(value, 64)
 	return seconds, err == nil && seconds >= 0 && !math.IsNaN(seconds) && !math.IsInf(seconds, 0)
-}
-
-func validMANSRTSPSMPTETime(value string) bool {
-	_, ok := parseMANSRTSPSMPTETime(value)
-	return ok
 }
 
 func parseMANSRTSPSMPTETime(value string) (float64, bool) {
@@ -2158,10 +2146,6 @@ func (g *GB28181API) closeRemainingMediaSessions() {
 	if err := g.retryStoppedCascadeMediaSessions(cleanupCtx, voiceShutdownRetryInterval); err != nil {
 		slog.WarnContext(cleanupCtx, "retry cascade media cleanup during shutdown failed", "err", err)
 	}
-}
-
-func (g *GB28181API) sendStreamBYE(stream *Streams) error {
-	return g.sendStreamBYEContext(context.Background(), stream)
 }
 
 func (g *GB28181API) sendStreamBYEContext(ctx context.Context, stream *Streams) error {

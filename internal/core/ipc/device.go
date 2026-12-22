@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,30 +29,52 @@ type DeviceStorer interface {
 }
 
 func (c Core) FindChannelsForDevice(ctx context.Context, in *FindDeviceInput) ([]*Device, int64, error) {
-	parents := make([]*Device, 0, in.Limit())
-	count, err := c.store.Device().List(ctx, &parents, in, orm.OrderBy("created_at DESC"))
-	if err != nil {
-		return nil, 0, reason.ErrDB.Withf("Find err[%s]", err.Error())
+	parents, count, err := c.FindDevice(ctx, in)
+	if err != nil || len(parents) == 0 {
+		return parents, count, err
 	}
 	const previewSize = 5
-	for _, parent := range parents {
-		parent.Children = make([]*Channel, 0, previewSize)
-		_, err := c.store.Channel().List(ctx, &parent.Children, web.PagerFilter{Size: previewSize}, orm.OrderBy("created_at DESC"), orm.Where("did=?", parent.ID))
-		if err != nil || parent.IsOnline {
-			continue
+	// 各设备先按索引限量再合并，避免逐台计数或加载全部通道。
+	err = c.store.Channel().Session(ctx, func(tx *gorm.DB) error {
+		for group := range slices.Chunk(parents, 50) {
+			byID := make(map[string]*Device, len(group))
+			queries := make([]string, len(group))
+			args := make([]any, len(group))
+			for i, parent := range group {
+				parent.Children = make([]*Channel, 0, previewSize)
+				byID[parent.ID] = parent
+				queries[i] = "SELECT * FROM (?) AS preview"
+				args[i] = tx.Model(&Channel{}).Where("did = ?", parent.ID).Order("created_at DESC, id DESC").Limit(previewSize)
+			}
+			var children []*Channel
+			sql := strings.Join(queries, " UNION ALL ") + " ORDER BY did, created_at DESC, id DESC"
+			if err := tx.Raw(sql, args...).Scan(&children).Error; err != nil {
+				return err
+			}
+			for _, child := range children {
+				parent := byID[child.DID]
+				if parent == nil {
+					continue
+				}
+				if !parent.IsOnline {
+					child.IsOnline, child.IsPlaying = false, false
+				}
+				parent.Children = append(parent.Children, child)
+			}
 		}
-		for _, child := range parent.Children {
-			child.IsOnline, child.IsPlaying = false, false
-		}
+		return nil
+	})
+	if err != nil {
+		return nil, 0, reason.ErrDB.Withf("Find preview channels err[%s]", err.Error())
 	}
 	return parents, count, nil
 }
 
 func (c Core) FindDevice(ctx context.Context, in *FindDeviceInput) ([]*Device, int64, error) {
-	query := orm.NewQuery(4).OrderBy("created_at DESC")
+	query := orm.NewQuery(4).OrderBy("created_at DESC, id DESC")
 	if term := in.Key; term != "" {
 		pattern := "%" + term + "%"
-		query.Where("name LIKE ? OR device_id like ? OR id=?", pattern, pattern, term)
+		query.Where("(name LIKE ? OR device_id LIKE ? OR id = ?)", pattern, pattern, term)
 	}
 	if in.Type != "" {
 		query.Where("type = ?", strings.ToUpper(strings.TrimSpace(in.Type)))
@@ -89,6 +112,13 @@ func (c Core) prepareDevice(ctx context.Context, in *AddDeviceInput) (*Device, e
 		Type: in.Type, DeviceID: in.DeviceID, Name: in.Name,
 		Username: in.Username, Password: in.Password,
 		IP: in.IP, Port: in.Port, StreamMode: int8(in.StreamMode),
+	}
+	if in.GBVersion != "" {
+		version, ok := normalizeManualGBVersion(in.GBVersion)
+		if !dev.IsGB28181() || !ok {
+			return nil, fmt.Errorf("gb_version 仅适用于国标设备，支持 1.0/1.1/2.0/3.0")
+		}
+		applyManualGBVersion(&dev.Ext, version)
 	}
 	if handler, ok := c.protocols[dev.GetType()]; ok {
 		if err := handler.ValidateDevice(ctx, dev); err != nil {
@@ -135,7 +165,7 @@ func (c Core) EditDevice(ctx context.Context, in *EditDeviceInput, id string) (*
 		var ok bool
 		manualVersion, ok = normalizeManualGBVersion(*in.GBVersion)
 		if !ok {
-			return nil, reason.ErrBadRequest.SetMsg("gb_version 仅支持 1.0/1.1/2.0/3.0")
+			return nil, reason.ErrBadRequest.WithMsg("gb_version 仅支持 1.0/1.1/2.0/3.0")
 		}
 	}
 
@@ -148,10 +178,10 @@ func (c Core) EditDevice(ctx context.Context, in *EditDeviceInput, id string) (*
 		return nil, err
 	}
 	if dev.IsGB28181() && !validGBRTPStreamMode(initial.StreamMode) {
-		return nil, reason.ErrBadRequest.SetMsg(fmt.Sprintf("invalid RTP stream mode: %d", initial.StreamMode))
+		return nil, reason.ErrBadRequest.WithMsg(fmt.Sprintf("invalid RTP stream mode: %d", initial.StreamMode))
 	}
 	if dev.IsGB28181() && initial.DeviceID != dev.DeviceID {
-		return nil, reason.ErrBadRequest.SetMsg("GB28181 device_id 是协议身份，不能原地修改，请删除后重新添加")
+		return nil, reason.ErrBadRequest.WithMsg("GB28181 device_id 是协议身份，不能原地修改，请删除后重新添加")
 	}
 	var editCoordinator DeviceEditCoordinator
 	if protocol, ok := c.protocols[dev.GetType()]; ok {
@@ -180,12 +210,12 @@ func (c Core) EditDevice(ctx context.Context, in *EditDeviceInput, id string) (*
 		} else {
 			b.Password = *in.Password
 		}
-		if in.GBVersion != nil {
+		if in.GBVersion != nil && manualVersion != b.Ext.GBManualVersion {
 			applyManualGBVersion(&b.Ext, manualVersion)
 		}
 		if in.GBDisabledCapabilities != nil {
 			if b.GetType() != TypeGB28181 {
-				return reason.ErrBadRequest.SetMsg("gb_disabled_capabilities 仅适用于 GB28181 设备")
+				return reason.ErrBadRequest.WithMsg("gb_disabled_capabilities 仅适用于 GB28181 设备")
 			}
 			b.Ext.GBDisabledCapabilities = append([]string(nil), (*in.GBDisabledCapabilities)...)
 		}
@@ -361,7 +391,7 @@ func (c Core) QueryCatalog(ctx context.Context, deviceID string) error {
 		return err
 	}
 	if err := c.protocols[device.GetType()].QueryCatalog(ctx, device); err != nil {
-		return reason.ErrBadRequest.SetMsg(err.Error())
+		return reason.ErrBadRequest.WithMsg(err.Error())
 	}
 	return nil
 }

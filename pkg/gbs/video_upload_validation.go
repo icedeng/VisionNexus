@@ -528,14 +528,6 @@ func validateMediaStatusStructure(body []byte) error {
 	return validateIndependentNotificationStructure(body, "MediaStatus", mediaStatusRules)
 }
 
-func validateKeepaliveStructure(body []byte) error {
-	return validateIndependentNotificationStructure(body, "Keepalive", keepaliveRules)
-}
-
-func validateMobilePositionNotifyStructure(body []byte, version GBProtocolVersion) error {
-	return validateMobilePositionNotifyStructureWithCompatibility(body, version, false)
-}
-
 func validateMobilePositionNotifyStructureWithCompatibility(body []byte, version GBProtocolVersion, compatible bool) error {
 	structure := func(body []byte, cmd string, rules []notificationElementRule) error {
 		if compatible {
@@ -1041,14 +1033,6 @@ func validateDeviceInfoResponseStructure(body []byte, version GBProtocolVersion)
 	return validateMANSCDPStructure(body, "Response", "DeviceInfo", rules)
 }
 
-func validateDeviceStatusResponseStructure(body []byte, version GBProtocolVersion) error {
-	return validateMANSCDPStructure(body, "Response", "DeviceStatus", deviceStatusResponseRules(version))
-}
-
-func validatePresetQueryResponseStructure(body []byte, version GBProtocolVersion) error {
-	return validateMANSCDPStructure(body, "Response", "PresetQuery", presetQueryResponseRules(version))
-}
-
 func validateRecordInfoResponseStructure(body []byte, version GBProtocolVersion) error {
 	return validateMANSCDPStructure(body, "Response", "RecordInfo", recordInfoResponseRules(version))
 }
@@ -1059,18 +1043,6 @@ func validateCatalogStructure(body []byte, version GBProtocolVersion, notificati
 		rootName = "Notify"
 	}
 	return validateMANSCDPStructure(body, rootName, "Catalog", catalogEnvelopeRules(version, notification))
-}
-
-func validateHomePositionQueryResponseStructure(body []byte) error {
-	return validateMANSCDPStructure(body, "Response", "HomePositionQuery", homePositionQueryResponseRules)
-}
-
-func validateCruiseTrackListQueryResponseStructure(body []byte) error {
-	return validateMANSCDPStructure(body, "Response", "CruiseTrackListQuery", cruiseTrackListQueryResponseRules)
-}
-
-func validateCruiseTrackQueryResponseStructure(body []byte) error {
-	return validateMANSCDPStructure(body, "Response", "CruiseTrackQuery", cruiseTrackQueryResponseRules)
 }
 
 func validatePTZPositionQueryStructure(body []byte) error {

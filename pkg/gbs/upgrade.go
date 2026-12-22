@@ -468,12 +468,6 @@ func (g *GB28181API) quarantineUpgradeState(ctx context.Context, deviceID, sessi
 	return UpgradeState{}, false, nil
 }
 
-func (g *GB28181API) deleteUpgradeState(ctx context.Context, deviceID, sessionID string) {
-	if err := g.deleteUpgradeStateContext(ctx, deviceID, sessionID); err != nil {
-		slog.Error("delete upgrade state", "device_id", deviceID, "session_id", sessionID, "err", err)
-	}
-}
-
 func (g *GB28181API) deleteUpgradeStateContext(ctx context.Context, deviceID, sessionID string) error {
 	if g == nil {
 		return nil

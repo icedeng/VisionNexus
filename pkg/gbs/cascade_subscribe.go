@@ -707,7 +707,7 @@ func (g *GB28181API) reconcileCascadeDownstreamSubscriptions(ctx context.Context
 		return
 	}
 	now := time.Now()
-	g.eventSubscribers.Range(func(rawKey, value any) bool {
+	g.eventSubscribers.Range(func(rawKey, _ any) bool {
 		key, ok := rawKey.(string)
 		if !ok || strings.TrimSpace(key) == "" {
 			return true
@@ -886,7 +886,7 @@ func (g *GB28181API) removeCascadeEventSubscriptionsContext(ctx context.Context,
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	g.eventSubscribers.Range(func(rawKey, value any) bool {
+	g.eventSubscribers.Range(func(rawKey, _ any) bool {
 		if ctx.Err() != nil {
 			return false
 		}

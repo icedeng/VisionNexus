@@ -69,3 +69,17 @@ func TestDeviceHistoryRetainsMaxDays(t *testing.T) {
 		t.Fatalf("records = %d/%d, want 1/1", len(items), total)
 	}
 }
+
+func TestDeviceHistoryKeepsLatestAtSameTimestamp(t *testing.T) {
+	store := newDeviceHistoryTestStore(t, DeviceHistoryConfig{MaxRecords: 2})
+	at := time.Now()
+	for _, status := range []string{"first", "second", "last"} {
+		if err := store.Record(t.Context(), "dev", DeviceHistoryRegister, "", status, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, n, err := store.List(t.Context(), "dev", DeviceHistoryRegister, &web.PagerFilter{Page: 1, Size: 2})
+	if err != nil || n != 2 || len(rows) != 2 || rows[0].Status != "last" || rows[1].Status != "second" {
+		t.Fatalf("同一时刻的记录应保留后写入的两条，total=%d err=%v", n, err)
+	}
+}

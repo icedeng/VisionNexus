@@ -944,16 +944,6 @@ func parseGBDateTime(value string) (time.Time, error) {
 	return time.Time{}, fmt.Errorf("unsupported GB dateTime")
 }
 
-func (g *GB28181API) storeMobilePositionState(deviceID string, position *MobilePositionData, positions []MobilePositionData) {
-	g.storeMobilePositionStateForOwner(deviceID, deviceID, position, positions)
-}
-
-func (g *GB28181API) storeMobilePositionStateForOwner(ownerDeviceID, stateDeviceID string, position *MobilePositionData, positions []MobilePositionData) {
-	g.withQueryStateOwner(ownerDeviceID, func(ownerDeviceID string) {
-		g.storeMobilePositionStateForOwnerLocked(ownerDeviceID, stateDeviceID, position, positions)
-	})
-}
-
 func (g *GB28181API) storeMobilePositionStateForOwnerLocked(ownerDeviceID, stateDeviceID string, position *MobilePositionData, positions []MobilePositionData) {
 	ownerDeviceID = strings.TrimSpace(ownerDeviceID)
 	stateDeviceID = strings.TrimSpace(stateDeviceID)

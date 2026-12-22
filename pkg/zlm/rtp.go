@@ -23,7 +23,7 @@ type ConnectRTPServerResponse struct {
 }
 
 func (reply ConnectRTPServerResponse) status() FixedHeader {
-	return FixedHeader{Code: reply.Code, Msg: reply.Msg}
+	return FixedHeader(reply)
 }
 
 // ConnectRTPServer 让主动 TCP 模式的 RTP 服务连接设备在 SDP 应答中声明的地址。
@@ -159,7 +159,7 @@ type StopSendRTPResponse struct {
 }
 
 func (reply StopSendRTPResponse) status() FixedHeader {
-	return FixedHeader{Code: reply.Code, Msg: reply.Msg}
+	return FixedHeader(reply)
 }
 
 // StopSendRTP 停止指定 SSRC 的 RTP 发送任务。

@@ -10,7 +10,7 @@ import (
 // UpgradeDevice 执行设备软件升级，协议实现需自行处理版本兼容与响应等待。
 func (c Core) UpgradeDevice(ctx context.Context, channelID string, in *UpgradeInput) (*UpgradeOutput, error) {
 	if in == nil {
-		return nil, reason.ErrBadRequest.SetMsg("invalid upgrade request")
+		return nil, reason.ErrBadRequest.WithMsg("invalid upgrade request")
 	}
 	ch, err := c.GetChannel(ctx, channelID)
 	if err != nil {
@@ -22,17 +22,17 @@ func (c Core) UpgradeDevice(ctx context.Context, channelID string, in *UpgradeIn
 	}
 	protocol, ok := c.protocols[dev.GetType()]
 	if !ok {
-		return nil, reason.ErrBadRequest.SetMsg("unsupported protocol")
+		return nil, reason.ErrBadRequest.WithMsg("unsupported protocol")
 	}
 	up, ok := protocol.(UpgradeCapable)
 	if !ok {
-		return nil, reason.ErrBadRequest.SetMsg("protocol does not support upgrade")
+		return nil, reason.ErrBadRequest.WithMsg("protocol does not support upgrade")
 	}
 
 	in.ChannelID = ch.ChannelID
 	in.SessionID = strings.TrimSpace(in.SessionID)
 	if strings.TrimSpace(in.Firmware) == "" || strings.TrimSpace(in.FileURL) == "" || strings.TrimSpace(in.Manufacturer) == "" {
-		return nil, reason.ErrBadRequest.SetMsg("firmware/file_url/manufacturer are required")
+		return nil, reason.ErrBadRequest.WithMsg("firmware/file_url/manufacturer are required")
 	}
 	if in.Timeout <= 0 {
 		in.Timeout = 8

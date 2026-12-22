@@ -981,7 +981,8 @@ func (g *GB28181API) handlerRegister(ctx *sip.Context) {
 
 	// 鉴权通过后，未知设备才自动建档
 	if isNewDev {
-		d, err := g.core.GetDeviceByDeviceIDContext(g.serviceContext(), ctx.DeviceID)
+		defaultMode := compatibleRTPMode(effectiveVersion, false, ipc.DefaultGBStreamMode)
+		d, err := g.core.GetOrCreateGBDevice(g.serviceContext(), ctx.DeviceID, defaultMode)
 		if err != nil {
 			ctx.Log.Error("create device by device_id failed", "err", err)
 			g.respondRegister(ctx, http.StatusInternalServerError, "server db error")
@@ -1025,7 +1026,7 @@ func (g *GB28181API) handlerRegister(ctx *sip.Context) {
 			b.IsOnline = false
 			b.Address = ctx.Source.String()
 			if ctx.XGBVer != "" {
-				applyGBProtocolVersion(&b.Ext, ctx.XGBVer)
+				applyNegotiatedProfile(b, ctx.XGBVer)
 			}
 			return nil
 		}); err != nil {
@@ -1062,7 +1063,7 @@ func (g *GB28181API) handlerRegister(ctx *sip.Context) {
 		replayConfirmed bool
 	)
 	resetSequence := false
-	if err := g.login(ctx, effectiveVersion, dev.Ext.GBDisabledCapabilities, func(b *ipc.Device) error {
+	if err := g.login(ctx, func(b *ipc.Device) error {
 		replay, confirmed, err := applyRegisterBindingSequence(&b.Ext, ctx.Request, requestFingerprint, responseDate)
 		// 模拟器重启可能复用 Call-ID 并重置 CSeq。只有关闭后新签发的鉴权挑战
 		// 与事务内同一关闭记录匹配时，才允许正有效期注册开启新序列。
@@ -1085,7 +1086,7 @@ func (g *GB28181API) handlerRegister(ctx *sip.Context) {
 		b.Expires = expires
 		b.Address = ctx.Source.String()
 		b.Transport = requestSignalingTransport(ctx)
-		applyGBProtocolVersion(&b.Ext, ctx.XGBVer)
+		effectiveVersion = applyNegotiatedProfile(b, ctx.XGBVer)
 		return nil
 	}, isNewDev); err != nil {
 		g.respondRegisterStateError(ctx, "设备注册状态持久化失败", err)
@@ -1406,7 +1407,7 @@ func validateRegisterContact(ctx *sip.Context) error {
 	return nil
 }
 
-func (g *GB28181API) login(ctx *sip.Context, version GBProtocolVersion, disabledCapabilities []string, fn func(d *ipc.Device) error, newDevice ...bool) error {
+func (g *GB28181API) login(ctx *sip.Context, fn func(d *ipc.Device) error, newDevice ...bool) error {
 	slog.Info("status change 设备上线", "device_id", ctx.DeviceID)
 	var committed ipc.Device
 	expires, err := parseRegisterExpires(ctx)
@@ -1432,7 +1433,7 @@ func (g *GB28181API) login(ctx *sip.Context, version GBProtocolVersion, disabled
 		d.registrationClosed = false
 		clearPendingDeviceStatusLocked(d)
 		clearPendingKeepaliveLocked(d)
-		d.setGBProfile(version, disabledCapabilities)
+		d.setGBProfile(deviceProtocolVersion(committed.Ext), committed.Ext.GBDisabledCapabilities)
 	})
 }
 

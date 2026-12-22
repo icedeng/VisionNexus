@@ -184,7 +184,7 @@ func (g *GB28181API) StartHistory(ctx context.Context, in *HistoryInput) error {
 	if transport != historyTransportRTP {
 		return fmt.Errorf("invalid history transport: %s", in.Transport)
 	}
-	if err := g.requireMediaTransport(in.Channel.DeviceID, in.StreamMode, "历史视音频"+in.Mode); err != nil {
+	if err := g.prepareMediaTransport(ctx, in.Channel.DeviceID, &in.StreamMode, "历史视音频"+in.Mode); err != nil {
 		return err
 	}
 	operation, releaseOperation := g.trackPendingDeviceRequest(ctx, in.Channel.DeviceID, in.Channel.ChannelID)
@@ -623,34 +623,6 @@ func (g *GB28181API) stopHistoryNoLockContext(ctx context.Context, _ *Channel, i
 		return fmt.Errorf("history media cleanup remains pending")
 	}
 	return nil
-}
-
-func (g *GB28181API) sendHistoryBYE(ch *Channel, stream *Streams) error {
-	return g.sendHistoryBYEContext(context.Background(), ch, stream)
-}
-
-func (g *GB28181API) sendHistoryBYEContext(ctx context.Context, ch *Channel, stream *Streams) error {
-	if ch == nil || stream == nil || stream.Resp == nil {
-		return nil
-	}
-	var responseErr error
-	if g == nil || g.svr == nil {
-		responseErr = fmt.Errorf("SIP server is unavailable")
-	} else {
-		tx, err := g.svr.requestFromResponseContext(ctx, ch, sip.MethodBYE, stream.Resp)
-		if err != nil {
-			responseErr = err
-		} else {
-			_, responseErr = sipResponseContext(ctx, tx)
-		}
-	}
-	if stream.mediaServer != nil && g.sms != nil {
-		_, closeErr := closeRTPServerContext(g.mediaPersistenceContext(), g.sms, stream.mediaServer, zlm.CloseRTPServerRequest{StreamID: stream.StreamID})
-		if responseErr == nil {
-			responseErr = closeErr
-		}
-	}
-	return responseErr
 }
 
 func (g *GB28181API) hasActiveChannelStream(deviceID, channelID string) bool {
