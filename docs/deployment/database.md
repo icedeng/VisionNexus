@@ -1,13 +1,14 @@
 # 数据库配置与迁移
 
-首版 `v1.0.0` 的结构基线为 `0.0.38`，当前源码的 [SchemaVersion](../../internal/data/schema.go) 为 `0.0.40`。快速部署默认使用 SQLite，独立三服务与生产运维默认使用 [PostgreSQL](postgresql.md)。自管数据库也可使用 MySQL。更换连接配置不会复制数据。
+首版 `v1.0.0` 的结构基线为 `0.0.38`，当前源码的 [SchemaVersion](../../internal/data/schema.go) 为 `0.0.41`。快速部署默认使用 SQLite，独立三服务与生产运维默认使用 [PostgreSQL](postgresql.md)。自管数据库也可使用 MySQL。更换连接配置不会复制数据。
 
 ## 当前源码的升级注意事项
 
 1. 升级前备份数据库、配置和凭据。`0.0.39` 在 `media_servers` 增加 RTMP 和 RTMPS 对外入口配置，在 `channels` 增加 `rtmp_key_nonce` 用于单通道密钥重置。保留原 `Server.RTMPSecret` 或 `VISIONNEXUS_RTMP_SECRET`，升级后按[编码器推流说明](../guides/media-node-management.md#复制和重置)逐通道更新鉴权参数。
 2. **升级到 `0.0.40` 会删除 `stream_pushs` 和 `stream_proxys` 两张旧表。** 升级还会校正虚拟设备通道数、清空已结束抓拍的临时取流地址。请先[备份并验证恢复](backup-restore.md)，核对[处理范围与兼容接口](data-compatibility-ha.md)。
-3. 启动后在系统状态或管理员接口 `GET /admin/database/status` 核对 `connected` 和 `schema_version`。主结构迁移或校验失败会阻止启动。程序拒绝打开高于自身支持版本的库，回退前按[恢复指南](backup-restore.md)核对旧版、备份及切换后的新增写入。
-4. [部标模块](../../internal/transport/service.go)单独初始化 `jt_terminals`、`jt_registration_requests`、`jt_access_events`，即使两个 TCP 端口均关闭也会建表。模块初始化失败时 `/admin/transport/` 下的请求返回 503，需单独核对权限和启动日志。主结构版本不能证明这三张表已就绪。
+3. `0.0.41` 新增 `onvif_event_subscriptions`、`event_policies.pre_seconds`、`event_evidence_tasks.pre_seconds` 与 `pre_recorded_seconds`。已有设备默认关闭后台订阅，旧策略与任务的预录时长为 0。已主动开启的订阅会随启动恢复，迁移后避免新旧实例同时在线。
+4. 启动后在系统状态或管理员接口 `GET /admin/database/status` 核对 `connected` 和 `schema_version`。主结构迁移或校验失败会阻止启动。程序拒绝打开高于自身支持版本的库，回退前按[恢复指南](backup-restore.md)核对旧版、备份及切换后的新增写入。
+5. [部标模块](../../internal/transport/service.go)单独初始化 `jt_terminals`、`jt_registration_requests`、`jt_access_events`、`jt_positions`，即使两个 TCP 端口均关闭也会建表。模块初始化失败时 `/admin/transport/` 下的请求返回 503，需单独核对权限和启动日志。主结构版本不能证明这四张表已就绪。
 
 ## 选择一种连接配置
 
@@ -51,8 +52,9 @@ SQLite 和 PostgreSQL 将通道导入、计数修正、抓拍地址清理、删�
 | `jt_terminals` | 终端档案、鉴权摘要、最后接入和定位信息 |
 | `jt_registration_requests` | 申请标识、来源、审批状态、申请及到期时间。停机期间不延长有效期 |
 | `jt_access_events` | 日志原 ID、未建档标记及接入结果。导入 PostgreSQL 后同步自增序列 |
+| `jt_positions` | 定位、终端标识、报警位和待投递标志。备份包含车辆轨迹，应限制访问 |
 
-源表为空或旧库缺少其中某张表时，工具会在目标库建立相应空表。`-check` 要求目标三表结构齐全，已有源表逐行核对，缺少源表时对应目标表必须为空。旧工具生成的目标若缺表，建议用当前工具从原快照重新迁入独立空库。在线连接与预览会话仅存在于内存，切换后需重新连接、鉴权并发起预览。
+源表为空或旧库缺少其中某张表时，工具会在目标库建立相应空表。`-check` 要求目标四表结构齐全，已有源表逐行核对，缺少源表时对应目标表必须为空。旧工具生成的目标若缺表，建议用当前工具从原快照重新迁入独立空库。在线连接与预览会话仅存在于内存，切换后需重新连接、鉴权并发起预览。
 
 **迁入 SQLite 时**，让迁移进程的本地时区与目标应用一致，例如二者均使用 `TZ=Asia/Shanghai`。SQLite 按文本比较录像起止时间，工具按本地时区写入这两列，按绝对时间核对。`-check` 无法判断目标应用将采用的时区，切换后请抽查一段[跨日录像](multi-zlm-recording.md#跨日录像查询)。已有混合时区的 SQLite 库不会自动重写。
 

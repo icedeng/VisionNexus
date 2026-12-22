@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: 事件管理 API
   version: 1.0.0
-  description: AI 检测与国标设备报警事件的查询和管理接口
+  description: AI 检测、网关故障和国标、ONVIF、部标事件的查询和管理接口
 
 tags:
   - name: events
@@ -16,9 +16,9 @@ paths:
       summary: 分页查询事件列表
       operationId: findEvents
       description: |
-        分页查询 AI 检测与国标设备报警事件，支持按来源、处理状态、取证结果、设备/通道名称与编码、通道 ID、设备 ID、标签和时间范围筛选。
-        未提供时间范围时查询保留期内全部事件。
-        结果按事件开始时间倒序排列。
+        分页查询 AI 检测、网关故障和国标、ONVIF、部标事件，支持按来源、处理状态、取证结果、设备/通道名称与编码、通道 ID、设备 ID、标签和时间范围筛选。
+        同时传入正数 start_ms 和 end_ms 时按事件发生时间筛选，包含两个端点。未提供完整区间时不限制时间。
+        结果按事件开始时间倒序排列，同一时刻按事件 ID 倒序排列。
       parameters:
         - name: page
           in: query
@@ -28,13 +28,15 @@ paths:
             default: 1
         - name: size
           in: query
-          description: 每页数量
+          description: 建议分页时显式传入。管理端默认请求 50 条，未传 size 时接口只取 1 条。
           schema:
             type: integer
-            default: 20
+            minimum: 1
+            maximum: 10000
+            default: 1
         - name: sort
           in: query
-          description: 排序字段
+          description: 保留参数。当前事件列表使用固定的发生时间和 ID 倒序，不支持自定义排序。
           schema:
             type: string
         - name: start_ms
@@ -69,14 +71,14 @@ paths:
           schema: {type: string, enum: [pending, processing, resolved, ignored]}
         - name: evidence
           in: query
-          description: 有图片、有视频或取证失败
+          description: image 和 video 分别匹配已有图片或视频附件记录的事件，关联平台录像不计入。failed 匹配抓拍或视频任一取证失败，跳过或未启用不计入。
           schema: {type: string, enum: [image, video, failed]}
         - name: source
           in: query
-          description: 事件来源，在分页前筛选；省略或 all 为全部，alarm 为设备报警，ai 为 AI 检测
+          description: 在分页前筛选来源。alarm 包含国标、ONVIF 与部标报警，onvif 和 transport 可单独筛选，gateway 为网关故障，ai 为 AI 检测。省略或 all 查询全部
           schema:
             type: string
-            enum: [all, alarm, ai]
+            enum: [all, alarm, ai, gateway, onvif, transport]
         - name: label
           in: query
           description: 检测标签（如 person, car）
@@ -288,7 +290,7 @@ paths:
   /events/{id}/video:
     get:
       tags: [events]
-      summary: 获取报警后视频片段
+      summary: 获取报警视频片段（含已保存的预录画面）
       description: 需要管理端鉴权，支持Range播放；download=1下载。视频从平台取流后开始，不含报警前画面。
       parameters:
         - {name: id, in: path, required: true, schema: {type: integer, format: int64}}
@@ -346,7 +348,10 @@ components:
         did: {type: string, readOnly: true}
         snapshot: {type: boolean, default: false}
         record: {type: boolean, default: false}
-        clip_seconds: {type: integer, minimum: 5, maximum: 120, default: 15}
+        clip_seconds: {type: integer, minimum: 5, maximum: 120, default: 15, description: 报警后视频秒数}
+        pre_seconds: {type: integer, enum: [0, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], default: 0, description: 报警前预录秒数，0 表示关闭，继续启用录像且省略此字段时保留原值}
+        pre_ready: {type: integer, readOnly: true, description: 查询策略时返回本设备预录就绪通道数}
+        pre_capacity: {type: integer, readOnly: true, description: 查询策略时返回平台预录通道总上限}
         cooldown_seconds: {type: integer, minimum: 10, maximum: 3600, default: 60}
         revision: {type: integer, minimum: 0}
         updated_by: {type: string, readOnly: true}
@@ -372,6 +377,8 @@ components:
             snapshot_error: {type: string}
             video_error: {type: string}
             clip_seconds: {type: integer}
+            pre_seconds: {type: integer, description: 创建取证任务时的预录计划秒数}
+            pre_recorded_seconds: {type: integer, description: 成功保存的实际预录秒数，0 表示无预录画面}
             started_at: {type: string, format: date-time}
             finished_at: {type: string, format: date-time}
         id:
@@ -385,13 +392,16 @@ components:
           type: string
           description: 通道 ID
         started_at:
+          type: string
+          description: 事件开始时间（服务本地时间）
+        started_at_ms:
           type: integer
           format: int64
-          description: 事件开始时间（毫秒时间戳）
+          readOnly: true
+          description: 单条事件详情返回的开始时间（Unix 毫秒），用于跨时区定位录像
         ended_at:
-          type: integer
-          format: int64
-          description: 事件结束时间；聚合国标报警为末次有效上报时间（毫秒时间戳），不表示设备已恢复
+          type: string
+          description: 事件结束时间（服务本地时间）。聚合国标报警为末次有效上报时间，不表示设备已恢复
         label:
           type: string
           description: 检测标签（如 person, car）
@@ -409,13 +419,11 @@ components:
           type: string
           description: 分析模型名称
         created_at:
-          type: integer
-          format: int64
-          description: 创建时间（毫秒时间戳）
+          type: string
+          description: 创建时间（服务本地时间）
         updated_at:
-          type: integer
-          format: int64
-          description: 更新时间（毫秒时间戳）
+          type: string
+          description: 更新时间（服务本地时间）
 
     EditEventInput:
       type: object

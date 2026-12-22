@@ -658,7 +658,7 @@ const docTemplate = `{
                     },
                     {
                         "type": "boolean",
-                        "description": "查询媒体节点实际直播推流状态",
+                        "description": "查询媒体节点实际直播推流和 MP4 录像状态",
                         "name": "include_stream_status",
                         "in": "query"
                     }
@@ -6880,6 +6880,15 @@ const docTemplate = `{
                     "description": "云台类型",
                     "type": "integer"
                 },
+                "recording_status": {
+                    "description": "当前媒体节点 MP4 录制状态，独立于通道策略",
+                    "type": "string",
+                    "enum": [
+                        "recording",
+                        "idle",
+                        "unknown"
+                    ]
+                },
                 "stream": {
                     "description": "流 ID (RTMP/RTSP)",
                     "type": "string"
@@ -7633,6 +7642,9 @@ const docTemplate = `{
                 "jpeg_quality": {
                     "type": "integer"
                 },
+                "max_mib": {
+                    "type": "integer"
+                },
                 "poll_interval_ms": {
                     "type": "integer"
                 },
@@ -7640,6 +7652,9 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "probe_timeout_seconds": {
+                    "type": "integer"
+                },
+                "retain_days": {
                     "type": "integer"
                 },
                 "rtsp_timeout_seconds": {
@@ -7655,6 +7670,9 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "upload_timeout_seconds": {
+                    "type": "integer"
+                },
+                "warn_percent": {
                     "type": "integer"
                 }
             }
@@ -7891,6 +7909,9 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "last_error": {
+                    "type": "string"
+                },
+                "last_error_at": {
                     "type": "string"
                 },
                 "last_keepalive_at": {
@@ -8434,7 +8455,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "stream_mode": {
-                    "description": "数据传输模式",
+                    "description": "UDP 为有效零值，默认模式由建档入口决定",
                     "type": "integer"
                 },
                 "transport": {

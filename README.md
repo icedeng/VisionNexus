@@ -6,9 +6,9 @@
 
 视枢面向视频值守、设备运维和第三方应用集成。管理端采用 Vue 3，后端使用 Go、Gin 和 GORM。AI 分析由独立部署的 SightCore 提供。
 
-[首次运行](docs/guides/getting-started.md) · [已实现功能](docs/features.md) · [文档中心](docs/README.md) · [版本记录](CHANGELOG.md)
+[首次运行](docs/guides/getting-started.md) · [已实现功能](docs/features.md) · [实时值守与录像回看](docs/guides/live-and-playback.md) · [事件处置](docs/guides/events.md) · [文档中心](docs/README.md) · [版本记录](CHANGELOG.md)
 
-**已有安装**　以下能力包含[未发布变更](CHANGELOG.md#未发布)。首版 `v1.0.0` 的数据库结构为 `0.0.38`，当前源码使用 `0.0.40`。升级会移除两张旧推拉流表，保留兼容接口。请先备份数据库，升级后为启用鉴权的 RTMP 通道更新串流密钥。[跨库迁移工具](docs/deployment/database.md#跨引擎迁移)已支持部标档案、注册申请和接入日志的复制与核对。从旧分析服务切换时，另见[升级与数据保护](docs/guides/getting-started.md#升级与数据保护)和[SightCore 切换说明](docs/guides/sightcore.md)。
+**已有安装**　以下能力包含[未发布变更](CHANGELOG.md#未发布)。首版 `v1.0.0` 的数据库结构为 `0.0.38`，当前源码使用 `0.0.41`。升级会移除两张旧推拉流表，保留兼容接口。请先备份数据库，升级后为启用鉴权的 RTMP 通道更新串流密钥。[跨库迁移工具](docs/deployment/database.md#跨引擎迁移)已支持部标档案、注册申请、接入日志和轨迹的复制与核对。从旧分析服务切换时，另见[升级与数据保护](docs/guides/getting-started.md#升级与数据保护)和[SightCore 切换说明](docs/guides/sightcore.md)。
 
 ## 选择部署方式
 
@@ -24,18 +24,20 @@ VisionNexus v1.0.0 同时提供快速部署、独立三服务部署和生产运�
 
 ## 当前能力
 
+已部署的环境可从 `/web/#/live` 查看实时画面，从 `/web/#/events?status=all` 查全部处理状态，从 `/web/#/recordings` 按通道和日期查平台录像。[本地模拟与 Docker 部署记录](docs/testing/local-simulation.md)分别列出自动化检查、模拟终端覆盖范围和待现场确认的项目。
+
 | 模块 | 已实现内容 |
 | --- | --- |
 | 视频值守 | 运行总览、资源树与多画面实时预览、通道详情、主子码流选择、播放地址复制与播放器设置 |
 | 设备接入 | [国标注册与目录](docs/guides/getting-started.md#接入第一路视频)、[ONVIF 设备与虚拟设备服务](docs/guides/onvif-access.md)、[RTSP 按需拉流](docs/guides/media-node-management.md#接入-rtsp-视频源)、[RTMP 推流与可选 RTMPS](docs/guides/media-node-management.md#编码器公网推流) |
-| [部标车载终端](docs/guides/transport-access.md) | JT/T 808 建档、首次注册审批、鉴权日志与定位，JT/T 1078 按通道实时预览。监听默认关闭，预览独立于视频墙、录像和事件中心 |
+| [部标车载终端](docs/guides/transport-access.md) | JT/T 808 注册审批、鉴权日志、定位、轨迹回放与报警。JT/T 1078 视频墙、TCP/UDP 预览、随预览录制、终端录像目录和回放、TCP 对讲。监听默认关闭 |
 | 国标业务 | 注册鉴权与版本协商、目录和信息查询、实时点播、设备录像检索/回放/下载、云台控制、语音广播与对讲、上下级平台级联及协议诊断 |
-| 平台录像 | 按通道手动启停录像、日期检索、日历与连续回放、文件下载、保留期限与磁盘占用清理 |
-| 抓拍 | 设备上传或 FFmpeg 取帧、后台任务、定时计划、图片预览/下载/重命名/删除，以及全平台抓拍记录与参数设置 |
+| 平台录像 | 分开显示持续录像策略和节点实际状态、日期检索、日历与连续回放、文件下载、保留期限与磁盘占用清理 |
+| 抓拍 | 设备上传或 FFmpeg 取帧、后台任务、定时计划、图片预览/下载/重命名/删除，按天数或容量清理、磁盘告警 |
 | 媒体与网关 | ZLMediaKit / Lalmax 节点管理、巡检、通道绑定和回调隔离。可选[独立公网网关](extensions/accessgateway/README.md)接入国标设备 |
 | 第三方集成 | 应用管理、独立 AK/SK、接口 Scope、设备授权、来源与配额、实时播放、两类录像、抓拍、云台及事件订阅 |
 | 运维与安全 | 账号安全、HTTP/HTTPS 加密登录兼容、登录防护、系统监控、媒体播放凭据校验，以及配套宿主服务的签名升级与回滚 |
-| AI 与事件 | [SightCore](docs/guides/sightcore.md) 通道映射、模型、区域、任务预览与发布、图片同步。单平台模式下 Worker 由 SightCore 控制台管理。[事件中心](docs/guides/events.md)支持国标报警聚合、联动取证、批量处理和重新打开 |
+| AI 与事件 | [SightCore](docs/guides/sightcore.md) 通道映射、模型、区域、任务预览与发布、图片同步。单平台模式下 Worker 由 SightCore 控制台管理。[事件中心](docs/guides/events.md)汇总国标、ONVIF、部标、AI 和网关事件，支持批量处置、重新打开与录像关联。国标报警支持聚合、抓拍、5–15 秒预录和 5–120 秒后录 |
 
 [国标协议档案](docs/protocols/standards/README.md)覆盖 `1.0=2011`、`1.1=2011 修改补充文件（2014）`、`2.0=2016`、`3.0=2022`。不同版本按能力启用，SIP-TLS、证书认证、附录 G / O 等可选能力需要额外配置。代码实现和自动化检查不等于所有厂商、标准条款或网络环境都已完成真机验收，详见[完成审计](./docs/testing/gb28181-completion-audit.md)和[互通手册](./docs/testing/gb28181-interoperability-runbook.md)。
 
