@@ -404,7 +404,7 @@ WSS 的加密范围是 A↔B；设备↔B 仍取决于设备实际使用的 SIP/
 
 ### 11.2 新增与配置向导
 
-入口放在现有“平台运维”分组下，名称“接入网关”，与“媒体节点”并列。
+入口放在现有“平台管理”分组下，名称“接入网关”，与“媒体节点”并列。
 
 1. 基本信息：稳定 ID、名称、备注/分组、WSS 地址、允许的公网通告 IP、SIP 端口和媒体端口边界。
 2. 认证配置：选择或导入私有 CA、客户端证书/私钥，校验证书链、用途、私钥匹配和有效期；展示指纹及到期时间。
@@ -623,7 +623,7 @@ A 管理页面分别新增：
 | `internal/conf/config.go`、`internal/app`、`internal/web/api/provider.go` | 增加网关启动配置和装配入口，复用当前Wire/Usecase装配及Close链；具体业务置于独立扩展目录，默认关闭保持兼容 |
 | `internal/core/ipc/model.go` 与存储层 | 持久化设备入口；优先采用独立扩展/侧表，避免手改标注为生成代码的模型文件 |
 | `internal/core/sms/management.go` | 借鉴现有节点的唯一性校验、引用检查与管理锁，网关使用独立业务模型 |
-| `admin-ui/src/router/index.ts`、`admin-ui/src/layouts/AppShell.vue` | 增加平台运维菜单、列表/详情路由和导航 |
+| `admin-ui/src/router/index.ts`、`admin-ui/src/layouts/AppShell.vue` | 增加平台管理菜单、列表/详情路由和导航 |
 | `admin-ui/src/views/MediaServersView.vue`、`MediaServerDetailView.vue` | 参考现有节点交互，新增独立接入网关页面，不把两类节点混成同一资源 |
 | `admin-ui/src/services/http.ts` | 复用现有HTTP客户端；网关API、类型和页面集中在 `admin-ui/src/features/access-gateway/`，不继续扩张总API/类型文件 |
 | 设备列表/详情、概览与系统状态页 | 增加入口筛选、网关跳转及分组汇总，保持原有播放/回放业务入口 |
@@ -1370,7 +1370,7 @@ go test ./extensions/accessgateway/...
 admin-ui/src/features/access-gateway/
 ├── index.ts                                 # 对外导出路由、菜单和可复用集成组件
 ├── routes.ts                                # 网关列表/详情子路由，页面懒加载
-├── navigation.ts                            # 平台运维菜单项
+├── navigation.ts                            # 平台管理菜单项
 ├── api.ts                                   # 只含本功能HTTP调用，复用services/http.ts
 ├── types.ts                                 # 第16节管理模型，与OpenAPI核对/生成
 ├── views/

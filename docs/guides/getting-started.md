@@ -26,6 +26,8 @@ cd data/run
 
 服务启动后可访问 `http://127.0.0.1:15123/web/`，健康入口为 `/health`。本机二进制需要可用的媒体服务才能播放。使用外部节点时，核对媒体 API 地址、共享密钥、节点回调地址和设备可达的 SDP 地址。只开发前端时参见[管理端说明](../../admin-ui/README.md)。
 
+按需准备应用进程可执行的 `ffmpeg` 和 `ffprobe`，供实时流抓拍、事件视频取证、ONVIF 回放或部标预览使用。仓库的两个应用镜像构建文件均包含 FFmpeg。交叉构建 Windows amd64 时使用 `make build/windows`，产物为 `build/windows_amd64/visionnexus.exe` 和同目录的 `www/`。网页签名升级仅适用于 Linux amd64 生产部署。
+
 ## Linux Docker 融合镜像
 
 下面以 Linux amd64 为例。构建会下载并编译带项目补丁的 ZLMediaKit，需要支持目标平台的 Docker 构建环境。ARM64 部署需同时调整 `GOARCH` 和 `--platform`。
@@ -62,6 +64,15 @@ docker compose ps
 
 只向需要的网段放行相关服务。独立网关、SightCore、外部数据库和宿主升级代理需单独部署。
 
+## 接入第一路视频
+
+1. 登录后在「平台管理 → 媒体节点」检查节点状态。国标、ONVIF、RTSP、RTMP 通道都要核对平台到节点的 API 连接和节点到平台的回调路径。[部标终端](transport-access.md)走独立监听和预览流程，可直接按该指南操作。
+2. 以国标设备为例，打开「资源管理 → 国标设备 → 接入信息」，选择设备可达的服务器地址，将端口、国标 ID、域和认证参数配置到设备。复制内容可能包含明文密码，只通过受控渠道交付。已自动注册的设备无需重复添加。
+3. 查看注册与心跳记录，进入设备详情刷新目录，选择在线通道预览。注册成功但没有画面时，核对通道与绑定节点、设备可达的 `SDPIP`、RTP 端口及防火墙，再到[节点巡检](../api/media-nodes.md)检查实际收流和视频轨道。
+4. 需要留存时，在「通道详情 → 录像与回看」开启持续录制。等待一个完整切片并收到回调后，到录像中心核对播放和下载。若显示策略已保存但启停失败，先检查全局开关、节点状态和[录像目录挂载](../deployment/multi-zlm-recording.md)。
+
+其他视频源按[ONVIF 设备](onvif-access.md)、[RTSP 拉流](media-node-management.md#接入-rtsp-视频源)或[RTMP 推流](media-node-management.md#编码器公网推流)配置。需要对接业务系统时，按[第三方访问](../features.md#第三方访问)选择播放链接、应用授权或 ONVIF 服务。
+
 ## 数据库
 
 参见[密码文件配置和数据库迁移](../deployment/database.md)、[PostgreSQL 索引维护](../deployment/postgresql.md)与[多节点录像存储](../deployment/multi-zlm-recording.md)。
@@ -80,8 +91,9 @@ docker compose ps
 生产操作参考[备份与恢复](../deployment/backup-restore.md)和[签名升级与回滚](../deployment/upgrade.md)。
 
 - 停止写入，备份数据库、配置、管理员凭据、密钥环、SightCore 密钥、网关凭据、录像、抓拍与证据目录。保留原版本和可恢复副本。
+- 从首版升级到当前源码时，先核对[结构 `0.0.40` 与部标表初始化要求](../deployment/database.md#当前源码的升级注意事项)。保留 `RTMPSecret`，提前安排编码器更新。升级后为每个启用鉴权的通道重新复制串流密钥，旧共享签名无法用于重连。
 - `v1.0.0` 开始使用 VisionNexus 的独立版本号。旧 `v2.x` 安装需按迁移处理，先在副本上验证。结构升级会[清理旧分析字段](sightcore.md#从旧分析服务切换)，回退需要恢复升级前备份。
 - 从早期版本首次迁移到 VisionNexus 时需同步核对配置、网关、应用签名客户端和加密凭据。先在停服副本使用 [visionnexus-migrate](../../tools/visionnexus-migrate/) 预检，默认回滚，确认后才用 `-apply`。若已有 SightCore 凭据，通过 `-sightcore-key` 提供原密钥路径。完成切换后管理员重新登录。
-- 跨数据库引擎迁移使用 [db-migrate](../../tools/db-migrate/)，准备独立空目标库。源为停服后的 SQLite 快照绝对路径 `-source` 或 `VISIONNEXUS_SOURCE_DATABASE_DSN`。目标用维护环境变量指定。工具只在目标侧转换已下线的分析配置和旧录像模式，其他未知列会阻止导入。复制完成后使用 `-check` 按转换后的内容只读核对，再切换连接。另行迁移文件和密钥。
+- 跨数据库引擎迁移先核对[源库表清单和工具限制](../deployment/database.md#跨引擎迁移)。仅对已适配的源库使用 `db-migrate` 和独立空目标库，复制后以 `-check` 只读核对，再切换连接。另行迁移文件和密钥。
 - 切换失败时停止新服务，使用匹配的旧程序、数据与密钥恢复。已有新写入时先核对增量，避免直接用旧快照覆盖。迁移与验收请在隔离环境完成。
 - [SightCore 切换说明](sightcore.md)涵盖旧推理进程、待处理任务和历史数据。网页升级依赖宿主升级代理及签名包，代理默认根目录为 `/srv/visionnexus`，已有部署请显式指定 `-root`。

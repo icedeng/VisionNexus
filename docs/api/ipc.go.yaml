@@ -1,24 +1,30 @@
 openapi: 3.1.0
 info:
   title: IPC 设备与通道管理 API
-  description: 统一的设备管理和通道管理接口，支持 GB28181、ONVIF、RTMP、RTSP 等多种协议
+  description: |
+    本文档覆盖 GB28181、ONVIF、RTMP、RTSP 的常用设备与通道接口。部标终端使用独立的 /admin/transport 接口。
+    管理端使用 Bearer JWT。普通管理接口还可按配置接入外部认证，设备图片上传和旧版 ONVIF 发现使用单独入口。
   version: 1.1.0
+
+security:
+  - BearerAuth: []
 
 tags:
   - name: GB28181
     description: GB28181 协议特有接口
   - name: 设备管理
-    description: 统一的设备管理 API（支持所有协议）
+    description: 设备档案、目录与通道查询
   - name: ONVIF
     description: ONVIF 协议特有接口
   - name: 通道管理
-    description: 统一的通道管理 API（支持所有协议）
+    description: 通道管理、预览与抓拍
 
 paths:
   /gb28181/snapshot:
     post:
+      security: []
       summary: GB28181 快照回调
-      description: GB28181 协议特有的快照回调接口，接收设备上报的快照图片
+      description: 国标设备通过抓拍指令指定的回传地址上传图片，平台校验抓拍会话和图片内容。
       tags:
         - GB28181
       requestBody:
@@ -44,7 +50,7 @@ paths:
   /devices:
     get:
       summary: 设备列表
-      description: 设备列表（所有协议）
+      description: 分页查询国标、ONVIF 和推拉流虚拟设备
       tags:
         - 设备管理
       parameters:
@@ -58,14 +64,25 @@ paths:
           description: 每页数量
           schema:
             type: integer
-        - name: sort
+        - name: type
           in: query
-          description: 排序字段
+          description: 设备协议
+          schema:
+            type: string
+            enum: [GB28181, ONVIF, RTMP, RTSP]
+        - name: is_online
+          in: query
+          description: 按在线状态筛选（true/false）
           schema:
             type: string
         - name: key
           in: query
           description: 搜索关键字
+          schema:
+            type: string
+        - name: gateway_id
+          in: query
+          description: 接入网关 ID，direct 表示直连
           schema:
             type: string
       responses:
@@ -87,7 +104,7 @@ paths:
     post:
       summary: 添加设备
       description: |
-        添加设备（所有协议，通过 type 区分）
+        此入口只创建国标或 ONVIF 设备。RTMP 和 RTSP 虚拟设备通过 POST /channels 创建。
 
         示例1 - 添加 GB28181 设备:
         ```json
@@ -96,7 +113,7 @@ paths:
 
         示例2 - 添加 ONVIF 设备:
         ```json
-        { "type": "ONVIF", "ip": "192.168.1.100", "port": 80, "username": "admin", "password": "12345" }
+        { "type": "ONVIF", "name": "摄像头2", "ip": "192.0.2.20", "port": 80, "username": "onvif-user", "password": "<设备专用密码>" }
         ```
       tags:
         - 设备管理
@@ -117,7 +134,7 @@ paths:
   /devices/{id}:
     get:
       summary: 设备详情
-      description: 设备详情（所有协议）
+      description: 按内部 ID 或设备编码读取档案
       tags:
         - 设备管理
       parameters:
@@ -137,7 +154,7 @@ paths:
 
     put:
       summary: 修改设备
-      description: 修改设备（所有协议）
+      description: 更新设备档案，国标设备可覆盖协议版本或禁用部分扩展能力
       tags:
         - 设备管理
       parameters:
@@ -163,7 +180,7 @@ paths:
 
     delete:
       summary: 删除设备
-      description: 删除设备（所有协议）
+      description: 删除设备及其关联通道
       tags:
         - 设备管理
       parameters:
@@ -183,8 +200,8 @@ paths:
 
   /devices/channels:
     get:
-      summary: 设备与通道列表
-      description: 设备与通道列表（所有协议），返回设备及其子通道
+      summary: 设备与通道预览
+      description: 分页返回设备，每台最多附带最近创建的 5 个通道，total 为设备数。完整通道列表请按内部设备 ID 分页查询 GET /channels?did=...。
       tags:
         - 设备管理
       parameters:
@@ -198,14 +215,20 @@ paths:
           description: 每页数量
           schema:
             type: integer
-        - name: sort
-          in: query
-          description: 排序字段
-          schema:
-            type: string
         - name: key
           in: query
-          description: 搜索关键字
+          description: 按设备名称、设备编号或内部 ID 搜索
+          schema:
+            type: string
+        - name: type
+          in: query
+          description: 设备协议
+          schema:
+            type: string
+            enum: [GB28181, ONVIF, RTMP, RTSP]
+        - name: is_online
+          in: query
+          description: 按设备在线状态筛选（true/false）
           schema:
             type: string
       responses:
@@ -249,10 +272,34 @@ paths:
                     type: string
                     example: ok
 
+  /admin/onvif/discover:
+    get:
+      summary: 管理端发现 ONVIF 设备
+      description: 仅接受管理员令牌，发现结果包含可用的设备地址，未自动保存设备。
+      tags:
+        - ONVIF
+      responses:
+        "200":
+          description: 发现结果
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        addr:
+                          type: string
+                          example: "192.0.2.20:80"
+
   /onvif/discover:
     get:
+      security: []
       summary: ONVIF 设备发现
-      description: ONVIF 设备发现（ONVIF 特有），返回 SSE 事件流
+      description: 兼容入口，返回 SSE 事件流。管理端使用 GET /admin/onvif/discover。部署时限制发现接口的网络访问范围。
       tags:
         - ONVIF
       responses:
@@ -273,7 +320,9 @@ paths:
   /channels:
     get:
       summary: 通道列表
-      description: 通道列表（所有协议）
+      description: |
+        查询 GB28181、ONVIF、RTMP 和 RTSP 通道。部标终端使用独立的 /admin/transport/terminals 接口。
+        RTMP 通道按绑定节点动态生成推流地址。地址可能携带串流密钥，不应缓存或记录完整响应。
       tags:
         - 通道管理
       parameters:
@@ -287,11 +336,6 @@ paths:
           description: 每页数量
           schema:
             type: integer
-        - name: sort
-          in: query
-          description: 排序字段
-          schema:
-            type: string
         - name: did
           in: query
           description: 设备 ID
@@ -304,7 +348,7 @@ paths:
             type: string
         - name: key
           in: query
-          description: 名称/国标编码 模糊搜索，id 精确搜索
+          description: 内部 ID 精确搜索，名称、通道编码、应用名和流 ID 支持模糊搜索
           schema:
             type: string
         - name: is_online
@@ -312,6 +356,17 @@ paths:
           description: 是否在线（true/false）
           schema:
             type: string
+        - name: is_playing
+          in: query
+          description: 是否播放中（true/false）
+          schema:
+            type: string
+        - name: include_stream_status
+          in: query
+          description: 查询媒体节点实际直播状态，结果在各通道的 stream_status 中返回
+          schema:
+            type: boolean
+            default: false
         - name: type
           in: query
           description: 通道类型（GB28181/ONVIF/RTMP/RTSP）
@@ -372,17 +427,16 @@ paths:
         }
         ```
 
-        示例2 - 添加 RTSP 拉流通道（创建新设备）:
+        示例2 - 添加 RTSP 拉流通道（创建新设备，服务端分配 App 和 Stream）:
         ```json
         {
           "type": "RTSP",
           "name": "拉流通道1",
           "device_name": "新设备",
-          "app": "live",
-          "stream": "stream2",
           "config": {
-            "source_url": "rtsp://192.168.1.100:554/stream",
+            "source_url": "rtsp://192.0.2.20:554/stream",
             "transport": 0,
+            "media_server_id": "local",
             "enabled": true
           }
         }
@@ -406,7 +460,7 @@ paths:
   /channels/{id}:
     put:
       summary: 修改通道
-      description: 修改通道（所有协议）
+      description: 修改通道参数。编辑推拉流只提交变更字段，保留 RTSP 原地址时省略 config.source_url。
       tags:
         - 通道管理
       parameters:
@@ -450,10 +504,67 @@ paths:
               schema:
                 $ref: "#/components/schemas/Channel"
 
+  /channels/{id}/media_server:
+    put:
+      summary: 修改国标通道的媒体节点
+      description: 改绑前先停止活动媒体会话，目标节点必须存在且已启用。空字符串表示默认节点 local。
+      tags:
+        - 通道管理
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                media_server_id:
+                  type: string
+                  example: "edge-zlm-1"
+      responses:
+        "200":
+          description: 返回更新后的通道
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Channel"
+
+  /channels/{id}/rtmp_key/reset:
+    post:
+      summary: 重置单个 RTMP 通道的串流密钥
+      description: |
+        仅适用于已启用推流鉴权的 RTMP 通道。重置后旧密钥无法建立新连接，当前推流不会强制断开。
+        请同步更新编码器。若响应缺少推流地址，检查 config.push_notice 并修正节点配置，再查询通道列表。
+      tags:
+        - 通道管理
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: 内部通道 ID
+          schema:
+            type: string
+      responses:
+        "200":
+          description: 已重置，返回通道和动态推流参数
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Channel"
+        "400":
+          description: 通道类型不匹配或未开启推流鉴权
+        "404":
+          description: 推流通道不存在
+
   /channels/{id}/play:
     post:
       summary: 播放
-      description: 播放（所有协议）
+      description: 获取国标、ONVIF、RTMP 或 RTSP 通道播放地址。RTMP 通道需已有编码器推流。
       tags:
         - 通道管理
       parameters:
@@ -474,7 +585,7 @@ paths:
   /channels/{id}/snapshot:
     post:
       summary: 图像抓拍
-      description: 图像抓拍（所有协议）
+      description: 同步等待抓拍完成。新调用方可通过 POST /channels/{id}/captures 创建异步任务，再通过 GET /captures/{capture_id} 查询结果。
       tags:
         - 通道管理
       parameters:
@@ -501,10 +612,20 @@ paths:
                   link:
                     type: string
                     description: 快照图片链接
+                  capture_id:
+                    type: string
+                    description: 抓拍记录 ID
+                  method:
+                    type: string
+                    enum: [gb28181_device_upload, ffmpeg, cache]
+                    description: 设备上传、实时流取帧或复用指定时间内的抓拍记录
+                  session_id:
+                    type: string
+                    description: 设备抓拍会话标识，取帧时可为空，复用记录时省略
 
     get:
       summary: 获取图像
-      description: 获取图像（所有协议）；thumbnail=true 返回保存的缩略图，历史图片按需补生成。不传参数时仍返回原图。
+      description: 优先读取最近成功的抓拍，无记录时兼容旧封面。thumbnail=true 返回缩略图，历史图片按需补生成。不传参数时返回原图。
       tags:
         - 通道管理
       parameters:
@@ -612,6 +733,11 @@ paths:
                           description: 音频采样率
 
 components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
   schemas:
     Device:
       type: object
@@ -714,6 +840,11 @@ components:
         is_playing:
           type: boolean
           description: 是否播放中
+        stream_status:
+          type: string
+          readOnly: true
+          enum: [streaming, idle, unknown]
+          description: 仅在通道列表指定 include_stream_status=true 时返回。unknown 表示无法确认媒体状态
         type:
           type: string
           description: 通道类型（GB28181/ONVIF/RTMP/RTSP）
@@ -753,7 +884,16 @@ components:
           description: 媒体服务器 ID
         push_addr:
           type: string
-          description: 推流地址（动态生成，仅在查询时返回）
+          readOnly: true
+          description: RTMP 完整推流地址，查询通道列表或重置密钥时动态生成
+        push_tls_addr:
+          type: string
+          readOnly: true
+          description: RTMPS 完整推流地址，需要节点启用独立 TLS 对外端口
+        push_notice:
+          type: string
+          readOnly: true
+          description: 无法生成推流地址的原因
         # RTSP 拉流配置
         source_url:
           type: string
@@ -801,7 +941,15 @@ components:
 
     AddDeviceInput:
       type: object
+      required: [type]
       properties:
+        gb_version:
+          type: string
+          description: 手动指定国标协议版本（1.0、1.1、2.0 或 3.0），留空自动协商
+        stream_mode:
+          type: integer
+          enum: [0, 1, 2]
+          description: RTP 收流模式，0 为 UDP，1 为 TCP 被动，2 为 TCP 主动。新增时默认 TCP 被动，生效档案不支持 RTP over TCP 时自动使用 UDP。SIP 信令传输独立配置
         device_id:
           type: string
           description: 20 位国标编号
@@ -832,16 +980,26 @@ components:
       properties:
         device_id:
           type: string
-          description: 20 位国标编号
+          description: 国标设备的 20 位协议编号不能原地修改，编辑时可省略
         name:
           type: string
           description: 设备名称
         password:
           type: string
-          description: 注册密码
+          description: 国标注册密码，省略时保留原值，空字符串清除设备独立密码
         stream_mode:
           type: integer
-          description: 数据传输模式
+          enum: [0, 1, 2]
+          description: RTP 收流模式，0 为 UDP，1 为 TCP 被动，2 为 TCP 主动。新增时默认 TCP 被动，生效档案不支持 RTP over TCP 时自动使用 UDP。SIP 信令传输独立配置
+        gb_version:
+          type: string
+          description: 手动指定国标档案，建议使用 1.0、1.1、2.0 或 3.0。省略时保留原值，空字符串恢复自动协商
+        gb_disabled_capabilities:
+          type: array
+          items:
+            type: string
+          description: 按设备禁用的扩展能力，省略时保留原值，空数组恢复版本默认能力
+          example: [snapshot]
         username:
           type: string
           description: 用户名
@@ -857,8 +1015,9 @@ components:
       required:
         - type
         - name
-        - app
-        - stream
+      anyOf:
+        - required: [device_id]
+        - required: [device_name]
       properties:
         type:
           type: string
@@ -874,13 +1033,13 @@ components:
           description: 可选，关联的父设备 ID（与 device_name 二选一）
         device_name:
           type: string
-          description: 可选，device_id 不存在时用于创建新设备（与 device_id 二选一）
+          description: 未传 device_id 时用于创建新设备，已传 device_id 时优先查找现有设备
         app:
           type: string
-          description: 应用名
+          description: RTMP 省略时使用 push，RTSP 新建时使用 pull。rtp 为国标保留
         stream:
           type: string
-          description: 流 ID
+          description: RTMP 省略时使用内部通道 ID，RTSP 新建时由服务端分配为内部通道 ID
         config:
           $ref: "#/components/schemas/StreamConfig"
 

@@ -13,10 +13,11 @@ Vue 3、TypeScript、Vite、Vue Router、Pinia、Axios、Tailwind CSS、Lucide I
 ## Users
 
 - 视频监控值守人员：持续观察设备和通道状态，快速预览实时视频并处置告警。
-- 设备运维人员：接入 GB28181、ONVIF、RTSP、RTMP 设备，诊断注册、心跳和流媒体问题。
-- 系统管理员：维护 SIP、流媒体节点、录像策略、AI 分析与平台配置。
+- 设备运维人员负责摄像机、车载终端和推拉流接入，诊断注册、鉴权、心跳和媒体传输问题。
+- 系统管理员维护 SIP、媒体节点、接入网关、录像策略、AI 分析和第三方应用授权。
+- 第三方开发者通过公开接入文档了解签名、媒体票据、事件订阅和业务接口。
 
-以上用户角色由仓库现有功能推断，尚未形成正式角色权限模型。
+以上按使用场景划分。管理端使用单管理员账号，第三方应用按独立凭据、接口权限和设备范围授权。
 
 ## Product Purpose
 
@@ -24,7 +25,7 @@ Vue 3、TypeScript、Vite、Vue Router、Pinia、Axios、Tailwind CSS、Lucide I
 
 ## Positioning
 
-以 GB28181 为核心，同时统一管理 ONVIF、RTSP、RTMP 通道，并把实时播放、录像和 AI 检测事件串成同一条处置链路。
+以 GB/T 28181 为核心，统一管理 ONVIF、RTSP、RTMP 通道，将实时播放、录像、国标报警和 AI 图片事件关联到设备与通道。车载终端通过独立的部标设备入口建档、定位和预览。
 
 ## Operating Context
 
@@ -34,13 +35,13 @@ Vue 3、TypeScript、Vite、Vue Router、Pinia、Axios、Tailwind CSS、Lucide I
 
 ## Capabilities and Constraints
 
-- 支持 GB28181-2011/2014/2016/2022、ONVIF、RTSP、RTMP。
-- 支持设备与通道管理、实时播放、抓拍、云台控制、语音、设备升级。
-- [SightCore](docs/guides/sightcore.md) 统一管理模型、Worker、区域和分析任务。视枢负责通道映射、发布记录、通知和证据转存。
-- 支持录像列表、时间轴、月度统计、播放、下载与删除。
-- 支持 AI 事件图片、标签、置信度、时间范围和处理状态展示。
-- 支持流媒体节点、推流/拉流和 SIP 参数配置。
-- 管理端按当前服务端接口展示实际设备和通道状态。
+- [接入方式](docs/features.md#选择接入方式)覆盖四档国标、ONVIF、RTSP、RTMP 和部标终端。云台、语音、设备录像与升级受协议档案和硬件能力限制。
+- [部标设备](docs/guides/transport-access.md)支持 JT/T 808 首次注册审批、鉴权和定位，JT/T 1078 支持按通道实时预览。暂未接入平台录像和事件中心。
+- 实时监控提供多画面值守。[平台录像](docs/deployment/multi-zlm-recording.md)支持持续录制、月历、时间轴、连续回放、下载及按保留期和磁盘用量清理。[通道抓拍](docs/guides/channel-captures.md)支持即时任务和定时计划。
+- [SightCore](docs/guides/sightcore.md)独立运行推理，视枢负责通道映射、任务发布、通知和图片转存。单平台模式的 Worker 由 SightCore 控制台管理。
+- [事件中心](docs/guides/events.md)汇总国标报警与 AI 图片事件，支持报警聚合、按策略取证、批量处理、重新打开和操作留痕。ONVIF 事件只在订阅页面展示。
+- [媒体节点](docs/guides/media-node-management.md)支持通道绑定、运行巡检和编码器推流入口配置。公网国标接入可另部署[接入网关](extensions/accessgateway/README.md)。
+- [第三方访问](docs/features.md#第三方访问)支持播放地址分享、开放平台签名调用和 ONVIF 虚拟设备服务。开放平台默认关闭，当前限单实例。
 
 ## Brand Commitments
 

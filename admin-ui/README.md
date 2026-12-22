@@ -9,23 +9,27 @@
   └─ 运行总览
       ├─ 异常设备 → 设备详情 → 通道详情 → 实时监控 / 录像中心
       ├─ AI / 国标报警 → 事件中心 → 实时核验 / 关联录像
+      ├─ ONVIF 设备 → 同步目录 → 实时预览 / 设备回放 / 事件订阅
+      ├─ 部标设备 → 注册审批 → 车辆位置 / 通道预览
       ├─ RTMP 推流 / RTSP 拉流 → 实时监控
       └─ 媒体节点 → 系统状态 → SIP / 协议诊断 / 版本升级
 ```
 
-路由：
+路由以 `/web/` 部署为例。`Ctrl+K` 或 `⌘K` 可打开常用入口搜索。页面和业务限制见[功能清单](../docs/features.md)。
 
 - `#/login`：登录入口与产品定位。
 - `#/overview`：运行态势、协议矩阵、关注对象和快捷入口。
 - `#/live`：1/4/9/16 分屏、PTZ、抓拍、对讲、录像控制与通道分析入口。
-- `#/events`：AI 检测和国标报警统一查询、实时与录像跳转。
+- `#/events`：AI 图片事件和国标报警查询、聚合明细、批量处理、重新打开、联动策略与证据查看。
 - `#/recordings`：月历、时间轴、上下文筛选、播放与下载。
-- `#/devices`、`#/devices/:id`：国标设备列表、设备档案和 GB/T 28181 高级能力。
+- `#/devices`、`#/devices/:id`：国标接入参数、设备档案、心跳与注册历史、目录、订阅、事件联动和协议诊断。
+- `#/onvif-devices`、`#/onvif-devices/:id` 提供[设备发现、目录同步、预览、对讲、订阅和录像回放](../docs/guides/onvif-access.md)。
+- `#/transport-devices`、`#/transport-devices/new`、`#/transport-devices/:sim` 提供[部标终端建档、审批、接入记录与定位](../docs/guides/transport-access.md)。`#/transport-devices/:sim/channels/:channel` 进入指定逻辑通道预览。
 - `#/channels/:id`：通道播放、PTZ、SightCore 入口、平台和设备端录像；兼容路由 `#/channels` 会跳转实时监控。
-- `#/push-streams`、`#/pull-streams`：RTMP 推流与 RTSP 拉流配置。
+- `#/push-streams`、`#/pull-streams` 配置虚拟设备、通道、节点和拉流传输方式。推流参数支持[复制 OBS 参数、切换 RTMP/RTMPS 和重置通道密钥](../docs/guides/media-node-management.md#复制和重置)。
 - `#/media-servers`、`#/media-servers/:id`：节点列表与只读运行详情，按概览、媒体流、网络会话、RTP 服务、代理任务和运行诊断分区查看，支持搜索、分页和按需刷新；接口与数据口径见 [媒体节点只读巡检](../docs/api/media-nodes.md)。
-- `#/sightcore` 统一管理[分析任务、模型、Worker 与图片事件](../docs/guides/sightcore.md)。
-- `#/access-gateways` 管理接入网关，`#/open-platform` 管理应用授权及订阅，`#/open-platform/docs` 提供公开接入文档。
+- `#/sightcore` 管理[分析任务、模型与图片事件](../docs/guides/sightcore.md)。单平台模式下，Worker、系统设置和凭据由 SightCore 独立控制台管理。
+- `#/access-gateways`、`#/access-gateways/:id` 管理公网国标网关及设备会话。`#/open-platform`、`#/open-platform/apps/:id` 管理应用授权及订阅，`#/open-platform/docs` 提供公开接入文档。
 - `#/snapshot-settings`、`#/player-settings` 管理抓拍和播放器选项。
 - `#/gb28181-capabilities`、`#/gb28181-cascade` 展示国标能力并管理平台级联。
 - `#/system-status`：服务构建、资源、API 与依赖服务状态。
@@ -64,10 +68,11 @@ pnpm preview
 ## 数据与接口
 
 - 登录先读取 `/login/key`，在浏览器使用 RSA-OAEP/SHA-256 加密凭据，再以 JWT 调用受保护接口。
-- Axios 在请求中统一附加 `Authorization: Bearer <token>`；401 会清理会话并返回登录页，重新登录后回到原页面。
+- Axios 在请求中统一附加 `Authorization: Bearer <token>`。当前会话收到 401 后清除本地会话并返回登录页，重新登录后回到原页面。旧令牌请求迟到的 401 不会清除新会话。
 - 总览、设备、通道、事件、录像、RTMP/RTSP、媒体节点、系统指标、SIP、诊断、升级和账号页面均使用真实接口。
 - 数据页包含加载、空数据、错误和重试状态；写操作只在用户明确点击后执行。
 - 密码、媒体 Secret、RTMP Session 和 RTSP 源凭据不会显示在列表、写入源码或持久化到浏览器配置。
+- 国标接入信息可能包含明文认证密码。RTMP 完整地址与串流密钥可用于推流。避免在截图、日志和工单中暴露复制内容。
 - 录像由视枢管理。历史 `ai` 模式按流在线时录制的规则保留，新建分析任务不会自动修改录像设置。
 
 ## 已知接口差异
@@ -80,14 +85,16 @@ pnpm preview
 
 实时监控和通道详情统一使用 `src/components/StreamPlayer.vue`。业务页面只传入后端的 `PlayResult`，组件内部负责规范化新旧播放地址字段、按协议优先级选择地址，并调用 `src/player/index.ts` 中注册的适配器。
 
-EasyPlayer 的常用配置可在管理端“平台运维 → 播放器设置”页面调整，包括协议优先级、缓冲、超时重连、MSE/WebCodecs/WASM 解码、H.265、音频、渲染、控制栏按钮和高级 JSON 透传。配置保存在当前浏览器本地；保存后播放器会自动重载并应用新参数。`isRtcZLM`、`isMute` 等运行时字段仍由组件根据协议和页面状态自动覆盖。
+EasyPlayer 的常用配置可在管理端“平台管理 → 播放器设置”页面调整，包括协议优先级、缓冲、超时重连、MSE/WebCodecs/WASM 解码、H.265、音频、渲染、控制栏按钮和高级 JSON 透传。配置保存在当前浏览器本地；保存后播放器会自动重载并应用新参数。`isRtcZLM`、`isMute` 等运行时字段仍由组件根据协议和页面状态自动覆盖。
 
 当前适配器包括：
 
 - EasyPlayer：支持 HTTP-FLV、WS-FLV、HLS、ZLMediaKit WebRTC 和 MP4 点播；从 `public/easyplayer` 按需加载。
 - 浏览器原生 HLS：在 Safari 等原生支持 HLS 的环境作为无额外依赖的降级方案。
 
-通道预览、实时分屏、录像中心、通道云端录像和设备本地回放全部使用 `StreamPlayer.vue`。默认统一浅灰空态、加载与错误层，播放中的画面保留深色衬底。直播地址由 `result` 传入，云端 MP4 由 `src` 传入；组件通过 `loading`、`error` 和 `retry` 统一处理页面请求状态，关闭或切换资源时调用 `destroy()`。MP4 使用 EasyPlayer 点播模式，保留暂停、拖动进度、倍速及 `ended` 连续播放事件；设备推流回放的暂停、倍速和跳转仍通过设备历史会话接口执行。
+常规通道预览、实时分屏、录像中心、通道云端录像和设备本地回放使用 `StreamPlayer.vue`。直播地址由 `result` 传入，云端 MP4 由 `src` 传入。组件通过 `loading`、`error` 和 `retry` 处理请求状态，关闭或切换资源时调用 `destroy()`。MP4 使用 EasyPlayer 点播模式，保留暂停、拖动进度、倍速及 `ended` 连续播放事件。国标设备回放的暂停、倍速和跳转通过设备历史会话接口执行。
+
+[部标通道预览](src/components/TransportPreview.vue)只复用 `StreamPlayer` 的空态、加载和错误提示。组件通过带管理员令牌的 `fetch` 读取 JPEG 和可选 PCM 音频帧，使用图片和 Web Audio 播放。切换通道或离开页面时取消请求并释放音频资源，EasyPlayer 协议优先级不影响这条链路。
 
 EasyPlayer 运行文件来自 [EasyDarwin/EasyPlayer.js](https://github.com/EasyDarwin/EasyPlayer.js) `main` 分支提交 `75c66d620036b4b5edc0a68e855c56ba7370c898`，存放在 `public/easyplayer`，默认地址为 `./easyplayer/EasyPlayer-pro.js`。如需使用 CDN 或其他部署位置，可在构建环境覆盖：
 

@@ -608,6 +608,12 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
+                        "description": "国标编码，未指定 did 时生效",
+                        "name": "device_id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
                         "description": "关键字",
                         "name": "key",
                         "in": "query"
@@ -616,6 +622,38 @@ const docTemplate = `{
                         "type": "string",
                         "description": "协议类型",
                         "name": "type",
+                        "in": "query"
+                    },
+                    {
+                        "enum": [
+                            "true",
+                            "false"
+                        ],
+                        "type": "string",
+                        "description": "通道是否在线",
+                        "name": "is_online",
+                        "in": "query"
+                    },
+                    {
+                        "enum": [
+                            "true",
+                            "false"
+                        ],
+                        "type": "string",
+                        "description": "通道是否播放中",
+                        "name": "is_playing",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "应用名",
+                        "name": "app",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "流 ID",
+                        "name": "stream",
                         "in": "query"
                     },
                     {
@@ -2308,6 +2346,45 @@ const docTemplate = `{
                 }
             }
         },
+        "/channels/{id}/rtmp_key/reset": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Channel"
+                ],
+                "summary": "重置单个 RTMP 通道的串流密钥，已有连接不强制断开",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "通道 ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/ipc.Channel"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/api.SwaggerErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/channels/{id}/snapshot": {
             "get": {
                 "produces": [
@@ -2849,6 +2926,28 @@ const docTemplate = `{
                         "description": "关键字",
                         "name": "key",
                         "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "设备协议",
+                        "name": "type",
+                        "in": "query"
+                    },
+                    {
+                        "enum": [
+                            "true",
+                            "false"
+                        ],
+                        "type": "string",
+                        "description": "设备是否在线",
+                        "name": "is_online",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "接入网关 ID，direct 表示直连",
+                        "name": "gateway_id",
+                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -2916,6 +3015,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
+                "description": "每台设备最多附带最近创建的 5 个通道，total 为筛选后的设备数。",
                 "produces": [
                     "application/json"
                 ],
@@ -2940,6 +3040,22 @@ const docTemplate = `{
                         "type": "string",
                         "description": "关键字",
                         "name": "key",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "设备协议",
+                        "name": "type",
+                        "in": "query"
+                    },
+                    {
+                        "enum": [
+                            "true",
+                            "false"
+                        ],
+                        "type": "string",
+                        "description": "设备是否在线",
+                        "name": "is_online",
                         "in": "query"
                     }
                 ],
@@ -8129,6 +8245,10 @@ const docTemplate = `{
                     "description": "20 位国标编号",
                     "type": "string"
                 },
+                "gb_version": {
+                    "description": "手动指定国标协议版本，留空自动协商。",
+                    "type": "string"
+                },
                 "ip": {
                     "description": "ip",
                     "type": "string"
@@ -8785,6 +8905,14 @@ const docTemplate = `{
                 },
                 "push_addr": {
                     "description": "推流地址（动态生成，不持久化）",
+                    "type": "string"
+                },
+                "push_notice": {
+                    "description": "无法提供推流地址的原因",
+                    "type": "string"
+                },
+                "push_tls_addr": {
+                    "description": "仅在启用 RTMPS 时返回",
                     "type": "string"
                 },
                 "pushed_at": {

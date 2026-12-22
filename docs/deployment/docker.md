@@ -97,6 +97,11 @@ GBSnapshotUploadTimeoutSeconds = 15
 
 ## 网络边界
 
+按需另配以下入口，已有运行目录请先核对实际 Compose 文件。
+
+- [RTMP 与 RTMPS 推流](../guides/media-node-management.md#编码器公网推流)的对外域名和端口用于生成编码器地址。桥接模式在媒体服务上发布对应端口，主机模式检查实际监听。启用 RTMPS 前先在媒体节点或转发网关配置 TLS。
+- [部标终端](../guides/transport-access.md#配置接入)默认不监听。按需在应用服务上发布 `[Server.Transport]` 的信令和媒体 TCP 端口，仅向可信设备网开放。只用定位时无需媒体端口。
+
 | 端口 | 用途及访问范围 |
 | --- | --- |
 | `15123/tcp` | 管理、API、媒体代理、ONVIF SOAP 和节点回调。对外使用 HTTPS 反向代理，并限制管理和回调来源 |
