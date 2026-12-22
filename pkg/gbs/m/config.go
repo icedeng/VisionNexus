@@ -5,8 +5,13 @@ import "net"
 // 兼容既有嵌入式配置，实际配置加载由宿主完成。
 var MConfig *Config
 
-func DefaultInfo() *SysInfo { return MConfig.GB28181 }
-func LoadConfig()           {}
+func DefaultInfo() *SysInfo {
+	if MConfig == nil {
+		return nil
+	}
+	return MConfig.GB28181
+}
+func LoadConfig() {}
 
 type Config struct {
 	MOD       string            `json:"mod" yaml:"mod" mapstructure:"mod"`

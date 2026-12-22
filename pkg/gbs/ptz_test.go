@@ -187,38 +187,52 @@ func TestDeviceControlRequestUsesStandardExtraInfoElement(t *testing.T) {
 	}
 }
 
-func TestEncodePTZCommandZoomBits(t *testing.T) {
+func TestPTZMotionVersionMatrix(t *testing.T) {
+	// 按附录 A 表 A.4、A.5 独立列出速度 40 的完整指令，避免用被测编码器生成期望值。
 	tests := []struct {
-		name string
-		in   *PTZInput
-		want string
+		action PTZAction
+		want   string
 	}{
-		{
-			name: "zoom in uses bit5",
-			in: &PTZInput{
-				Action: PTZActionZoomIn,
-				Speed:  40,
-			},
-			want: "A50F01202828F015",
-		},
-		{
-			name: "zoom out uses bit4",
-			in: &PTZInput{
-				Action: PTZActionZoomOut,
-				Speed:  40,
-			},
-			want: "A50F01102828F005",
-		},
+		{PTZActionUp, "A50F01082828F0FD"},
+		{PTZActionDown, "A50F01042828F0F9"},
+		{PTZActionLeft, "A50F01022828F0F7"},
+		{PTZActionRight, "A50F01012828F0F6"},
+		{PTZActionLeftUp, "A50F010A2828F0FF"},
+		{PTZActionLeftDown, "A50F01062828F0FB"},
+		{PTZActionRightUp, "A50F01092828F0FE"},
+		{PTZActionRightDown, "A50F01052828F0FA"},
+		{PTZActionZoomIn, "A50F01102828F005"},
+		{PTZActionZoomOut, "A50F01202828F015"},
+		{PTZActionStop, "A50F0100000000B5"},
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := encodePTZCommand(tt.in)
-			if err != nil {
-				t.Fatalf("encodePTZCommand() error = %v", err)
-			}
-			if got != tt.want {
-				t.Fatalf("encodePTZCommand() = %s, want %s", got, tt.want)
+	for _, version := range []GBProtocolVersion{GBVersion10, GBVersion11, GBVersion20, GBVersion30} {
+		t.Run(version.StandardName(), func(t *testing.T) {
+			fixture := newCascadeDownstreamSIPFixture(t, version)
+			for _, tc := range tests {
+				t.Run(string(tc.action), func(t *testing.T) {
+					observed := make(chan cascadeDownstreamSIPObservation, 1)
+					go observeCascadeDownstreamSIP(fixture.peer, version, "DeviceControl", func(string) ([]byte, error) { return nil, nil }, observed)
+					_, err := fixture.api.PTZContext(t.Context(), &PTZInput{
+						DeviceID: gb10DeviceID, ChannelID: testCascadeChannelID, Action: tc.action, Speed: 40,
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					frame := awaitCascadeDownstreamSIPObservation(t, observed)
+					if frame.err != nil {
+						t.Fatal(frame.err)
+					}
+					if got := annexGTestSIPHeader(frame.request, "X-GB-Ver"); got != string(version) {
+						t.Fatalf("X-GB-Ver = %q, want %q", got, version)
+					}
+					var req deviceControlRequest
+					if err := sip.XMLDecode(cascadeDownstreamSIPBody(frame.request), &req); err != nil {
+						t.Fatal(err)
+					}
+					if req.PTZCmd != tc.want {
+						t.Fatalf("PTZCmd = %s, want %s", req.PTZCmd, tc.want)
+					}
+				})
 			}
 		})
 	}

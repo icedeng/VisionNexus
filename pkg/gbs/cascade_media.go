@@ -992,7 +992,11 @@ func (g *GB28181API) acquireCascadeSource(ctx context.Context, server *sms.Media
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if err := g.validateCascadeMediaSourceTarget(device, channel, offer); err != nil {
+	if device == nil {
+		return nil, fmt.Errorf("invalid cascade media source")
+	}
+	streamMode := device.StreamMode
+	if err := g.validateCascadeMediaSourceTarget(ctx, &streamMode, channel, offer); err != nil {
 		return nil, err
 	}
 	mode := offer.Mode
@@ -1053,7 +1057,7 @@ func (g *GB28181API) acquireCascadeSource(ctx context.Context, server *sms.Media
 				play = g.cascadePlay
 			}
 			playInput := &PlayInput{
-				Channel: channel, SMS: server, StreamMode: device.StreamMode,
+				Channel: channel, SMS: server, StreamMode: streamMode,
 				ResolveMediaServer: func(ctx context.Context) (*sms.MediaServer, error) {
 					return g.resolveCascadeChannelMediaServer(ctx, channel.ID)
 				},
@@ -1087,7 +1091,7 @@ func (g *GB28181API) acquireCascadeSource(ctx context.Context, server *sms.Media
 			}
 			recordType := offer.RecordType
 			historyInput := &HistoryInput{
-				Channel: channel, SMS: server, StreamMode: device.StreamMode,
+				Channel: channel, SMS: server, StreamMode: streamMode,
 				ResolveMediaServer: func(ctx context.Context) (*sms.MediaServer, error) {
 					return g.resolveCascadeChannelMediaServer(ctx, channel.ID)
 				},
@@ -1141,8 +1145,8 @@ func (g *GB28181API) acquireCascadeSource(ctx context.Context, server *sms.Media
 
 // validateCascadeMediaSourceTarget 在自定义级联媒体钩子和源引用登记前，
 // 复用直连播放/历史会话的设备在线、传输和下载倍速能力门禁。
-func (g *GB28181API) validateCascadeMediaSourceTarget(device *ipc.Device, channel *ipc.Channel, offer *cascadeVideoOffer) error {
-	if device == nil || channel == nil || offer == nil {
+func (g *GB28181API) validateCascadeMediaSourceTarget(ctx context.Context, streamMode *int8, channel *ipc.Channel, offer *cascadeVideoOffer) error {
+	if channel == nil || offer == nil {
 		return fmt.Errorf("invalid cascade media source")
 	}
 	if g == nil || g.svr == nil || g.svr.memoryStorer == nil {
@@ -1171,7 +1175,7 @@ func (g *GB28181API) validateCascadeMediaSourceTarget(device *ipc.Device, channe
 	if offer.DirectTCP {
 		return nil
 	}
-	return g.requireMediaTransport(channel.DeviceID, device.StreamMode, "级联媒体")
+	return g.prepareMediaTransport(ctx, channel.DeviceID, streamMode, "级联媒体")
 }
 
 func (g *GB28181API) abortCascadeSourceStart(source *cascadeSourceRef) {

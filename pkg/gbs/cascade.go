@@ -51,6 +51,7 @@ type CascadePlatformStatus struct {
 	LastKeepaliveAt   time.Time `json:"last_keepalive_at,omitempty"`
 	ExpiresAt         time.Time `json:"expires_at,omitempty"`
 	LastError         string    `json:"last_error,omitempty"`
+	LastErrorAt       time.Time `json:"last_error_at,omitempty"`
 }
 
 type cascadePlatform struct {
@@ -554,6 +555,7 @@ func (w *cascadeWorker) run() {
 				state.State = "retrying"
 				state.Registered = false
 				state.LastError = err.Error()
+				state.LastErrorAt = time.Now()
 			})
 			if !waitCascade(w.ctx, backoff) {
 				w.unregisterOnStop()
@@ -601,6 +603,7 @@ func (w *cascadeWorker) run() {
 						state.State = "retrying"
 						state.Registered = false
 						state.LastError = err.Error()
+						state.LastErrorAt = time.Now()
 					})
 					registered = false
 				}
@@ -1550,12 +1553,8 @@ func (w *cascadeWorker) sendRequestContext(ctx context.Context, request *sip.Req
 	return err
 }
 
-// sendRequestWithDigestAsyncContext 同步完成初次写出，再由 worker 跟踪最终响应。
+// sendRequestWithDigestAsyncPreparedContext 同步完成初次写出，再由 worker 跟踪最终响应。
 // 清理调用方无需等待上级响应；若收到 401/407，后台最多补发一次认证请求。
-func (w *cascadeWorker) sendRequestWithDigestAsyncContext(ctx context.Context, request *sip.Request) error {
-	return w.sendRequestWithDigestAsyncPreparedContext(ctx, request, nil)
-}
-
 func (w *cascadeWorker) sendRequestWithDigestAsyncPreparedContext(ctx context.Context, request *sip.Request, prepareRetry func(*sip.Request) error) error {
 	tx, err := w.sendRequestTransactionContext(ctx, request)
 	if err != nil {

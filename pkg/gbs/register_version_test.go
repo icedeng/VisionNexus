@@ -18,6 +18,7 @@ import (
 	"github.com/icedeng/VisionNexus/internal/core/ipc/store/ipcdb"
 	"github.com/icedeng/VisionNexus/pkg/gbs/sip"
 	"github.com/ixugo/goddd/domain/uniqueid"
+	"github.com/ixugo/goddd/domain/uniqueid/store/uniqueiddb"
 	"github.com/ixugo/goddd/pkg/orm"
 	"gorm.io/gorm"
 )
@@ -454,7 +455,7 @@ func TestRegisterStateChangesClearPendingActivityPersistence(t *testing.T) {
 		To:       mustFlowAddress(t, "sip:"+gb10DeviceID+"@3402000000"),
 	}
 	registeredAt := time.Now()
-	if err := api.login(ctx, GBVersion10, nil, func(device *ipc.Device) error {
+	if err := api.login(ctx, func(device *ipc.Device) error {
 		device.IsOnline = true
 		device.RegisteredAt = orm.Time{Time: registeredAt}
 		device.Expires = 3600
@@ -1019,7 +1020,7 @@ func newRegisterHandlerTestAPI(t *testing.T, createDevice bool) (*GB28181API, *r
 	memory := &registerHandlerTestMemory{flowMemory: newFlowMemory(gb10DeviceID)}
 	api := &GB28181API{
 		cfg:              &conf.SIP{ID: gb10PlatformID, Domain: "3402000000"},
-		core:             ipc.NewAdapter(store, uniqueid.Core{}),
+		core:             ipc.NewAdapter(store, uniqueid.NewCore(uniqueiddb.NewDB(db).AutoMigrate(true), 5)),
 		catalogResponses: newMultiResponseCollector(func(item Channels) string { return item.ChannelID }),
 		recordResponses:  newMultiResponseCollector(func(item RecordItem) string { return item.FilePath }),
 	}

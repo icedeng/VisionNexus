@@ -201,7 +201,7 @@ func TestDeviceSupportsGBFeatureUsesDisabledCapabilityGate(t *testing.T) {
 }
 
 func TestHomePositionControlAndQueryUseIndependentVersionGates(t *testing.T) {
-	api, memory := newVersionGateAPI(GBVersion20)
+	api, _ := newVersionGateAPI(GBVersion20)
 	if !GBVersion20.Capabilities().HomePosition {
 		t.Fatal("2.0 must keep the HomePosition control capability")
 	}
@@ -212,7 +212,7 @@ func TestHomePositionControlAndQueryUseIndependentVersionGates(t *testing.T) {
 		t.Fatal("2.0 device accepted the 3.0 HomePositionQuery command")
 	}
 
-	api, memory = newVersionGateAPI(GBVersion30)
+	api, memory := newVersionGateAPI(GBVersion30)
 	if _, err := api.resolveDeviceQueryCmdType("device", deviceQueryActionHomePositionQuery, ""); err != nil {
 		t.Fatalf("3.0 HomePositionQuery rejected: %v", err)
 	}

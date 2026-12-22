@@ -169,7 +169,7 @@ func (g *GB28181API) playNoLock(ctx context.Context, ch *Channel, in *PlayInput)
 	if !ch.device.IsOnlineNow() {
 		return ErrDeviceOffline
 	}
-	if err := g.requireMediaTransport(in.Channel.DeviceID, in.StreamMode, "实时点播"); err != nil {
+	if err := g.prepareMediaTransport(ctx, in.Channel.DeviceID, &in.StreamMode, "实时点播"); err != nil {
 		return err
 	}
 
@@ -439,9 +439,6 @@ func (g *GB28181API) sipPlayPush2(ctx context.Context, ch *Channel, in *PlayInpu
 
 	slog.Info(">>>", "body", string(body))
 	// appending session to byte buffer
-	// uri, _ := sip.ParseURI(channel.URIStr)
-	// channel.addr = &sip.Address{URI: uri}
-	// _serverDevices.addr.Params.Add("tag", sip.String{Str: sip.RandString(20)})
 	tx, err := g.svr.wrapRequestContext(ctx, ch, sip.MethodInvite, &sip.ContentTypeSDP, body, func(r *sip.Request) {
 		r.AppendHeader(&sip.GenericHeader{HeaderName: "Subject", Contents: buildGBInviteSubject(ch.ChannelID, ssrc, cfg.ID)})
 		if in.preferredPath != "" {
@@ -486,16 +483,19 @@ func (g *GB28181API) sipPlayPush2(ctx context.Context, ch *Channel, in *PlayInpu
 // SipStopPlay 保留旧接口的处理次序，先关闭媒体流，推流设备再结束对话。
 func SipStopPlay(ssrc string) {
 	zlmCloseStream(ssrc)
-	entry, exists := StreamList.Response.Load(ssrc)
-	if !exists {
+	responses := StreamList.Response
+	if responses == nil {
 		return
 	}
-	stream := entry.(*Streams)
+	entry, _ := responses.Load(ssrc)
+	stream, ok := entry.(*Streams)
+	if !ok || stream == nil {
+		return
+	}
 	if stream.StreamType == m.StreamTypePush && !stopLegacyPush(stream) {
 		return
 	}
-	StreamList.Response.Delete(ssrc)
-	if stream.T == 0 {
+	if responses.CompareAndDelete(ssrc, stream) && stream.T == 0 && StreamList.Succ != nil {
 		StreamList.Succ.Delete(stream.ChannelID)
 	}
 }

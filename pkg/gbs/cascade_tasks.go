@@ -352,15 +352,6 @@ func (route *cascadeTaskRoute) isCompleted() bool {
 	return completed
 }
 
-func (g *GB28181API) deleteCascadeTaskRoute(route *cascadeTaskRoute) {
-	if g == nil || route == nil {
-		return
-	}
-	g.cascadeTaskRouteMu.Lock()
-	defer g.cascadeTaskRouteMu.Unlock()
-	g.deleteCascadeTaskRouteLocked(route)
-}
-
 func (g *GB28181API) deleteCascadeTaskRouteLocked(route *cascadeTaskRoute) {
 	route.retired.Store(true)
 	g.cascadeTaskRoutes.CompareAndDelete(cascadeTaskRouteKey(route.kind, route.downstreamDeviceID, route.downstreamSessionID), route)

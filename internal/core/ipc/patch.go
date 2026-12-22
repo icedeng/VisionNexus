@@ -2,6 +2,13 @@ package ipc
 
 import "encoding/json"
 
+// 仅在请求省略模式时使用默认值，显式传入的 UDP（0）必须保留。
+func (in *AddDeviceInput) UnmarshalJSON(data []byte) error {
+	type input AddDeviceInput
+	in.StreamMode = DefaultGBStreamMode
+	return json.Unmarshal(data, (*input)(in))
+}
+
 // 保留请求中出现的字段，等持久层锁定当前记录后再合并，避免全量回写覆盖其他配置。
 func (in *EditChannelInput) UnmarshalJSON(data []byte) error {
 	type input EditChannelInput

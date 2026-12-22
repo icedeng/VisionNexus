@@ -193,10 +193,7 @@ func (store *Store) ListDefenceStates(ctx context.Context, query DefenceAuditQue
 	}
 	items := make([]DefenceStateItem, 0, len(rows))
 	for _, row := range rows {
-		items = append(items, DefenceStateItem{
-			ID: row.ID, TollgateID: row.TollgateID, CarPlate: row.CarPlate, PlateType: row.PlateType,
-			DefenceType: row.DefenceType, Active: row.Active, DefenceTime: row.DefenceTime, UpdatedAt: row.UpdatedAt,
-		})
+		items = append(items, DefenceStateItem(row))
 	}
 	return DefenceStatePage{Items: items, Total: total, Page: page, PageSize: pageSize}, nil
 }

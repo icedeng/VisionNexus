@@ -10,7 +10,7 @@ import (
 // 由 Core 根据设备协议分发给支持 RecordQueryable 的适配器实现。
 func (c Core) QueryRecords(ctx context.Context, channelID string, in *RecordQueryInput) (*RecordQueryOutput, error) {
 	if in == nil {
-		return nil, reason.ErrBadRequest.SetMsg("invalid record query request")
+		return nil, reason.ErrBadRequest.WithMsg("invalid record query request")
 	}
 	ch, err := c.GetChannel(ctx, channelID)
 	if err != nil {
@@ -23,11 +23,11 @@ func (c Core) QueryRecords(ctx context.Context, channelID string, in *RecordQuer
 
 	protocol, ok := c.protocols[dev.GetType()]
 	if !ok {
-		return nil, reason.ErrBadRequest.SetMsg("unsupported protocol")
+		return nil, reason.ErrBadRequest.WithMsg("unsupported protocol")
 	}
 	queryable, ok := protocol.(RecordQueryable)
 	if !ok {
-		return nil, reason.ErrBadRequest.SetMsg("protocol does not support record query")
+		return nil, reason.ErrBadRequest.WithMsg("protocol does not support record query")
 	}
 
 	if in.Timeout <= 0 {

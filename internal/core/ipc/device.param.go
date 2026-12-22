@@ -53,9 +53,13 @@ type EditDeviceInput struct {
 	// Ext          DeviceExt `json:"ext"`           // 设备属性
 }
 
+const DefaultGBStreamMode = 1 // 协议待协商时预选 TCP 被动
+
 // AddDeviceInput 用于手动添加国标或 ONVIF 设备。
 type AddDeviceInput struct {
 	DeviceID string `json:"device_id"` // 20 位国标编号
+	// 手动指定国标协议版本，留空自动协商。
+	GBVersion string `json:"gb_version,omitempty"`
 	// StreamMode 指定国标设备的 RTP 收流模式（0: UDP，1: TCP 被动，2: TCP 主动）。
 	StreamMode int `json:"stream_mode"`
 	// onvif

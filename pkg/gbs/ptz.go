@@ -479,10 +479,11 @@ func encodePTZCommand(in *PTZInput) (string, error) {
 		return "", fmt.Errorf("unsupported ptz action: %s", action)
 	}
 
-	cmd[3] = ((zoomOut & 0x01) << 4) |
-		((zoomIn & 0x01) << 5) |
-		((down & 0x01) << 3) |
-		((up & 0x01) << 2) |
+	// 四版国标共用表 A.4 的第 4 字节，Bit5 至 Bit0 依次为缩小、放大、上、下、左、右。
+	cmd[3] = ((zoomOut & 0x01) << 5) |
+		((zoomIn & 0x01) << 4) |
+		((up & 0x01) << 3) |
+		((down & 0x01) << 2) |
 		((left & 0x01) << 1) |
 		(right & 0x01)
 	cmd[4] = speed

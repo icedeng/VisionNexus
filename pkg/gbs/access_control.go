@@ -119,13 +119,8 @@ func (g *GB28181API) inboundRegistrationBindingMatchesLocked(deviceID string, ex
 		current.Expires == expected.expires && current.LastRegisterAt.Equal(expected.lastRegisterAt)
 }
 
-// ensureRegisteredInboundDevice 只允许已有注册运行态的设备进入普通业务路由。
+// ensureRegisteredInboundDeviceWithBinding 只允许已有注册运行态的设备进入普通业务路由。
 // 附录 G 外部系统和已注册上级平台在调用前已由各自身份门禁分流。
-func (g *GB28181API) ensureRegisteredInboundDevice(deviceID string) (*Device, error) {
-	device, _, err := g.ensureRegisteredInboundDeviceWithBinding(deviceID)
-	return device, err
-}
-
 func (g *GB28181API) ensureRegisteredInboundDeviceWithBinding(deviceID string) (*Device, inboundRegistrationBinding, error) {
 	if g == nil || g.svr == nil || g.svr.memoryStorer == nil {
 		return nil, inboundRegistrationBinding{}, fmt.Errorf("GB28181 memory store unavailable")

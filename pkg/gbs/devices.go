@@ -68,11 +68,6 @@ func (m *cancelableMutex) Unlock() {
 	}
 }
 
-var (
-	// sip服务用户信息
-	_serverDevices Devices
-)
-
 type Device struct {
 	Channels conc.Map[string, *Channel]
 
@@ -519,17 +514,6 @@ func (c *Channel) init(domain string) error {
 		Params: sip.NewParams(),
 	}
 	return nil
-}
-
-func newDevice(network, address string, conn sip.Connection) *Device {
-	if network == "tcp" {
-		return nil
-	}
-	peer, err := net.ResolveUDPAddr(network, address)
-	if err != nil {
-		return nil
-	}
-	return &Device{conn: conn, source: peer}
 }
 
 func (c *Device) GetChannel(channelID string) (*Channel, bool) { return c.Channels.Load(channelID) }

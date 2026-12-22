@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 
+	"github.com/icedeng/VisionNexus/pkg/gbs/m"
 	"github.com/icedeng/VisionNexus/pkg/gbs/sip"
 )
 
@@ -33,8 +34,11 @@ type zlmGetMediaListTracks struct {
 }
 
 // 旧设备调用只读取这组接口，节点驱动及其鉴权由媒体服务维护。
-func queryMedia(action, query string, result any) error {
-	endpoint := config.Media.RESTFUL + "/index/api/" + action + "?" + query
+func queryMedia(cfg *m.Config, action, query string, result any) error {
+	if cfg == nil || cfg.Media.RESTFUL == "" {
+		return fmt.Errorf("未配置媒体服务地址")
+	}
+	endpoint := cfg.Media.RESTFUL + "/index/api/" + action + "?" + query
 	raw, err := sip.GetRequest(endpoint)
 	if err != nil || result == nil {
 		return err
@@ -43,23 +47,19 @@ func queryMedia(action, query string, result any) error {
 }
 
 func zlmGetMediaList(req zlmGetMediaListReq) (result zlmGetMediaListResp) {
-	query := "secret=" + config.Media.Secret
+	cfg := legacyConfig()
+	if cfg == nil {
+		return
+	}
+	query := "secret=" + url.QueryEscape(cfg.Media.Secret)
 	filters := [][2]string{{"stream", req.streamID}, {"app", req.app}, {"schema", req.schema}, {"vhost", req.vhost}}
 	for _, field := range filters {
 		if field[1] != "" {
-			query += "&" + field[0] + "=" + field[1]
+			query += "&" + field[0] + "=" + url.QueryEscape(field[1])
 		}
 	}
-	_ = queryMedia("getMediaList", query, &result)
+	_ = queryMedia(cfg, "getMediaList", query, &result)
 	return
-}
-
-func transZLMDeviceVF(codec int) string {
-	formats := [...]string{"H264", "H265", "ACC", "G711A", "G711U"}
-	if codec < 0 || codec >= len(formats) {
-		return "undefind"
-	}
-	return formats[codec]
 }
 
 type rtpInfo struct {
@@ -68,16 +68,24 @@ type rtpInfo struct {
 }
 
 func zlmGetMediaInfo(id string) (result rtpInfo) {
-	_ = queryMedia("getRtpInfo", "secret="+config.Media.Secret+"&stream_id="+id, &result)
+	cfg := legacyConfig()
+	if cfg == nil {
+		return
+	}
+	_ = queryMedia(cfg, "getRtpInfo", "secret="+url.QueryEscape(cfg.Media.Secret)+"&stream_id="+url.QueryEscape(id), &result)
 	return
 }
 func zlmCloseStream(id string) {
-	_ = queryMedia("close_streams", "secret="+config.Media.Secret+"&stream="+id, nil)
+	cfg := legacyConfig()
+	if cfg == nil {
+		return
+	}
+	_ = queryMedia(cfg, "close_streams", "secret="+url.QueryEscape(cfg.Media.Secret)+"&stream="+url.QueryEscape(id), nil)
 }
 
-func recordCommand(action string, params url.Values) error {
+func recordCommand(cfg *m.Config, action, query string) error {
 	var response map[string]any
-	if err := queryMedia(action, params.Encode(), &response); err != nil {
+	if err := queryMedia(cfg, action, query, &response); err != nil {
 		return err
 	}
 	// 节点可能返回字符串或数字类型的状态码。
@@ -86,5 +94,3 @@ func recordCommand(action string, params url.Values) error {
 	}
 	return sip.NewError(nil, response)
 }
-func zlmStartRecord(params url.Values) error { return recordCommand("startRecord", params) }
-func zlmStopRecord(params url.Values) error  { return recordCommand("stopRecord", params) }

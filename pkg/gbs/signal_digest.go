@@ -8,11 +8,6 @@ import (
 	"github.com/icedeng/VisionNexus/pkg/gbs/sip"
 )
 
-func (g *GB28181API) signalDigestConfigured() bool {
-	cfg := g.configSnapshot()
-	return cfg != nil && (cfg.SignalDigest.Enabled || cfg.SignalDigest.Required)
-}
-
 func (g *GB28181API) newSignalDigestSecurity(seed string) (sip.MessageSecurity, error) {
 	return newSignalDigestSecurity(g.configSnapshot(), seed)
 }

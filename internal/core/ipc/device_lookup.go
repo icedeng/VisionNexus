@@ -12,7 +12,7 @@ import (
 func (c Core) resolveDevice(ctx context.Context, id string) (*Device, error) {
 	id = strings.TrimSpace(id)
 	if id == "" {
-		return nil, reason.ErrBadRequest.SetMsg("device id is required")
+		return nil, reason.ErrBadRequest.WithMsg("device id is required")
 	}
 
 	store := c.store.Device()

@@ -597,16 +597,6 @@ func (g *GB28181API) storeQueryStateForOwnerLocked(ownerDeviceID, stateDeviceID,
 	g.queryStates.Store(stateDeviceID, state)
 }
 
-func (g *GB28181API) storeDeviceConfigState(deviceID string, state *DeviceConfigState) {
-	g.storeDeviceConfigStateForOwner(deviceID, deviceID, state)
-}
-
-func (g *GB28181API) storeDeviceConfigStateForOwner(ownerDeviceID, stateDeviceID string, state *DeviceConfigState) {
-	g.withQueryStateOwner(ownerDeviceID, func(ownerDeviceID string) {
-		g.storeDeviceConfigStateForOwnerLocked(ownerDeviceID, stateDeviceID, state)
-	})
-}
-
 func (g *GB28181API) storeDeviceConfigStateForOwnerLocked(ownerDeviceID, stateDeviceID string, state *DeviceConfigState) {
 	ownerDeviceID = strings.TrimSpace(ownerDeviceID)
 	stateDeviceID = strings.TrimSpace(stateDeviceID)
@@ -1434,10 +1424,6 @@ func validateVersionedInfo(version GBProtocolVersion, cmdType string, info []ver
 		}
 	}
 	return nil
-}
-
-func validateDeviceAlarmStatus(version GBProtocolVersion, alarm *deviceAlarmStatusXML) error {
-	return validateDeviceAlarmStatusWithCompatibility(version, alarm, false)
 }
 
 func validateDeviceAlarmStatusWithCompatibility(version GBProtocolVersion, alarm *deviceAlarmStatusXML, compatible bool) error {

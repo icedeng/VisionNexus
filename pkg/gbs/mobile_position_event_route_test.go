@@ -185,7 +185,7 @@ func TestBatchMobilePositionNotifyMatchesChannelSubscriptionDialog(t *testing.T)
 	if !ok || matched != key {
 		t.Fatalf("matched batch MobilePosition subscription key = %#v, %v", matched, ok)
 	}
-	value, ok := ctx.Get(outgoingSubscriptionCommitContextKey)
+	value, _ := ctx.Get(outgoingSubscriptionCommitContextKey)
 	commit, ok := value.(*outgoingSubscriptionNotifyCommit)
 	if !ok || commit == nil || len(commit.targetIDs) != 3 {
 		t.Fatalf("batch MobilePosition commit targets = %#v", value)

@@ -48,7 +48,8 @@ GET /devices/{id}/gb/diagnostics
 
 - 预期 `effective_version=1.0`；
 - 不应自动收到 ConfigDownload；
-- 广播、对讲、RTP over TCP、IFrame、DragZoom 等扩展应返回明确不支持；
+- 用 UDP `talk` 验证兼容对讲，核对 `Play + m=audio + sendrecv`、双向音频及停止后的资源释放。
+- 广播、标准双流程对讲 `talk_standard`、RTP over TCP、IFrame、DragZoom 等扩展应返回明确不支持。
 - 直播、回放、下载 SDP 使用 `RTP/AVP`，不得出现 `TCP/RTP/AVP`。
 
 ### 1.1（2014 修改补充文件）
@@ -56,7 +57,7 @@ GET /devices/{id}/gb/diagnostics
 - 验证 Catalog 扩展字段和目录树节点；
 - 验证 BasicParam 查询、写入和原始 XML 保存；
 - 验证 Catalog 订阅初始、续订、取消；
-- 验证 Broadcast 通知、业务应答和后续会话；
+- 分别验证 UDP 兼容对讲和 Broadcast 通知、业务应答及后续会话，确认拒绝 `talk_standard`。
 - 验证 MediaStatus/121 结束通知的幂等收敛；
 - 验证直接 TCP 下载：`m=video ... tcp`、`filesize/fileszie`、大小、SHA-256、取消和超时；
 - 确认报文中没有混用 `TCP/RTP/AVP`。
@@ -93,7 +94,7 @@ DeviceAllowlist = ["34020000001320000001"]
 2. 上级查询平台根和共享通道的 Catalog、DeviceInfo、DeviceStatus、RecordInfo；确认返回编码已映射，不泄露真实下级编码。
 3. 上级分别发起直播、回放和下载，完成 `INVITE → 200 → ACK → INFO（历史）→ BYE`，核对下级实际媒体、停止后 SIP 对话和 RTP/RTCP 端口均释放；四档案 UDP 路径保存 SR/RR 抓包，2.0/3.0 TCP 路径另保存 RTP/RTCP 的 RFC 4571 帧证据。
 4. 1.1+ 执行 Catalog、Alarm、MobilePosition 订阅；3.0 增加 PTZPosition。核对续订、过滤、增量通知、空 terminated NOTIFY 重订和 `Expires: 0` 退订；构造 active/pending 的较短、较长及畸形 `Subscription-State;expires`，确认只接受合法缩短且早到 NOTIFY 的期限不会被最终响应覆盖；terminated 依次使用 `timeout/deactivated/probation/giveup/rejected/noresource`、扩展 reason、合法/畸形 `retry-after`，确认立即、延迟、禁止重订和 SIP 400 行为符合 RFC 3265，等待期间上级续订不能触发提前下级重订。分别让订阅方对 NOTIFY 返回 `202/481/500`、不返回响应以及在本地取消等待，确认 `202` 保留订阅，确定错误/事务超时删除精确订阅并释放引用，本地取消不误删。
-5. 执行语音广播/对讲，必须证明真实上级音频源、VisionNexus 媒体转发和真实下级扬声器可听，不能只保存 SIP 200。
+5. 按上下级各自的[语音能力](gb28181-completion-audit.md#如何判断语音能力)选择兼容对讲、广播或标准双流程对讲。核对上级音频源、VisionNexus 媒体转发和下级扬声器，对讲还要确认反向音频可听。只收到 SIP 200 不足以判定通过。
 6. 同时注册两个上级并访问同一共享通道，确认对话所有权隔离、下级订阅引用计数和一方注销/退订不影响另一方。
 
 ### 5.2 3.0 三级指定路径

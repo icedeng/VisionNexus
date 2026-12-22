@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -167,15 +168,19 @@ func (s *Server) LockChannelMedia(ctx context.Context, deviceID, channelID strin
 	return device.lockMediaContext(ctx, channelID)
 }
 
-// ApplyGBVersionProfile 只更新待持久化设备模型的有效能力快照，不发布在线运行态。
+// ApplyGBVersionProfile 更新待持久化设备的有效能力快照和收流模式，不发布在线运行态。
 // 设备编辑校验发生在数据库事务提交前，必须与 RefreshDeviceVersion 分离，避免回滚后运行态提前生效。
 func ApplyGBVersionProfile(device *ipc.Device) GBProtocolVersion {
 	if device == nil {
 		return GBVersion10
 	}
-	version := deviceProtocolVersion(device.Ext)
-	device.Ext.GBVersionCapabilities = effectiveCapabilityNames(version, device.Ext.GBDisabledCapabilities)
-	return version
+	version, disabled := deviceRTPProfile(device)
+	if version == "" {
+		device.Ext.GBVersionCapabilities = nil
+		adaptRTPMode(device.DeviceID, version, disabled, &device.StreamMode)
+		return GBVersion10
+	}
+	return applyNegotiatedProfile(device, "")
 }
 
 // NewServer 保留原有构造签名，兼容直接集成 gbs 包的调用方。
@@ -735,24 +740,58 @@ func (a *ActiveDevices) Get(key string) (Devices, bool) {
 }
 
 var (
+	configMu       sync.RWMutex
 	config         *m.Config
-	_sysinfo       *m.SysInfo
 	_activeDevices ActiveDevices
 )
 
+func legacyConfig() *m.Config {
+	configMu.RLock()
+	defer configMu.RUnlock()
+	return config
+}
+
 // LoadSYSInfo 仅供旧接入方使用。正常启动使用 NewServer 的配置与运行状态。
 func LoadSYSInfo() {
-	config = m.MConfig
-	_activeDevices = ActiveDevices{}
-	StreamList = streamsList{Response: new(sync.Map), Succ: new(sync.Map)}
-	RecordList = apiRecordList{items: make(map[string]*apiRecordItem)}
-	config.GB28181 = _sysinfo
-	local := &sip.Address{DisplayName: sip.String{Str: "sipserver"}, Params: sip.NewParams()}
-	_serverDevices = Devices{DeviceID: _sysinfo.LID, addr: local}
-	endpoint, _ := url.Parse(config.Media.RTP)
-	resolved, _ := net.ResolveIPAddr("ip", endpoint.Hostname())
-	_sysinfo.MediaServerRtpIP = resolved.IP
-	_sysinfo.MediaServerRtpPort, _ = strconv.Atoi(endpoint.Port())
+	cfg := m.MConfig
+	var ip net.IP
+	var port int
+	if cfg != nil {
+		ip, port = legacyRTPAddress(cfg.Media.RTP)
+	}
+	configMu.Lock()
+	defer configMu.Unlock()
+	if cfg == nil {
+		config = nil
+		return
+	}
+	if cfg.GB28181 == nil {
+		cfg.GB28181 = &m.SysInfo{}
+	}
+	if ip != nil {
+		cfg.GB28181.MediaServerRtpIP = ip
+		cfg.GB28181.MediaServerRtpPort = port
+	}
+	// 发布独立快照，重载不清空正在运行的设备、播放和录制索引。
+	snapshot := *cfg
+	snapshot.NotifyMap = maps.Clone(cfg.NotifyMap)
+	config = &snapshot
+}
+
+func legacyRTPAddress(raw string) (net.IP, int) {
+	endpoint, err := url.Parse(raw)
+	if err != nil || endpoint.Hostname() == "" {
+		return nil, 0
+	}
+	port, err := strconv.Atoi(endpoint.Port())
+	if err != nil || port < 1 || port > 65535 {
+		return nil, 0
+	}
+	resolved, err := net.ResolveIPAddr("ip", endpoint.Hostname())
+	if err != nil {
+		return nil, 0
+	}
+	return resolved.IP, port
 }
 
 func ssrc2stream(ssrc string) string {
@@ -827,6 +866,18 @@ func (s *Server) QueryCatalogContext(ctx context.Context, deviceID string) error
 
 func (s *Server) Play(in *PlayInput) error {
 	return s.PlayContext(context.Background(), in)
+}
+
+// CheckLiveTransport 在签发按需播放地址前检查收流能力，不分配端口或发送 INVITE。
+func (s *Server) CheckLiveTransport(ctx context.Context, deviceID string, mode int8) error {
+	if s == nil || s.gb == nil || s.memoryStorer == nil {
+		return ErrDeviceOffline
+	}
+	runtime, ok := s.memoryStorer.Load(deviceID)
+	if !ok || runtime == nil || !runtime.IsOnlineNow() {
+		return ErrDeviceOffline
+	}
+	return s.gb.prepareMediaTransport(ctx, deviceID, &mode, "实时点播")
 }
 
 // PlayContext 启动实时点播并允许调用方取消 SIP INVITE 等待。

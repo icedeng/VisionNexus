@@ -1,7 +1,6 @@
 package gbs
 
 import (
-	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -154,7 +153,7 @@ func TestSSRCAllocatorConcurrentReservationsAreUnique(t *testing.T) {
 		}
 		suffix := item.ssrc[6:]
 		if _, duplicate := seen[suffix]; duplicate {
-			t.Fatal(fmt.Sprintf("concurrent duplicate SSRC suffix %s", suffix))
+			t.Fatalf("concurrent duplicate SSRC suffix %s", suffix)
 		}
 		seen[suffix] = struct{}{}
 		item.release()

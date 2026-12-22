@@ -1483,12 +1483,6 @@ func (s *Server) requestDialogContextInternal(ctx context.Context, target Target
 	return s.RequestWithSecurityContext(ctx, request, security)
 }
 
-func (s *Server) requestDialog(target Targeter, request *sip.Request) (*sip.Transaction, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), legacyDeviceSIPWriteTimeout)
-	defer cancel()
-	return s.requestDialogContext(ctx, target, request)
-}
-
 func (s *Server) dialogTarget(deviceID, channelID string) Targeter {
 	if s == nil || s.memoryStorer == nil {
 		return nil
@@ -1512,11 +1506,6 @@ func (s *Server) wrapRequest(t Targeter, method string, contentType *sip.Content
 
 func (s *Server) wrapRequestContext(ctx context.Context, t Targeter, method string, contentType *sip.ContentType, body []byte, opts ...RequestOption) (*sip.Transaction, error) {
 	return s.wrapRequestContextInternal(ctx, t, method, contentType, body, false, opts...)
-}
-
-// wrapRequestCleanupContext 仅用于既存对话的收尾请求，允许在停服收尾窗口发送。
-func (s *Server) wrapRequestCleanupContext(ctx context.Context, t Targeter, method string, contentType *sip.ContentType, body []byte, opts ...RequestOption) (*sip.Transaction, error) {
-	return s.wrapRequestContextInternal(ctx, t, method, contentType, body, true, opts...)
 }
 
 func (s *Server) wrapRequestContextInternal(ctx context.Context, t Targeter, method string, contentType *sip.ContentType, body []byte, allowStopped bool, opts ...RequestOption) (*sip.Transaction, error) {
