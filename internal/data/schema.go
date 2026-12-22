@@ -25,8 +25,8 @@ import (
 	"gorm.io/gorm"
 )
 
-const SchemaVersion = "0.0.38"
-const SchemaRemark = "清理旧分析配置和绑定状态，统一录像模式"
+const SchemaVersion = "0.0.40"
+const SchemaRemark = "移除旧推拉流表、校正虚拟设备通道数并清理已结束抓拍的临时地址"
 
 func coreModels() []any {
 	return []any{
@@ -40,17 +40,17 @@ func coreModels() []any {
 	}
 }
 
-// Models 是运行时结构检查与跨库复制共用的完整清单，包含未启用模块的数据。
+// Models 是主结构检查与跨库复制共用的清单。独立初始化的模块由迁移工具追加。
 func Models() []any {
 	return slices.Concat(coreModels(), op.Models(), gateway.Models(), sightcore.Models())
 }
 
 // MigrateSchema 建表并执行配套数据转换，不初始化业务配置、密钥或版本记录。
-func MigrateSchema(db *gorm.DB) error {
+func MigrateSchema(db *gorm.DB, extraModels ...any) error {
 	if db.Name() == "mysql" {
 		db = db.Set("gorm:table_options", "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin").Session(&gorm.Session{})
 	}
-	if err := db.AutoMigrate(coreModels()...); err != nil {
+	if err := db.AutoMigrate(append(coreModels(), extraModels...)...); err != nil {
 		return fmt.Errorf("业务表迁移失败: %w", err)
 	}
 	if err := op.Migrate(db); err != nil {
@@ -65,8 +65,8 @@ func MigrateSchema(db *gorm.DB) error {
 	return migrateRetiredAnalysis(db)
 }
 
-func VerifySchema(db *gorm.DB) error {
-	for _, model := range Models() {
+func VerifySchema(db *gorm.DB, extraModels ...any) error {
+	for _, model := range append(Models(), extraModels...) {
 		stmt := &gorm.Statement{DB: db}
 		if err := stmt.Parse(model); err != nil {
 			return err
@@ -129,26 +129,57 @@ func NewVersionCore(db *gorm.DB) (version.Core, error) {
 	if semver.Compare("v"+old, "v"+SchemaVersion) == 0 {
 		return core, VerifySchema(db)
 	}
-	finish := func(tx *gorm.DB) error {
+	upgrade := func(tx *gorm.DB) error {
 		if err := VerifySchema(tx); err != nil {
 			return err
 		}
-		if semver.Compare("v"+old, "v0.0.20") < 0 && (tx.Migrator().HasTable("stream_pushs") || tx.Migrator().HasTable("stream_proxys")) {
+		if semver.Compare("v"+old, "v0.0.20") < 0 {
 			if err := MigrateStreamData(tx, uniqueid.NewCore(uniqueiddb.NewDB(tx), 5)); err != nil {
 				return err
 			}
 		}
+		// 仅虚拟设备由平台维护计数，国标和 ONVIF 的设备上报值不参与校正。
+		const count = "(SELECT COUNT(*) FROM channels WHERE channels.did = devices.id)"
+		if err := tx.Model(&ipc.Device{}).Where("type IN ? AND (channels IS NULL OR channels <> "+count+")",
+			[]string{ipc.TypeRTMP, ipc.TypeRTSP}).UpdateColumn("channels", gorm.Expr(count)).Error; err != nil {
+			return fmt.Errorf("校正虚拟设备通道数失败: %w", err)
+		}
+		if err := tx.Model(&capture.Record{}).Where("state IN ? AND request_url <> ''",
+			[]string{"succeeded", "failed"}).UpdateColumn("request_url", "").Error; err != nil {
+			return fmt.Errorf("清理已结束抓拍的临时地址失败: %w", err)
+		}
+		return nil
+	}
+	finish := func(tx *gorm.DB) error {
+		tables, err := tx.Migrator().GetTables()
+		if err != nil {
+			return err
+		}
+		// 兼容接口已读写 channels。只移除当前库中的两张旧表，不级联删除依赖对象。
+		for _, name := range LegacyStreamTables() {
+			if slices.Contains(tables, name) {
+				if err := tx.Exec("DROP TABLE " + name).Error; err != nil {
+					return fmt.Errorf("删除旧推拉流表 %s 失败: %w", name, err)
+				}
+			}
+		}
 		return version.NewCore(versiondb.NewDB(tx)).RecordVersion(SchemaVersion, SchemaRemark)
 	}
-	// MySQL DDL 隐式提交，数据和版本单独使用事务。
+	// MySQL DDL 隐式提交。先提交数据转换，删表成功后再写版本，失败可重试。
 	if db.Name() == "mysql" {
 		if err := MigrateSchema(db); err != nil {
 			return core, err
 		}
-		return core, db.Transaction(finish)
+		if err := db.Transaction(upgrade); err != nil {
+			return core, err
+		}
+		return core, finish(db)
 	}
 	return core, db.Transaction(func(tx *gorm.DB) error {
 		if err := MigrateSchema(tx); err != nil {
+			return err
+		}
+		if err := upgrade(tx); err != nil {
 			return err
 		}
 		return finish(tx)

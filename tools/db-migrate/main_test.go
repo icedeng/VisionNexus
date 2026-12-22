@@ -13,12 +13,16 @@ import (
 
 	"github.com/glebarez/sqlite"
 	driver "github.com/go-sql-driver/mysql"
+	"github.com/icedeng/VisionNexus/internal/core/capture"
 	"github.com/icedeng/VisionNexus/internal/core/event"
 	"github.com/icedeng/VisionNexus/internal/core/event/store/eventdb"
 	"github.com/icedeng/VisionNexus/internal/core/ipc"
 	op "github.com/icedeng/VisionNexus/internal/core/openplatform"
+	"github.com/icedeng/VisionNexus/internal/core/recording"
+	"github.com/icedeng/VisionNexus/internal/core/recording/store/recordingdb"
 	"github.com/icedeng/VisionNexus/internal/core/sms/store/smsdb"
 	"github.com/icedeng/VisionNexus/internal/data"
+	"github.com/icedeng/VisionNexus/internal/transport"
 	"github.com/ixugo/goddd/domain/version"
 	"github.com/ixugo/goddd/pkg/orm"
 	"gorm.io/driver/postgres"
@@ -221,9 +225,82 @@ func TestSchema(t *testing.T) {
 	}
 }
 
+func TestCleanupUpgrade(t *testing.T) {
+	for _, kind := range []string{"sqlite", "postgres", "mysql"} {
+		t.Run(kind, func(t *testing.T) {
+			_, d := testTarget(t, kind)
+			db, closeDB, err := open(t.Context(), d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer closeDB()
+			checkCleanupUpgrade(t, db)
+		})
+	}
+}
+
+func checkCleanupUpgrade(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(data.MigrateSchema(db))
+	must(db.Create(&version.Version{Version: "0.0.39"}).Error)
+	must(db.Exec("CREATE TABLE stream_pushs (id integer)").Error)
+	must(db.Exec("CREATE TABLE stream_proxys (id integer)").Error)
+	must(db.Exec("INSERT INTO stream_pushs VALUES (1)").Error)
+	devices := []ipc.Device{
+		{ID: "mp1", DeviceID: "mp1", Type: ipc.TypeRTMP, Channels: 99},
+		{ID: "sp1", DeviceID: "sp1", Type: ipc.TypeRTSP, Channels: 4},
+		{ID: "gb1", DeviceID: "gb1", Type: ipc.TypeGB28181, Channels: 7},
+		{ID: "on1", DeviceID: "on1", Type: ipc.TypeOnvif, Channels: 8},
+	}
+	must(db.Create(&devices).Error)
+	must(db.Create(&ipc.Channel{ID: "mp2", DID: "mp1", Type: ipc.TypeRTMP, App: "live", Stream: "keep"}).Error)
+	states := []string{"succeeded", "failed", "queued", "running", "deleting"}
+	for _, state := range states {
+		must(db.Create(&capture.Record{ID: state, State: state, Name: "keep", RequestURL: "rtsp://example.invalid/stream"}).Error)
+	}
+	for range 2 {
+		_, err := data.NewVersionCore(db)
+		must(err)
+	}
+	for _, name := range data.LegacyStreamTables() {
+		if db.Migrator().HasTable(name) {
+			t.Fatalf("旧表 %s 残留", name)
+		}
+	}
+	for i, want := range []int{1, 0, 7, 8} {
+		var row ipc.Device
+		must(db.First(&row, "id = ?", devices[i].ID).Error)
+		if row.Channels != want {
+			t.Fatalf("%s 通道数 %d，预期 %d", row.ID, row.Channels, want)
+		}
+	}
+	for _, state := range states {
+		var row capture.Record
+		must(db.First(&row, "id = ?", state).Error)
+		if row.State != state || row.Name != "keep" || (row.RequestURL == "") != (state == "succeeded" || state == "failed") {
+			t.Fatalf("抓拍 %s 清理范围错误", state)
+		}
+	}
+}
+
 func TestRoundTrip(t *testing.T) {
-	for _, chain := range [][]string{{"mysql", "postgres", "sqlite"}, {"postgres", "mysql", "sqlite"}} {
+	// 让 UTC 环境也能检出 SQLite 按本地日期查询时的跨年偏移。
+	previousLocation := time.Local
+	time.Local = time.FixedZone("CST", 8*3600)
+	t.Cleanup(func() { time.Local = previousLocation })
+	for _, chain := range [][]string{{"postgres", "sqlite"}, {"mysql", "sqlite"}, {"mysql", "postgres", "sqlite"}, {"postgres", "mysql", "sqlite"}} {
 		t.Run(strings.Join(chain, "_"), func(t *testing.T) {
+			for _, kind := range chain {
+				if kind != "sqlite" && os.Getenv("VISIONNEXUS_TEST_"+strings.ToUpper(kind)+"_DSN") == "" {
+					t.Skip("需要隔离测试库 " + kind)
+				}
+			}
 			path, d := testTarget(t, "sqlite")
 			db, close, err := open(t.Context(), d)
 			if err != nil {
@@ -244,6 +321,25 @@ func TestRoundTrip(t *testing.T) {
 			if err := db.Create(&event.Action{EventID: 41, Note: "关联记录"}).Error; err != nil {
 				t.Fatal(err)
 			}
+			terminal := transport.Terminal{SIM: "013000000012", Name: "测试车辆", Serial: "JT001", Digest: strings.Repeat("a", 64),
+				Channels: 4, ACC: true, Positioned: true, Latitude: 30.123456, Longitude: 104.123456, LastSeen: when.Unix()}
+			request := transport.Registration{SIM: terminal.SIM, Serial: terminal.Serial, RequestID: "req1", State: "pending",
+				Peer: "192.0.2.8", RequestedAt: when.Unix(), ExpiresAt: when.Add(10 * time.Minute).Unix()}
+			access := transport.AccessEvent{ID: 71, SIM: "013000000013", At: when.Unix(), Stage: "register", Unknown: true, Reason: "未建档"}
+			midnight := time.Date(2027, 1, 1, 0, 0, 0, 0, time.Local)
+			video := recording.Recording{CID: "cross", StartedAt: orm.Time{Time: midnight.Add(-time.Minute)}, EndedAt: orm.Time{Time: midnight.Add(time.Minute)}, Duration: 120}
+			if err := db.AutoMigrate(transport.Models()...); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Exec("CREATE TABLE stream_proxys (id integer)").Error; err != nil {
+				t.Fatal(err)
+			}
+			snapshot := capture.Record{ID: "snap", State: "succeeded", RequestURL: "rtsp://example.invalid/camera"}
+			for _, row := range []any{&terminal, &request, &access, &video, &snapshot} {
+				if err := db.Create(row).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
 			close()
 			source := ""
 			for _, kind := range chain {
@@ -258,6 +354,10 @@ func TestRoundTrip(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer closeDst()
+				var gotSnapshot capture.Record
+				if err := dst.First(&gotSnapshot, "id = ?", snapshot.ID).Error; err != nil || gotSnapshot.RequestURL != "" || gotSnapshot.State != snapshot.State {
+					t.Fatalf("%s 已完成抓拍仍有临时地址或状态丢失: %v", kind, err)
+				}
 				var actual ipc.Device
 				var ev event.Event
 				if err := dst.First(&actual, "id=?", device.ID).Error; err != nil || actual.Name != device.Name || !actual.IsOnline || actual.Ext.GBRegisterCallID != device.Ext.GBRegisterCallID {
@@ -265,6 +365,34 @@ func TestRoundTrip(t *testing.T) {
 				}
 				if err := dst.First(&ev, 41).Error; err != nil || !ev.StartedAt.Equal(when) || ev.Score != 0.85 {
 					t.Fatalf("%s event mismatch: %v", kind, err)
+				}
+				var gotTerminal transport.Terminal
+				var gotRequest transport.Registration
+				var gotAccess transport.AccessEvent
+				if err := dst.First(&gotTerminal, "sim = ?", terminal.SIM).Error; err != nil || gotTerminal != terminal {
+					t.Fatalf("%s 终端档案或鉴权摘要不一致: %v", kind, err)
+				}
+				if err := dst.First(&gotRequest, "sim = ?", request.SIM).Error; err != nil || gotRequest != request {
+					t.Fatalf("%s 申请状态或到期时间不一致: %v", kind, err)
+				}
+				if err := dst.First(&gotAccess, access.ID).Error; err != nil || gotAccess != access {
+					t.Fatalf("%s 接入日志不一致: %v", kind, err)
+				}
+				stats, err := recording.NewCore(recordingdb.NewDB(dst)).GetMonthlyStats(t.Context(), &recording.MonthlyStatsInput{CID: video.CID, Year: 2027, Month: 1})
+				if err != nil || stats.HasVideo != "1"+strings.Repeat("0", 30) {
+					t.Fatalf("%s 迁移后跨年录像月历不一致: %v %v", kind, stats, err)
+				}
+				if kind == "sqlite" {
+					if err := dst.Model(&gotTerminal).Update("digest", "").Error; err != nil {
+						t.Fatal(err)
+					}
+					if err := run(t.Context(), path, source, target, true, io.Discard); err == nil || !strings.Contains(err.Error(), "jt_terminals") {
+						t.Fatalf("只读核对未识别终端档案差异: %v", err)
+					}
+				}
+				newAccess := transport.AccessEvent{Stage: "review", SIM: terminal.SIM}
+				if err := dst.Create(&newAccess).Error; err != nil || newAccess.ID <= access.ID {
+					t.Fatalf("%s 部标日志自增主键未推进: %v", kind, err)
 				}
 				next := event.Event{DID: device.ID}
 				if err := dst.Create(&next).Error; err != nil || next.ID <= 41 {

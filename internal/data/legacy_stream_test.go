@@ -6,6 +6,7 @@ import (
 	"github.com/icedeng/VisionNexus/internal/core/ipc"
 	"github.com/icedeng/VisionNexus/internal/core/ipc/store/ipcdb"
 	"github.com/icedeng/VisionNexus/internal/core/proxy"
+	"github.com/icedeng/VisionNexus/internal/core/sms"
 	"github.com/icedeng/VisionNexus/internal/data"
 	"github.com/ixugo/goddd/domain/uniqueid"
 )
@@ -38,12 +39,24 @@ func TestLegacyStreamUpgrade(t *testing.T) {
 	}
 	count(&ipc.Channel{}, 0)
 	count(&ipc.Device{}, 0)
+	count(&data.StreamPush{}, 1)
+	count(&data.StreamProxy{}, 2)
 	v, err := data.CheckVersion(db)
 	must(err)
 	if v != "" {
 		t.Fatal(v)
 	}
 	must(db.Exec("DROP TRIGGER fail_proxy").Error)
+	// 删表后的版本写入失败也要恢复原表和所有数据。
+	must(db.Exec(`CREATE TRIGGER fail_version BEFORE INSERT ON versions BEGIN SELECT RAISE(ABORT, 'reject version'); END`).Error)
+	if _, err := data.NewVersionCore(db); err == nil {
+		t.Fatal("版本写入失败未中断升级")
+	}
+	count(&data.StreamPush{}, 1)
+	count(&data.StreamProxy{}, 2)
+	count(&ipc.Channel{}, 0)
+	count(&ipc.Device{}, 0)
+	must(db.Exec("DROP TRIGGER fail_version").Error)
 	for range 2 {
 		_, err = data.NewVersionCore(db)
 		must(err)
@@ -55,8 +68,11 @@ func TestLegacyStreamUpgrade(t *testing.T) {
 	}
 	count(&ipc.Channel{}, 2)
 	count(&ipc.Device{}, 2)
-	count(&data.StreamPush{}, 1)
-	count(&data.StreamProxy{}, 2)
+	for _, name := range data.LegacyStreamTables() {
+		if db.Migrator().HasTable(name) {
+			t.Fatalf("已导入的旧表 %s 未移除", name)
+		}
+	}
 	var channels []ipc.Channel
 	must(db.Order("app").Find(&channels).Error)
 	for _, c := range channels {
@@ -118,5 +134,35 @@ func TestLegacyStreamUpgradeMediaNodesAndCount(t *testing.T) {
 		if parent.Channels != 1-i {
 			t.Fatalf("删除第 %d 条后父设备记录 %d 条", i+1, parent.Channels)
 		}
+	}
+}
+
+func TestRTMPPublishMigration(t *testing.T) {
+	db := isolatedStore(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := data.NewVersionCore(db)
+	must(err)
+	must(db.Exec("UPDATE versions SET version = '0.0.38'").Error)
+	must(db.Exec("ALTER TABLE channels DROP COLUMN rtmp_key_nonce").Error)
+	for _, col := range []string{"rtmp_publish_host", "rtmp_publish_port", "rtmps_publish_enabled", "rtmps_publish_port"} {
+		must(db.Exec("ALTER TABLE media_servers DROP COLUMN " + col).Error)
+	}
+	must(db.Exec("INSERT INTO media_servers (id,ip) VALUES ('local','zlm')").Error)
+	must(db.Exec("INSERT INTO channels (id,type,app,stream) VALUES ('mp1','RTMP','push','old')").Error)
+	for range 2 {
+		_, err = data.NewVersionCore(db)
+		must(err)
+	}
+	var node sms.MediaServer
+	must(db.First(&node).Error)
+	var ch ipc.Channel
+	must(db.First(&ch).Error)
+	if node.IP != "zlm" || node.PublishSettings != (sms.PublishSettings{}) || ch.Stream != "old" || ch.RTMPPublishKey("test") == "" {
+		t.Fatal("升级改变了原有节点或通道")
 	}
 }
