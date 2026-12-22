@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -128,13 +129,30 @@ func TestVerifyPlayToken(t *testing.T) {
 }
 
 func TestProxySMSRoutesBoundMediaServerAndStripsNodePrefix(t *testing.T) {
-	var upstreamPath string
 	proxyServer, server := newSMSProxyTestServer(t, sms.ProtocolZLMediaKit, func(w http.ResponseWriter, r *http.Request) {
-		upstreamPath = r.URL.Path
+		if r.URL.Path != "/rtp/stream-1.live.flv" || r.URL.Query().Get("token") == "" {
+			t.Errorf("上游播放路径或凭据错误，路径 %q", r.URL.Path)
+		}
+		if r.Header.Get("Authorization") != "" {
+			t.Error("媒体节点收到了管理端凭据")
+		}
+		if r.Header.Get("X-Forwarded-For") != "127.0.0.1" || r.Header.Get("X-Forwarded-Proto") != "http" ||
+			r.Header.Get("X-Forwarded-Host") == "fake.example" || r.Header.Get("X-Real-IP") != "" {
+			t.Error("默认配置采信了客户端转发头")
+		}
 		_, _ = w.Write([]byte("edge media"))
 	})
 	token := makePlayTokenForMedia(t, "rtp", "stream-1", server.ID)
-	response, err := http.Get(proxyServer.URL + "/proxy/sms/_media/edge-zlm-1/rtp/stream-1.live.flv?token=" + url.QueryEscape(token))
+	req, err := http.NewRequest(http.MethodGet, proxyServer.URL+"/proxy/sms/_media/edge-zlm-1/rtp/stream-1.live.flv?token="+url.QueryEscape(token), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer admin-session")
+	req.Header.Set("X-Forwarded-For", "192.0.2.10")
+	req.Header.Set("X-Real-IP", "192.0.2.10")
+	req.Header.Set("X-Forwarded-Host", "fake.example")
+	req.Header.Set("X-Forwarded-Proto", "https")
+	response, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,12 +164,66 @@ func TestProxySMSRoutesBoundMediaServerAndStripsNodePrefix(t *testing.T) {
 	if response.StatusCode != http.StatusOK || string(body) != "edge media" {
 		t.Fatalf("proxy response = %d %q, want edge media", response.StatusCode, body)
 	}
-	if upstreamPath != "/rtp/stream-1.live.flv" {
-		t.Fatalf("upstream path = %q, want stripped media route", upstreamPath)
-	}
 }
 
-func newSMSProxyTestServer(t *testing.T, driver string, handler http.HandlerFunc) (*httptest.Server, *sms.MediaServer) {
+func TestProxySMSTrustedForwarding(t *testing.T) {
+	t.Run("可信代理和多级来源", func(t *testing.T) {
+		proxy, node := newSMSProxyTestServer(t, sms.ProtocolZLMediaKit, func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("X-Forwarded-For") != "2001:db8::1, 10.0.0.5, 127.0.0.1" ||
+				r.Header.Get("X-Real-IP") != "2001:db8::1" || r.Header.Get("X-Forwarded-Host") != "video.example:8443" ||
+				r.Header.Get("X-Forwarded-Proto") != "https" || r.Header.Get("Authorization") != "" {
+				t.Error("未按可信代理链转发外部入口或未剥离管理端凭据")
+			}
+		}, netip.MustParsePrefix("127.0.0.1/32"), netip.MustParsePrefix("10.0.0.5/32"))
+		token := makePlayTokenForMedia(t, "rtp", "stream-1", node.ID)
+		req, err := http.NewRequest("GET", proxy.URL+"/proxy/sms/_media/"+node.ID+"/rtp/stream-1.live.flv?token="+url.QueryEscape(token), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer admin-session")
+		req.Header.Set("X-Forwarded-For", "192.0.2.99, 2001:db8::1, 10.0.0.5")
+		req.Header.Set("X-Real-IP", "192.0.2.99")
+		req.Header.Set("X-Forwarded-Host", "video.example:8443")
+		req.Header.Set("X-Forwarded-Proto", "https")
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("proxy status = %d", res.StatusCode)
+		}
+	})
+	t.Run("非法或多值头回退到直连信息", func(t *testing.T) {
+		proxy, node := newSMSProxyTestServer(t, sms.ProtocolZLMediaKit, func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("X-Forwarded-For") != "127.0.0.1" || r.Header.Get("X-Real-IP") != "" ||
+				r.Header.Get("X-Forwarded-Host") != "internal.example" || r.Header.Get("X-Forwarded-Proto") != "http" {
+				t.Error("非法转发头未回退到直连信息")
+			}
+		}, netip.MustParsePrefix("127.0.0.1/32"))
+		token := makePlayTokenForMedia(t, "rtp", "stream-1", node.ID)
+		req, err := http.NewRequest("GET", proxy.URL+"/proxy/sms/_media/"+node.ID+"/rtp/stream-1.live.flv?token="+url.QueryEscape(token), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = "internal.example"
+		req.Header.Set("X-Forwarded-For", "192.0.2.99, bogus")
+		req.Header.Set("X-Real-IP", "192.0.2.99")
+		req.Header.Set("X-Forwarded-Host", "video.example/path")
+		req.Header.Add("X-Forwarded-Proto", "https")
+		req.Header.Add("X-Forwarded-Proto", "http")
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("proxy status = %d", res.StatusCode)
+		}
+	})
+}
+
+func newSMSProxyTestServer(t *testing.T, driver string, handler http.HandlerFunc, proxies ...netip.Prefix) (*httptest.Server, *sms.MediaServer) {
 	t.Helper()
 	upstream := httptest.NewServer(handler)
 	t.Cleanup(upstream.Close)
@@ -185,6 +257,7 @@ func newSMSProxyTestServer(t *testing.T, driver string, handler http.HandlerFunc
 	core := sms.NewCore(store)
 	t.Cleanup(core.Close)
 	uc := newTestUsecase()
+	uc.Conf.Server.HTTP.MediaTrustedProxies = proxies
 	uc.SMSAPI = SmsAPI{smsCore: core}
 
 	gin.SetMode(gin.TestMode)

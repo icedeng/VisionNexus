@@ -1,6 +1,7 @@
 package stat
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -57,11 +58,20 @@ func GetCPUData() []PercentData  { return cpuData.Range() }
 func GetNetData() []PercentData  { return netData.Range() }
 
 func LoadTop(path string) {
+	LoadTopContext(context.Background(), path)
+}
+
+func LoadTopContext(ctx context.Context, path string) {
 	var sampler networkSampler
 	clock := time.NewTicker(time.Second)
 	defer clock.Stop()
-	for range clock.C {
-		collectTop(path, &sampler)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-clock.C:
+			collectTop(path, &sampler)
+		}
 	}
 }
 

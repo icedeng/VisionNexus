@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
 	"path/filepath"
 	"runtime"
@@ -15,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-contrib/cors"
@@ -24,9 +26,10 @@ import (
 	"github.com/icedeng/VisionNexus/internal/core/metadata/metadataapi"
 	"github.com/icedeng/VisionNexus/internal/core/sms"
 	"github.com/icedeng/VisionNexus/internal/web/onvifserver"
-	"github.com/icedeng/VisionNexus/plugin/stat"
+	"github.com/icedeng/VisionNexus/internal/web/openapi"
 	"github.com/icedeng/VisionNexus/plugin/stat/statapi"
 	"github.com/ixugo/goddd/domain/version/versionapi"
+	"github.com/ixugo/goddd/pkg/queue"
 	"github.com/ixugo/goddd/pkg/system"
 	"github.com/ixugo/goddd/pkg/web"
 	swaggerFiles "github.com/swaggo/files"
@@ -35,19 +38,44 @@ import (
 
 var startRuntime = time.Now()
 
+// expvar 按进程注册。路由重建时复用计数器，历史队列读写使用同一把锁。
+var goroutines = queue.NewCirQueue[web.GoroutineNum](20)
+var goroutineMu sync.Mutex
+var requestMetrics = sync.OnceValue(func() gin.HandlerFunc {
+	expvar.Publish("goroutine_num", expvar.Func(func() any {
+		goroutineMu.Lock()
+		defer goroutineMu.Unlock()
+		return goroutines.Range()
+	}))
+	return web.Metrics()
+})
+
+func sampleGoroutines(ctx context.Context) {
+	ticker := time.NewTicker(10 * time.Minute)
+	defer ticker.Stop()
+	for {
+		goroutineMu.Lock()
+		goroutines.Push(web.GoroutineNum{Time: time.Now().Format(time.DateTime), Num: runtime.NumGoroutine()})
+		goroutineMu.Unlock()
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
 func setupRouter(r *gin.Engine, uc *Usecase) {
 	uc.GB28181API.uc, uc.SMSAPI.uc, uc.WebHookAPI.uc = uc, uc, uc
 	const staticPrefix = "/web"
-	go stat.LoadTop(system.Getwd())
 
 	r.Use(
-		// 格式化输出到控制台，然后记录到日志
-		// 此处不做 recover，底层 http.server 也会 recover，但不会输出方便查看的格式
+		// 先进入计数中间件，异常恢复后仍能扣减在途请求并记录 500。
+		requestMetrics(),
 		gin.CustomRecovery(func(c *gin.Context, err any) {
 			slog.ErrorContext(c.Request.Context(), "panic", "err", err, "stack", string(debug.Stack()))
 			c.AbortWithStatus(http.StatusInternalServerError)
 		}),
-		web.Metrics(),
 		requestLogger(web.IgnorePrefix(staticPrefix),
 			web.IgnoreMethod(http.MethodOptions),
 			web.IgnorePrefix("/openapi/"), web.IgnorePrefix("/openmedia/"), web.IgnorePrefix("/admin/open-platform"),
@@ -56,7 +84,6 @@ func setupRouter(r *gin.Engine, uc *Usecase) {
 			web.IgnorePrefix("/static/recordings"),   // 录像文件
 		),
 	)
-	go web.CountGoroutines(10*time.Minute, 20)
 
 	corsHandler := cors.New(cors.Config{
 		AllowMethods: []string{"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"},
@@ -142,6 +169,8 @@ func setupRouter(r *gin.Engine, uc *Usecase) {
 	registerHistory(r, uc, auth)
 }
 func registerHistory(r *gin.Engine, uc *Usecase, auth gin.HandlerFunc) {
+	r.GET("/overview/resources", auth, web.WrapH(uc.overviewResources))
+	r.GET("/overview/event-trend", auth, web.WrapH(uc.overviewTrend))
 	RegisterEvent(r, uc.EventAPI, auth)
 	RegisterRecording(r, uc.RecordingAPI, auth)
 	metadataapi.RegisterMetadata(r, uc.MetadataAPI, auth)
@@ -153,7 +182,7 @@ func mountAdminAssets(r *gin.Engine, prefix string) {
 	root := filepath.Join(system.Getwd(), "www")
 	r.Group(prefix, gzip.Gzip(gzip.DefaultCompression)).Static("/", root)
 	r.NoRoute(func(c *gin.Context) {
-		if !strings.HasPrefix(c.Request.URL.Path, prefix) {
+		if !strings.HasPrefix(c.Request.URL.Path, prefix+"/") {
 			c.JSON(http.StatusNotFound, gin.H{"msg": "来到了无人的荒漠"})
 			return
 		}
@@ -183,7 +212,12 @@ type getHealthOutput struct {
 // @Success 200 {object} getHealthOutput
 // @Router /health [get]
 func (uc *Usecase) getHealth(_ *gin.Context, _ *struct{}) (getHealthOutput, error) {
-	build := func(key string) string { return strings.Trim(expvar.Get(key).String(), `"`) }
+	build := func(key string) string {
+		if value, ok := expvar.Get(key).(*expvar.String); ok {
+			return value.Value()
+		}
+		return ""
+	}
 	result := getHealthOutput{StartAt: startRuntime, Version: uc.Conf.BuildVersion}
 	result.GitBranch, result.GitHash = build("git_branch"), build("git_hash")
 	return result, nil
@@ -353,14 +387,15 @@ func (uc *Usecase) proxySMS(c *gin.Context) {
 		return
 	}
 	fullAddr := &url.URL{Scheme: "http", Host: net.JoinHostPort(host, strconv.Itoa(port))}
-	proxy := httputil.NewSingleHostReverseProxy(fullAddr)
-
-	proxy.Director = func(req *http.Request) {
-		req.URL.Scheme = "http"
-		req.URL.Host = fullAddr.Host
+	proxy := &httputil.ReverseProxy{}
+	proxy.Rewrite = func(p *httputil.ProxyRequest) {
+		p.SetURL(fullAddr)
+		setSMSForwarded(p, uc.Conf.Server.HTTP.MediaTrustedProxies)
+		req := p.Out
+		// 播放凭据在查询串中，管理端令牌不应发给媒体节点。
+		req.Header.Del("Authorization")
 		req.URL.Path = upstreamPath
 		req.URL.RawPath = ""
-		req.Host = fullAddr.Host
 		query, _ := url.ParseQuery(req.URL.RawQuery) // 鉴权已拒绝非法或重复参数。
 		req.URL.RawQuery = query.Encode()
 		if strings.HasSuffix(upstreamPath, ".m3u8") {
@@ -378,6 +413,48 @@ func (uc *Usecase) proxySMS(c *gin.Context) {
 		return grant.rewriteResponse(r, fullAddr, upstreamPath, server.Type)
 	}
 	proxy.ServeHTTP(c.Writer, c.Request)
+}
+
+func setSMSForwarded(p *httputil.ProxyRequest, proxies []netip.Prefix) {
+	out := p.Out.Header
+	out.Del("X-Real-IP")
+	out.Del("X-Forwarded-Port")
+	out.Del("X-Forwarded-For")
+	p.SetXForwarded()
+	trusted := func(ip netip.Addr) bool {
+		for _, network := range proxies {
+			if network.Contains(ip.Unmap()) {
+				return true
+			}
+		}
+		return false
+	}
+	peer, err := netip.ParseAddrPort(p.In.RemoteAddr)
+	if err != nil || !trusted(peer.Addr()) {
+		return
+	}
+	scheme, host := openapi.ForwardedMediaOrigin(p.In.Header, out.Get("X-Forwarded-Proto"), out.Get("X-Forwarded-Host"))
+	out.Set("X-Forwarded-Proto", scheme)
+	out.Set("X-Forwarded-Host", host)
+
+	// 只保留从直连代理回溯到首个非可信地址的部分，丢弃客户端自行添加的前缀。
+	values := p.In.Header.Values("X-Forwarded-For")
+	if len(values) != 1 {
+		return
+	}
+	chain := strings.Split(values[0], ",")
+	for i := len(chain) - 1; i >= 0; i-- {
+		ip, err := netip.ParseAddr(strings.TrimSpace(chain[i]))
+		if err != nil || ip.Zone() != "" {
+			return
+		}
+		chain[i] = ip.Unmap().String()
+		if !trusted(ip) || i == 0 {
+			out.Set("X-Real-IP", chain[i])
+			out.Set("X-Forwarded-For", strings.Join(chain[i:], ", ")+", "+peer.Addr().Unmap().String())
+			return
+		}
+	}
 }
 
 func (uc *Usecase) inferSMSProxyRoute(ctx context.Context, path string) (string, string) {

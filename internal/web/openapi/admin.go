@@ -52,7 +52,13 @@ func (a *API) admin(g *gin.RouterGroup) {
 		if v := c.Query("q"); v != "" {
 			q = q.Where("name LIKE ? OR organization LIKE ?", "%"+v+"%", "%"+v+"%")
 		}
-		a.list(c, q, &[]op.App{})
+		// 仅返回是否存在有效凭据，不向列表下发凭据内容。
+		type appSummary struct {
+			op.App
+			HasCredential bool `json:"has_credential"`
+		}
+		q = q.Select("open_apps.*, EXISTS (SELECT 1 FROM open_credentials WHERE app_id = open_apps.id AND status = ? AND (expires_at IS NULL OR expires_at > ?)) AS has_credential", "active", time.Now())
+		a.list(c, q, &[]appSummary{})
 	})
 	g.POST("/apps", func(c *gin.Context) { a.saveApp(c, true) })
 	g.GET("/apps/:app", func(c *gin.Context) { row, e := get[op.App](a.S.DB, c.Param("app")); respond(c, row, e) })
@@ -222,14 +228,5 @@ func timeFilter(c *gin.Context, q *gorm.DB, column string) (*gorm.DB, error) {
 		return q, op.Fail(400, "INVALID_TIME", "查询跨度须大于0且不超过7天")
 	}
 	return q.Where(column+" >= ? AND "+column+" <= ?", start, end), nil
-}
-func redactError(e error) string {
-	if e == nil {
-		return ""
-	}
-	if v, ok := e.(*op.Error); ok {
-		return v.Message
-	}
-	return "设备或依赖服务操作失败"
 }
 func cleanAction(v string) string { return strings.ToLower(strings.TrimSpace(v)) }
