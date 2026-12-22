@@ -27,10 +27,10 @@ type EditStreamPushInput struct {
 }
 
 type AddStreamPushInput struct {
-	Name           string `json:"name"`             // 推流名称
-	App            string `json:"app,required"`     // 应用名
-	Stream         string `json:"stream,required"`  // 流 ID
-	IsAuthDisabled bool   `json:"is_auth_disabled"` // 是否禁用推流鉴权
+	Name           string `json:"name"`                      // 推流名称
+	App            string `json:"app" binding:"required"`    // 应用名
+	Stream         string `json:"stream" binding:"required"` // 流 ID
+	IsAuthDisabled bool   `json:"is_auth_disabled"`          // 是否禁用推流鉴权
 
 	// MediaServerID string    `json:"media_server_id"` // 媒体服务器 ID
 	// ServerID      string    `json:"server_id"`       // 服务器 ID

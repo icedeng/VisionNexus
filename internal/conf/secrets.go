@@ -147,6 +147,26 @@ func SecureRuntimeSecrets(cfg *Bootstrap) error {
 	applyEnv(envMediaIP, &cfg.Media.IP)
 	applyEnv(envMediaWebhook, &cfg.Media.WebHookIP)
 	applyEnv(envMediaSDPIP, &cfg.Media.SDPIP)
+	applyEnv("VISIONNEXUS_RTMP_PUBLISH_HOST", &cfg.Media.RTMPPublishHost)
+	for key, dst := range map[string]*int{
+		"VISIONNEXUS_RTMP_PUBLISH_PORT":  &cfg.Media.RTMPPublishPort,
+		"VISIONNEXUS_RTMPS_PUBLISH_PORT": &cfg.Media.RTMPSPublishPort,
+	} {
+		if raw := strings.TrimSpace(os.Getenv(key)); raw != "" {
+			port, err := strconv.Atoi(raw)
+			if err != nil || port < 1 || port > 65535 {
+				return fmt.Errorf("%s must be a valid TCP port", key)
+			}
+			*dst = port
+		}
+	}
+	if raw := strings.TrimSpace(os.Getenv("VISIONNEXUS_RTMPS_PUBLISH_ENABLED")); raw != "" {
+		enabled, err := strconv.ParseBool(raw)
+		if err != nil {
+			return fmt.Errorf("VISIONNEXUS_RTMPS_PUBLISH_ENABLED must be true or false")
+		}
+		cfg.Media.RTMPSPublishEnabled = enabled
+	}
 	if value, ok := os.LookupEnv(envMediaHTTPPort); ok && strings.TrimSpace(value) != "" {
 		port, err := strconv.Atoi(value)
 		if err != nil || port < 1 || port > 65535 {
@@ -156,11 +176,11 @@ func SecureRuntimeSecrets(cfg *Bootstrap) error {
 	}
 	for name, value := range map[string]string{
 		"VISIONNEXUS_ONVIF_PASSWORD": cfg.Server.ONVIF.Password,
-		envJWTSecret:         cfg.Server.HTTP.JwtSecret,
-		envRTMPSecret:        cfg.Server.RTMPSecret,
-		envMediaSecret:       cfg.Media.Secret,
-		envWebhookSecret:     cfg.Server.Webhook.RecvSecret,
-		envSIPPassword:       cfg.Sip.Password,
+		envJWTSecret:                 cfg.Server.HTTP.JwtSecret,
+		envRTMPSecret:                cfg.Server.RTMPSecret,
+		envMediaSecret:               cfg.Media.Secret,
+		envWebhookSecret:             cfg.Server.Webhook.RecvSecret,
+		envSIPPassword:               cfg.Sip.Password,
 	} {
 		if isRevokedSecret(value) {
 			return fmt.Errorf("%s contains a revoked secret", name)

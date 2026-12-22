@@ -67,6 +67,9 @@ type MediaServerRecordingStorer interface {
 }
 
 func normalizeMediaServer(server *MediaServer) error {
+	if err := server.PublishSettings.normalize(); err != nil {
+		return err
+	}
 	for _, dir := range []*string{&server.RecordPath, &server.RecordMountPath} {
 		*dir = strings.TrimSpace(*dir)
 		if *dir != "" {
@@ -160,6 +163,7 @@ func (c Core) CreateMediaServer(ctx context.Context, in *AddMediaServerInput) (*
 		return nil, err
 	}
 	out := &MediaServer{ID: id, IP: in.IP, HookIP: in.HookIP, SDPIP: in.SDPIP, Type: in.Type, Secret: in.Secret, RTPPortRange: in.RTPPortRange}
+	in.applyPublishSettings(out)
 	if err := in.mergePorts(out.Ports); err != nil {
 		return nil, err
 	}
@@ -229,6 +233,7 @@ func (c Core) UpdateMediaServer(ctx context.Context, in *EditMediaServerInput, i
 		return nil, err
 	}
 	next := *current
+	in.applyPublishSettings(&next)
 	if err := in.mergePorts(current.Ports); err != nil {
 		return nil, err
 	}
@@ -275,6 +280,7 @@ func (c Core) UpdateMediaServer(ctx context.Context, in *EditMediaServerInput, i
 	}
 	if err := c.storer.MediaServer().Update(ctx, &MediaServer{}, func(b *MediaServer) {
 		b.IP, b.HookIP, b.SDPIP, b.Type, b.Secret, b.Ports, b.RTPPortRange = next.IP, next.HookIP, next.SDPIP, next.Type, next.Secret, next.Ports, next.RTPPortRange
+		b.PublishSettings = next.PublishSettings
 		b.RecordPath, b.RecordMountPath = next.RecordPath, next.RecordMountPath
 		b.Status = false
 	}, orm.Where("id=?", id)); err != nil {

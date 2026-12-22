@@ -211,6 +211,9 @@ type StreamConfig struct {
 	MediaServerID  string    `json:"media_server_id"`     // 媒体服务器 ID
 	PushAddr       string    `json:"push_addr,omitempty"` // 推流地址（动态生成，不持久化）
 
+	PushTLSAddr string `json:"push_tls_addr,omitempty"` // 仅在启用 RTMPS 时返回
+	PushNotice  string `json:"push_notice,omitempty"`   // 无法提供推流地址的原因
+
 	// RTSP 拉流配置
 	SourceURL                 string `json:"source_url"`                   // 原始 URL
 	Transport                 int    `json:"transport"`                    // 拉流方式 (0:tcp, 1:udp)
@@ -229,5 +232,6 @@ func (s *StreamConfig) Scan(input any) error {
 
 // Value implements driver.Valuer
 func (s StreamConfig) Value() (driver.Value, error) {
+	s.PushAddr, s.PushTLSAddr, s.PushNotice = "", "", ""
 	return json.Marshal(s)
 }

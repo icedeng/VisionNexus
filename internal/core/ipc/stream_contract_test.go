@@ -8,6 +8,7 @@ import (
 	"github.com/icedeng/VisionNexus/internal/adapter/rtspadapter"
 	"github.com/icedeng/VisionNexus/internal/conf"
 	"github.com/icedeng/VisionNexus/internal/core/ipc"
+	"github.com/icedeng/VisionNexus/internal/core/ipc/store/ipccache"
 	"github.com/icedeng/VisionNexus/internal/core/ipc/store/ipcdb"
 	"github.com/icedeng/VisionNexus/internal/core/sms"
 	"github.com/ixugo/goddd/domain/uniqueid"
@@ -16,6 +17,57 @@ import (
 	"github.com/ixugo/goddd/pkg/web"
 	"gorm.io/gorm"
 )
+
+func TestChannelWritesRollBackParentAndStatus(t *testing.T) {
+	db := openIPCTestDatabase(t)
+	store := ipccache.NewCache(ipcdb.NewDB(db).AutoMigrate(true))
+	core := ipc.NewCore(store, uniqueid.NewCore(uniqueiddb.NewDB(db).AutoMigrate(true), 5), nil)
+	if err := db.Exec("CREATE TABLE notifications (device_id TEXT)").Error; err != nil {
+		t.Fatal(err)
+	}
+	store.SetDeviceStatusHandler(func(tx *gorm.DB, _ bool, device *ipc.Device, _ string) error {
+		return tx.Exec("INSERT INTO notifications VALUES (?)", device.ID).Error
+	})
+	checkRows := func(table string, want int64) {
+		t.Helper()
+		var n int64
+		if err := db.Table(table).Count(&n).Error; err != nil || n != want {
+			t.Errorf("%s 行数为 %d，期望 %d，err=%v", table, n, want, err)
+		}
+	}
+	if err := db.Exec(`CREATE TRIGGER reject_channel BEFORE INSERT ON channels WHEN NEW.name = 'reject'
+		BEGIN SELECT RAISE(ABORT, 'channel rejected'); END`).Error; err != nil {
+		t.Fatal(err)
+	}
+	input := &ipc.AddChannelInput{Type: ipc.TypeRTMP, Name: "reject", DeviceName: "virtual"}
+	if _, err := core.AddChannel(t.Context(), input); err == nil {
+		t.Fatal("通道写入失败时不应返回成功")
+	}
+	checkRows("devices", 0)
+	checkRows("notifications", 0)
+	input.Name = "live"
+	ch, err := core.AddChannel(t.Context(), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkRows("devices", 1)
+	checkRows("notifications", 1)
+	if err := db.Exec(`CREATE TRIGGER reject_count BEFORE UPDATE OF channels ON devices
+		BEGIN SELECT RAISE(ABORT, 'count rejected'); END`).Error; err != nil {
+		t.Fatal(err)
+	}
+	input.DeviceID = ch.DID
+	if _, err := core.AddChannel(t.Context(), input); err == nil {
+		t.Error("计数失败时仍添加了通道")
+	}
+	checkRows("channels", 1)
+	if _, err := core.DelChannel(t.Context(), ch.ID); err == nil {
+		t.Error("计数失败时仍删除了通道")
+	}
+	if _, err := core.GetChannel(t.Context(), ch.ID); err != nil {
+		t.Fatal("删除未回滚", err)
+	}
+}
 
 func TestChannelIdentityAndMediaCallbacks(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"))
@@ -56,7 +108,28 @@ func TestChannelIdentityAndMediaCallbacks(t *testing.T) {
 	if ok, err := rtmp.OnPublish(ctx, "live", "same", nil); err != nil || ok {
 		t.Fatal("缺少签名时未拒绝", err)
 	}
-	if ok, err := rtmp.OnPublish(ctx, "live", "same", map[string]string{"sign": hook.MD5("test"), "session": "new"}); err != nil || !ok {
+	key := push.RTMPPublishKey("test")
+	if key == "" {
+		t.Fatal("缺少通道密钥")
+	}
+	other := *push
+	other.ID = "another"
+	for _, params := range []map[string]string{{"sign": hook.MD5("test")}, {"sign": other.RTMPPublishKey("test")}, {"sign": key, "media_server_id": "east"}} {
+		if ok, err := rtmp.OnPublish(ctx, "live", "same", params); err != nil || ok {
+			t.Fatal("错误的密钥或节点被放行", err)
+		}
+	}
+	if _, err := core.ResetRTMPPublishKey(ctx, pull.ID); err == nil {
+		t.Fatal("不应重置拉流通道")
+	}
+	updated, err := core.ResetRTMPPublishKey(ctx, push.ID)
+	if err != nil || updated.RTMPPublishKey("test") == key {
+		t.Fatal("重置失败", err)
+	}
+	if ok, err := rtmp.OnPublish(ctx, "live", "same", map[string]string{"sign": key}); err != nil || ok {
+		t.Fatal("旧密钥未失效", err)
+	}
+	if ok, err := rtmp.OnPublish(ctx, "live", "same", map[string]string{"sign": updated.RTMPPublishKey("test"), "session": "new"}); err != nil || !ok {
 		t.Fatal(err)
 	}
 	if _, err := core.EditChannelPlaying(ctx, push.ID, true); err != nil {

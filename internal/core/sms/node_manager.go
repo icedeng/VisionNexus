@@ -174,16 +174,18 @@ func getSecret(configDir string) (string, error) {
 			}
 		}
 	}
-	return "", fmt.Errorf("unknow")
+	return "", fmt.Errorf("未找到 ZLM 媒体密钥")
 }
 
-// TODO: 发现配置会导致程序延迟 1~2s 才能启动
+// 容器启动时配置文件可能尚未写入，只在两次读取之间等待。
 func setupSecret(bc *conf.Bootstrap) {
 	if bc.Media.Secret != "" {
 		return
 	}
-	// 六六大顺
-	for range 6 {
+	for attempt := range 6 {
+		if attempt > 0 {
+			time.Sleep(200 * time.Millisecond)
+		}
 		secret, err := getSecret(bc.ConfigDir)
 		if err == nil {
 			if conf.IsRevokedSecret(secret) {
@@ -194,12 +196,8 @@ func setupSecret(bc *conf.Bootstrap) {
 			bc.Media.Secret = secret
 			return
 		}
-		time.Sleep(200 * time.Millisecond)
-		continue
 	}
-	if bc.Media.Secret == "" {
-		slog.Warn("未发现 zlm 配置，请通过 VISIONNEXUS_MEDIA_SECRET 或配置文件提供媒体密钥")
-	}
+	slog.Warn("未发现 zlm 配置，请通过 VISIONNEXUS_MEDIA_SECRET 或配置文件提供媒体密钥")
 }
 
 func (n *NodeManager) Run(bc *conf.Bootstrap, serverPort int) error {
@@ -243,12 +241,17 @@ func (n *NodeManager) Run(bc *conf.Bootstrap, serverPort int) error {
 // 启动配置只接管连接参数，停用状态和录像路径等管理字段由数据库维护。
 func (n *NodeManager) syncDefaultNode(ctx context.Context, bc *conf.Bootstrap) error {
 	media := bc.Media
+	publish := PublishSettings{RTMPPublishHost: media.RTMPPublishHost, RTMPPublishPort: media.RTMPPublishPort, RTMPSPublishEnabled: media.RTMPSPublishEnabled, RTMPSPublishPort: media.RTMPSPublishPort}
+	if err := publish.normalize(); err != nil {
+		return fmt.Errorf("默认节点推流配置错误: %w", err)
+	}
 	protocol := media.Type
 	if protocol == "" {
 		protocol = ProtocolZLMediaKit
 	}
 	apply := func(node *MediaServer) {
 		node.ID, node.Type = DefaultMediaServerID, protocol
+		node.PublishSettings = publish
 		node.IP, node.HookIP, node.SDPIP = media.IP, media.WebHookIP, media.SDPIP
 		node.Secret, node.Ports.HTTP = media.Secret, media.HTTPPort
 		node.RTPPortRange, node.Status = media.RTPPortRange, false

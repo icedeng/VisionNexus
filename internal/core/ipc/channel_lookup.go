@@ -38,7 +38,7 @@ func (c Core) resolveChannelTarget(ctx context.Context, channelID string) (chann
 	}
 	protocol, ok := c.protocols[dev.GetType()]
 	if !ok {
-		return channelTarget{}, reason.ErrBadRequest.SetMsg("unsupported protocol")
+		return channelTarget{}, reason.ErrBadRequest.WithMsg("unsupported protocol")
 	}
 	return channelTarget{device: dev, channel: ch, protocol: protocol}, nil
 }

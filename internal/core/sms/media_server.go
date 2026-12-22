@@ -3,6 +3,7 @@ package sms
 
 import (
 	"context"
+	"strings"
 
 	"github.com/ixugo/goddd/pkg/orm"
 	"github.com/ixugo/goddd/pkg/reason"
@@ -17,9 +18,9 @@ type MediaServerStorer interface {
 	Delete(context.Context, *MediaServer, ...orm.QueryOption) error
 }
 
-func readMediaPage(ctx context.Context, store Storer, in *FindMediaServerInput) ([]*MediaServer, int64, error) {
+func readMediaPage(ctx context.Context, store Storer, in *FindMediaServerInput, opts ...orm.QueryOption) ([]*MediaServer, int64, error) {
 	rows := []*MediaServer{}
-	count, err := store.MediaServer().List(ctx, &rows, in)
+	count, err := store.MediaServer().List(ctx, &rows, in, opts...)
 	if err != nil {
 		return nil, 0, reason.ErrDB.Withf(`List err[%s]`, err.Error())
 	}
@@ -28,7 +29,35 @@ func readMediaPage(ctx context.Context, store Storer, in *FindMediaServerInput) 
 
 // 管理端读取运行状态，启动加载只读取数据库。
 func (c Core) ListMediaServers(ctx context.Context, in *FindMediaServerInput) ([]*MediaServer, int64, error) {
-	items, total, err := readMediaPage(ctx, c.storer, in)
+	return c.FilterMediaServers(ctx, in, "", "")
+}
+
+// 运行状态由心跳缓存决定，须先过滤节点 ID 再分页，不能用数据库中的旧状态。
+func (c Core) FilterMediaServers(ctx context.Context, in *FindMediaServerInput, key, state string) ([]*MediaServer, int64, error) {
+	opts := []orm.QueryOption{orm.OrderBy("id ASC")}
+	if key = strings.ToLower(strings.TrimSpace(key)); key != "" {
+		pattern := "%" + strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(key) + "%"
+		opts = append(opts, orm.Where("(LOWER(id) LIKE ? ESCAPE '!' OR LOWER(type) LIKE ? ESCAPE '!' OR LOWER(ip) LIKE ? ESCAPE '!' OR LOWER(sdp_ip) LIKE ? ESCAPE '!')", pattern, pattern, pattern, pattern))
+	}
+	switch state {
+	case "disabled":
+		opts = append(opts, orm.Where("disabled = ?", true))
+	case "online", "offline":
+		ids := []string{}
+		c.cacheServers.Range(func(id string, node *WarpMediaServer) bool {
+			if online, _, _ := node.status(); online {
+				ids = append(ids, id)
+			}
+			return true
+		})
+		opts = append(opts, orm.Where("disabled = ?", false))
+		if state == "online" {
+			opts = append(opts, orm.Where("id IN ?", ids))
+		} else if len(ids) > 0 {
+			opts = append(opts, orm.Where("id NOT IN ?", ids))
+		}
+	}
+	items, total, err := readMediaPage(ctx, c.storer, in, opts...)
 	if err != nil {
 		return nil, 0, err
 	}

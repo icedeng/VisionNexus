@@ -10,13 +10,13 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/icedeng/VisionNexus/internal/core/event"
 	"github.com/icedeng/VisionNexus/internal/core/ipc"
 	"github.com/icedeng/VisionNexus/pkg/thumbnail"
 	"github.com/ixugo/goddd/pkg/system"
+	"github.com/shirou/gopsutil/v4/disk"
 )
 
 func setupEventEvidence(uc *Usecase) {
@@ -44,11 +44,11 @@ func (a IPCAPI) collectEventEvidence(ctx context.Context, e *event.Event, kind s
 	if err := os.MkdirAll(root, 0750); err != nil {
 		return "", fmt.Errorf("无法创建事件取证目录")
 	}
-	var stat syscall.Statfs_t
-	if err := syscall.Statfs(root, &stat); err != nil {
+	stat, err := disk.UsageWithContext(ctx, root)
+	if err != nil {
 		return "", fmt.Errorf("无法检查取证存储空间")
 	}
-	if stat.Blocks > 0 && (float64(stat.Bavail)/float64(stat.Blocks) < 0.05 || uint64(stat.Bavail)*uint64(stat.Bsize) < 256<<20) {
+	if stat.Total > 0 && (float64(stat.Free)/float64(stat.Total) < 0.05 || stat.Free < 256<<20) {
 		return "", fmt.Errorf("事件存储空间不足，已暂停取证")
 	}
 	if kind == "video" && (a.uc == nil || a.uc.Conf.Server.Recording.Disabled) {
@@ -92,7 +92,7 @@ func (a IPCAPI) collectEventEvidence(ctx context.Context, e *event.Event, kind s
 		if settings.FFmpegMode == "single_frame" {
 			count = 1
 		}
-		image, err := a.extractSnapshotWithSettings(ctx, ch.ID, rtsp, time.Now(), count, settings)
+		image, err := a.extractSnapshotWithSettings(ctx, ch.ID, rtsp, count, settings)
 		if err != nil {
 			return "", fmt.Errorf("报警抓拍失败，请检查媒体链路及 FFmpeg")
 		}
@@ -102,7 +102,7 @@ func (a IPCAPI) collectEventEvidence(ctx context.Context, e *event.Event, kind s
 			return "", err
 		}
 		defer os.Remove(target + ".part")
-		if err = os.WriteFile(target+".part", image.Image, 0640); err != nil {
+		if err = os.WriteFile(target+".part", image, 0640); err != nil {
 			return "", fmt.Errorf("保存事件抓拍失败")
 		}
 		if err = os.Rename(target+".part", target); err != nil {

@@ -51,7 +51,10 @@ func registerSms(g gin.IRouter, api SmsAPI, handler ...gin.HandlerFunc) {
 	nodes.DELETE("/:id", web.WrapH(api.deleteMediaServer))
 }
 func (a SmsAPI) listMediaServers(c *gin.Context, in *sms.FindMediaServerInput) (any, error) {
-	rows, n, err := a.smsCore.ListMediaServers(c.Request.Context(), in)
+	if in.Size == 0 {
+		in.Size = 50
+	}
+	rows, n, err := a.smsCore.FilterMediaServers(c.Request.Context(), in, c.Query("key"), c.Query("state"))
 	if err != nil {
 		return nil, err
 	}
@@ -62,10 +65,6 @@ func (a SmsAPI) listMediaServers(c *gin.Context, in *sms.FindMediaServerInput) (
 	return pageResult(result, n, nil)
 }
 
-func (a SmsAPI) getMediaServer(c *gin.Context, in *mediaServerIDInput) (any, error) {
-	return a.smsCore.GetMediaServer(c.Request.Context(), in.ID)
-}
-
 func (a SmsAPI) updateMediaServer(c *gin.Context, in *updateMediaServerInput) (any, error) {
 	out, err := a.smsCore.UpdateMediaServer(c.Request.Context(), &in.EditMediaServerInput, in.ID, a.uc.Conf.Server.HTTP.Port)
 	if err != nil {
@@ -74,6 +73,10 @@ func (a SmsAPI) updateMediaServer(c *gin.Context, in *updateMediaServerInput) (a
 	if out != nil && in.ID == "local" {
 		a.uc.Conf.Media.IP = out.IP
 		a.uc.Conf.Media.SDPIP = out.SDPIP
+		a.uc.Conf.Media.RTMPPublishHost = out.RTMPPublishHost
+		a.uc.Conf.Media.RTMPPublishPort = out.RTMPPublishPort
+		a.uc.Conf.Media.RTMPSPublishEnabled = out.RTMPSPublishEnabled
+		a.uc.Conf.Media.RTMPSPublishPort = out.RTMPSPublishPort
 		a.uc.Conf.Media.Secret = out.Secret
 		a.uc.Conf.Media.WebHookIP = out.HookIP
 		a.uc.Conf.Media.Type = out.Type

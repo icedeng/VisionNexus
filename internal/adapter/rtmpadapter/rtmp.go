@@ -6,7 +6,6 @@ import (
 
 	"github.com/icedeng/VisionNexus/internal/conf"
 	"github.com/icedeng/VisionNexus/internal/core/ipc"
-	"github.com/ixugo/goddd/pkg/hook"
 	"github.com/ixugo/goddd/pkg/orm"
 )
 
@@ -23,26 +22,7 @@ func NewAdapter(core ipc.Core, settings *conf.Bootstrap) *Adapter {
 }
 
 func (a *Adapter) OnPublish(ctx context.Context, app, stream string, params map[string]string) (bool, error) {
-	channel, err := a.ipcCore.GetChannelByAppStreamOrID(ctx, app, stream)
-	if err != nil {
-		return false, err
-	}
-	if !channel.Config.IsAuthDisabled && hook.MD5(a.conf.Server.RTMPSecret) != params["sign"] {
-		return false, nil
-	}
-	if channel.GetType() != ipc.TypeRTMP || !channel.MatchesStream(params["media_server_id"], app, stream) {
-		return true, nil
-	}
-	published := orm.Now()
-	err = a.ipcCore.UpdateStreamState(ctx, channel, func(row *ipc.Channel) {
-		row.IsOnline = true
-		row.Config.Session, row.Config.PushedAt = params["session"], &published
-	})
-	// 已授权的推流沿用原策略，状态写入失败只记录错误。
-	if err != nil {
-		slog.ErrorContext(ctx, "更新 RTMP 通道推流状态失败", "err", err)
-	}
-	return true, nil
+	return a.ipcCore.AcceptRTMPPublish(ctx, app, stream, a.conf.Server.RTMPSecret, params)
 }
 
 func (a *Adapter) OnStreamChanged(ctx context.Context, app, stream string) error {

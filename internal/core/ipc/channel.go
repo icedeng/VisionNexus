@@ -38,20 +38,11 @@ func filterFlag(q *orm.Query, condition, value string) {
 }
 
 func channelFilters(in *FindChannelInput) []orm.QueryOption {
-	q := orm.NewQuery(9).OrderBy("channel_id,created_at DESC")
+	q := orm.NewQuery(9).OrderBy("channel_id, created_at DESC, id DESC")
 	if in.DID != "" {
 		q.Where("did=?", in.DID)
 	} else if in.DeviceID != "" {
 		q.Where("device_id = ?", in.DeviceID)
-	}
-	if key := in.Key; key != "" {
-		if strings.HasPrefix(key, bz.IDPrefixGBChannel) || bz.IsStreamID(key) {
-			q.Where("id=?", key)
-		} else {
-			pattern := "%" + key + "%"
-			// ONVIF 内部 ID 和 profile 名称都可能以 pr 开头，精确匹配 ID 时仍保留名称搜索。
-			q.Where("(id = ? OR channel_id like ? OR name like ? OR app like ? OR stream like ?)", key, pattern, pattern, pattern, pattern)
-		}
 	}
 	filterFlag(q, "is_online = ?", in.IsOnline)
 	filterFlag(q, "is_playing = ?", in.IsPlaying)
@@ -65,7 +56,22 @@ func channelFilters(in *FindChannelInput) []orm.QueryOption {
 
 func (c *Core) FindChannel(ctx context.Context, in *FindChannelInput) ([]*Channel, int64, error) {
 	rows := []*Channel{}
-	count, err := c.store.Channel().List(ctx, &rows, in, channelFilters(in)...)
+	filters := channelFilters(in)
+	if key := in.Key; key != "" {
+		// 详情查询优先命中内部 ID，普通关键词也可能以 ch、mp 或 sp 开头。
+		if strings.HasPrefix(key, bz.IDPrefixGBChannel) || bz.IsStreamID(key) {
+			count, err := c.store.Channel().List(ctx, &rows, in, append(filters, orm.Where("id = ?", key))...)
+			if err != nil {
+				return nil, 0, reason.ErrDB.Withf("Find err[%s]", err.Error())
+			}
+			if count > 0 {
+				return rows, count, nil
+			}
+		}
+		pattern := "%" + key + "%"
+		filters = append(filters, orm.Where("(id = ? OR channel_id LIKE ? OR name LIKE ? OR app LIKE ? OR stream LIKE ?)", key, pattern, pattern, pattern, pattern))
+	}
+	count, err := c.store.Channel().List(ctx, &rows, in, filters...)
 	if err != nil {
 		return nil, 0, reason.ErrDB.Withf("Find err[%s]", err.Error())
 	}
@@ -81,44 +87,25 @@ func (c *Core) GetChannel(ctx context.Context, id string) (*Channel, error) {
 	return records.One(ctx, c.store.Channel(), orm.Where("id=?", id))
 }
 
-// 为已有设备添加通道时，在通道创建成功后增加计数。新创建设备的初始计数已为 1。
-func (c *Core) channelParent(ctx context.Context, in *AddChannelInput) (string, error) {
+// ID 分配可能使用独立的数据库连接，先准备父设备，再在通道事务内落库。
+func (c *Core) channelParent(ctx context.Context, in *AddChannelInput) (*Device, error) {
 	if in.DeviceID != "" {
 		parent := new(Device)
-		err := c.store.Device().Get(ctx, parent, orm.Where("id=?", in.DeviceID))
+		err := c.store.Device().Get(ctx, parent, orm.Select("id"), orm.Where("id=?", in.DeviceID))
 		switch {
 		case err == nil:
-			return parent.ID, nil
+			return parent, nil
 		case orm.IsErrRecordNotFound(err):
-			return "", reason.ErrNotFound.SetMsg("设备不存在")
+			return nil, reason.ErrNotFound.WithMsg("设备不存在")
 		default:
-			return "", reason.ErrDB.Withf("Get device err[%s]", err.Error())
+			return nil, reason.ErrDB.Withf("Get device err[%s]", err.Error())
 		}
 	}
 	if in.DeviceName == "" {
-		return "", reason.ErrBadRequest.SetMsg("device_id 或 device_name 必须提供其一")
+		return nil, reason.ErrBadRequest.WithMsg("device_id 或 device_name 必须提供其一")
 	}
 	id := c.uniqueID.UniqueID(getDevicePrefix(in.Type))
-	parent := &Device{ID: id, DeviceID: id, Type: in.Type, Name: in.DeviceName, Channels: 1, IsOnline: true}
-	if err := c.store.Device().Create(ctx, parent); err != nil {
-		return "", reason.ErrDB.Withf("Add device err[%s]", err.Error())
-	}
-	return parent.ID, nil
-}
-
-func (c *Core) adjustChannelCount(ctx context.Context, id string, added bool) {
-	change := func(d *Device) error {
-		if added {
-			d.Channels++
-		} else if d.Channels > 0 {
-			d.Channels--
-		}
-		return nil
-	}
-	err := c.store.Device().Update(ctx, new(Device), change, orm.Where("id=?", id))
-	if err != nil {
-		slog.WarnContext(ctx, "更新设备通道计数失败", "deviceID", id, "err", err)
-	}
+	return &Device{ID: id, DeviceID: id, Type: in.Type, Name: in.DeviceName, Channels: 1, IsOnline: true}, nil
 }
 
 // AddChannel 添加 RTMP/RTSP 通道，支持自动创建虚拟设备
@@ -126,17 +113,17 @@ func (c *Core) adjustChannelCount(ctx context.Context, id string, added bool) {
 func (c *Core) AddChannel(ctx context.Context, in *AddChannelInput) (*Channel, error) {
 	// 仅支持 RTMP/RTSP 类型
 	if !bz.IsStreamType(in.Type) {
-		return nil, reason.ErrBadRequest.SetMsg("仅支持 RTMP/RTSP 类型通道")
+		return nil, reason.ErrBadRequest.WithMsg("仅支持 RTMP/RTSP 类型通道")
 	}
 
 	// 验证必填字段
 	if in.Name == "" {
-		return nil, reason.ErrBadRequest.SetMsg("通道名称不能为空")
+		return nil, reason.ErrBadRequest.WithMsg("通道名称不能为空")
 	}
 
 	// 禁止 app=rtp，rtp 专用于 GB28181 协议
 	if strings.EqualFold(in.App, "rtp") {
-		return nil, reason.ErrBadRequest.SetMsg("app=rtp 为 GB28181 专用，RTMP/RTSP 不可使用")
+		return nil, reason.ErrBadRequest.WithMsg("app=rtp 为 GB28181 专用，RTMP/RTSP 不可使用")
 	}
 
 	existing := in.DeviceID != ""
@@ -144,7 +131,7 @@ func (c *Core) AddChannel(ctx context.Context, in *AddChannelInput) (*Channel, e
 	if err != nil {
 		return nil, err
 	}
-	out := Channel{DID: parent, Type: in.Type, Name: in.Name, Config: in.Config}
+	out := Channel{DID: parent.ID, Type: in.Type, Name: in.Name, Config: in.Config}
 	out.ID = GenerateChannelID(&out, c.uniqueID)
 	out.App, out.Stream = "pull", out.ID
 	if in.Type == TypeRTMP {
@@ -152,16 +139,36 @@ func (c *Core) AddChannel(ctx context.Context, in *AddChannelInput) (*Channel, e
 		out.Stream = cmp.Or(in.Stream, out.ID)
 	}
 
-	if err := c.store.Channel().Create(ctx, &out); err != nil {
+	// 推拉流通道不加入国标运行态。虚拟设备、上线通知和通道计数必须与通道一起提交。
+	err = c.store.Channel().Session(ctx, func(tx *gorm.DB) error {
+		if existing {
+			result := tx.Model(parent).Update("channels", gorm.Expr("channels + 1"))
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != 1 {
+				return gorm.ErrRecordNotFound
+			}
+		} else {
+			if err := tx.Create(parent).Error; err != nil {
+				return err
+			}
+			if recorder, ok := c.store.(DeviceStatusChangeRecorder); ok {
+				if err := recorder.RecordDeviceStatusChange(tx, false, parent, "device_created"); err != nil {
+					return err
+				}
+			}
+		}
+		return tx.Create(&out).Error
+	})
+	if err != nil {
+		if orm.IsErrRecordNotFound(err) {
+			return nil, reason.ErrNotFound.WithMsg("设备不存在")
+		}
 		if orm.IsDuplicatedKey(err) {
-			return nil, reason.ErrDB.SetMsg("通道已存在")
+			return nil, reason.ErrDB.WithMsg("通道已存在")
 		}
 		return nil, reason.ErrDB.Withf(`Add err[%s]`, err.Error())
-	}
-
-	// 更新设备的通道计数
-	if existing {
-		c.adjustChannelCount(ctx, parent, true)
 	}
 
 	return &out, nil
@@ -171,7 +178,7 @@ func (c *Core) AddChannel(ctx context.Context, in *AddChannelInput) (*Channel, e
 func (c *Core) EditChannel(ctx context.Context, in *EditChannelInput, id string) (*Channel, error) {
 	// 禁止 app=rtp，rtp 专用于 GB28181 协议
 	if strings.EqualFold(in.App, "rtp") {
-		return nil, reason.ErrBadRequest.SetMsg("app=rtp 为 GB28181 专用，RTMP/RTSP 不可使用")
+		return nil, reason.ErrBadRequest.WithMsg("app=rtp 为 GB28181 专用，RTMP/RTSP 不可使用")
 	}
 
 	// ONVIF 凭据属于设备，由 EditDevice 的协议编辑协调器负责重连。
@@ -193,16 +200,11 @@ func (c *Core) EditChannel(ctx context.Context, in *EditChannelInput, id string)
 // DelChannel Delete object
 // 删除通道后会自动扣减所属设备的通道计数
 func (c *Core) DelChannel(ctx context.Context, id string) (*Channel, error) {
-	var out Channel
-	if err := c.store.Channel().Delete(ctx, &out, orm.Where("id=?", id)); err != nil {
+	out, err := c.deleteChannel(ctx, id, false)
+	if err != nil {
 		return nil, reason.ErrDB.Withf(`Del err[%s]`, err.Error())
 	}
-
-	// 更新设备的通道计数（-1）
-	if out.DID != "" {
-		c.adjustChannelCount(ctx, out.DID, false)
-	}
-	return &out, nil
+	return out, nil
 }
 
 func (c *Core) editByID(ctx context.Context, id string, apply func(*Channel)) (*Channel, error) {

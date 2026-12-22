@@ -8,6 +8,7 @@ const DefaultMediaServerID = "local"
 
 // MediaServer domain model
 type MediaServer struct {
+	PublishSettings   `gorm:"embedded"`
 	Disabled          bool             `gorm:"column:disabled;notNull;default:FALSE" json:"disabled"`
 	ID                string           `gorm:"primaryKey" json:"id"`
 	IP                string           `gorm:"column:ip;notNull;default:''" json:"ip"`

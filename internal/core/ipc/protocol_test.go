@@ -829,9 +829,9 @@ func TestGBRecoveryBeyondMaximumPage(t *testing.T) {
 	// 前一万条均为非国标设备，国标设备和它的最后一条通道都落在第二批。
 	for _, stmt := range []string{
 		`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<10000)
-		 INSERT INTO devices(id,device_id,type) SELECT printf('A%05d',n),printf('R%05d',n),'RTSP' FROM seq`,
-		`INSERT INTO devices(id,device_id,type,address,transport,channels)
-		 VALUES('ZGB','34020000001110000001','GB28181','127.0.0.1:5061','udp',10001)`,
+		 INSERT INTO devices(id,device_id,type,stream_mode) SELECT printf('A%05d',n),printf('R%05d',n),'RTSP',1 FROM seq`,
+		`INSERT INTO devices(id,device_id,type,address,transport,channels,stream_mode)
+		 VALUES('ZGB','34020000001110000001','GB28181','127.0.0.1:5061','udp',10001,0)`,
 		`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<10001)
 		 INSERT INTO channels(id,device_id,did,channel_id,type)
 		 SELECT printf('C%05d',n),'34020000001110000001','ZGB',printf('3402000000132%07d',n),'GB28181' FROM seq`,

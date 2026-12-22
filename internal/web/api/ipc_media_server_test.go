@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -17,6 +16,8 @@ import (
 	"github.com/icedeng/VisionNexus/internal/core/sms"
 	"github.com/icedeng/VisionNexus/internal/core/sms/store/smsdb"
 	"github.com/ixugo/goddd/domain/uniqueid"
+	"github.com/ixugo/goddd/pkg/orm"
+	"github.com/ixugo/goddd/pkg/web"
 	"gorm.io/gorm"
 )
 
@@ -29,6 +30,21 @@ func (s channelMediaBindingCoordinatorStub) LockChannelMedia(context.Context, *i
 		s.beforeUnlock()
 	}
 	return func() {}, nil
+}
+
+func TestDevicePreviewOrderWithEmptyChannels(t *testing.T) {
+	devices := []*ipc.Device{
+		{ID: "offline"},
+		{ID: "idle", IsOnline: true, Children: []*ipc.Channel{{}}},
+		{ID: "empty", IsOnline: true},
+		{ID: "live", IsOnline: true, Children: []*ipc.Channel{{IsOnline: true}}},
+	}
+	orderDevicePreview(devices)
+	for i, id := range []string{"live", "idle", "empty", "offline"} {
+		if devices[i].ID != id {
+			t.Fatalf("预览第 %d 项为 %s，期望 %s", i, devices[i].ID, id)
+		}
+	}
 }
 
 func TestChannelMediaServerIDUsesTrimmedBindingAndDefault(t *testing.T) {
@@ -129,6 +145,7 @@ func newChannelMediaServerAPI(t *testing.T, channel *ipc.Channel) IPCAPI {
 	smsStore := smsdb.NewDB(db).AutoMigrate(true)
 	for _, server := range []*sms.MediaServer{
 		{ID: "local"},
+		{ID: "edge-loopback", IP: "127.0.0.1"},
 		{ID: "edge-zlm-1", IP: "192.0.2.20", SDPIP: "192.0.2.20"},
 		{ID: "edge-stream-ip", IP: "192.0.2.21", StreamIP: "198.51.100.21", Ports: sms.MediaServerPorts{RTSP: 8554}},
 		{ID: "edge-ipv6", StreamIP: "2001:db8::20", Ports: sms.MediaServerPorts{RTSP: 9554}},
@@ -144,7 +161,7 @@ func newChannelMediaServerAPI(t *testing.T, channel *ipc.Channel) IPCAPI {
 	})
 	return IPCAPI{
 		ipc: ipc.NewCore(ipcStore, uniqueid.Core{}, nil),
-		uc:  &Usecase{SMSAPI: SmsAPI{smsCore: smsCore}},
+		uc:  &Usecase{DB: db, SMSAPI: SmsAPI{smsCore: smsCore}},
 	}
 }
 
@@ -226,31 +243,63 @@ func TestBuildChannelRTSPURLRejectsUnsupportedTypeBeforeMediaLookup(t *testing.T
 	}
 }
 
-func TestMediaServerPublishHostPrefersExplicitStreamAddress(t *testing.T) {
-	tests := []struct {
-		name     string
-		server   *sms.MediaServer
-		fallback string
-		want     string
-	}{
-		{name: "stream IP", server: &sms.MediaServer{StreamIP: "198.51.100.20", IP: "192.0.2.20"}, fallback: "visionnexus.example", want: "198.51.100.20"},
-		{name: "IP fallback", server: &sms.MediaServer{IP: "192.0.2.20"}, fallback: "visionnexus.example", want: "192.0.2.20"},
-		{name: "loopback fallback", server: &sms.MediaServer{StreamIP: "127.0.0.1", IP: "::1"}, fallback: "visionnexus.example", want: "visionnexus.example"},
-		{name: "IPv6", server: &sms.MediaServer{StreamIP: "2001:db8::20"}, fallback: "visionnexus.example", want: "2001:db8::20"},
+func TestRTMPPublishEndpoint(t *testing.T) {
+	cfg := &conf.Bootstrap{LegacyAPI: conf.LegacyAPI{Enabled: true, PublicURL: "https://legacy.example", PublicRTMP: 11935}}
+	cfg.Server.RTMPSecret = "test-only-publish"
+	ch := &ipc.Channel{ID: "a", Type: ipc.TypeRTMP, App: "live", Stream: "test"}
+	node := &sms.MediaServer{ID: "local", PublishSettings: sms.PublishSettings{RTMPPublishHost: "2001:db8::20", RTMPPublishPort: 21935, RTMPSPublishPort: 443}}
+	fillPublishAddresses(ch, node, cfg)
+	if ch.Config.PushTLSAddr != "" || ch.Config.PushAddr != "rtmp://[2001:db8::20]:21935/live/test?sign="+ch.RTMPPublishKey(cfg.Server.RTMPSecret) {
+		t.Fatal("未按节点生成地址或默认开启了 TLS")
 	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			if got := mediaServerPublishHost(test.server, test.fallback); got != test.want {
-				t.Fatalf("mediaServerPublishHost() = %q, want %q", got, test.want)
-			}
-		})
+	node.RTMPSPublishEnabled = true
+	fillPublishAddresses(ch, node, cfg)
+	if ch.Config.PushTLSAddr != "rtmps://[2001:db8::20]:443/live/test?sign="+ch.RTMPPublishKey(cfg.Server.RTMPSecret) {
+		t.Fatal("缺少 TLS 推流地址")
+	}
+	raw, err := ch.Config.Value()
+	if err != nil || strings.Contains(string(raw.([]byte)), "sign=") {
+		t.Fatal("不应持久化推流地址")
+	}
+	node.Disabled = true
+	fillPublishAddresses(ch, node, cfg)
+	if ch.Config.PushAddr != "" || ch.Config.PushTLSAddr != "" || ch.Config.PushNotice == "" {
+		t.Fatal("停用后仍有地址")
 	}
 }
 
-func TestMediaServerPublishHostFormatsIPv6RTMPAddress(t *testing.T) {
-	addr := fmt.Sprintf("rtmp://%s/%s/%s", net.JoinHostPort(mediaServerPublishHost(&sms.MediaServer{StreamIP: "2001:db8::20"}, "visionnexus.example"), "1935"), "live", "camera")
-	if addr != "rtmp://[2001:db8::20]:1935/live/camera" {
-		t.Fatalf("RTMP address = %q, want IPv6 host formatting", addr)
+func TestFillRTMPPushAddrDockerDefault(t *testing.T) {
+	channel := &ipc.Channel{ID: "rtmp_docker_publish", Type: ipc.TypeRTMP, App: "push", Stream: "camera"}
+	api := newChannelMediaServerAPI(t, channel)
+	api.uc.Conf = &conf.Bootstrap{}
+	api.uc.Conf.Server.RTMPSecret = "test-only-publish"
+	if err := api.uc.DB.Model(&sms.MediaServer{}).Where("id = ?", sms.DefaultMediaServerID).Update("ip", "zlm").Error; err != nil {
+		t.Fatal(err)
+	}
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest("GET", "http://127.0.0.1:15123/channels?type=RTMP", nil)
+	out, err := api.findChannel(ctx, &ipc.FindChannelInput{Type: ipc.TypeRTMP, PagerFilter: web.PagerFilter{Page: 1, Size: 50}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := out.(gin.H)["items"].([]*ipc.Channel)
+	if len(items) != 1 {
+		t.Fatalf("expected one RTMP channel, got %d", len(items))
+	}
+	channel = items[0]
+	if channel.Config.PushAddr != "" || channel.Config.PushNotice == "" {
+		t.Fatal("缺少公网配置时不应返回地址")
+	}
+	ctx.Request.Header.Set("X-Forwarded-Host", "video.example:8443, proxy.internal")
+	api.fillRTMPPushAddr(ctx, []*ipc.Channel{channel})
+	if channel.Config.PushAddr != "" {
+		t.Fatal("不能使用转发主机")
+	}
+	channel.Config.IsAuthDisabled = true
+	api.uc.Conf.LegacyAPI = conf.LegacyAPI{Enabled: true, PublicURL: "https://public.example", PublicRTMP: 11935}
+	api.fillRTMPPushAddr(ctx, []*ipc.Channel{channel})
+	if channel.Config.PushAddr != "rtmp://public.example:11935/push/camera" {
+		t.Fatal("expected the configured public endpoint without a signature")
 	}
 }
 
@@ -265,8 +314,68 @@ func TestFillRTMPPushAddrUsesBoundMediaServerHost(t *testing.T) {
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 	ctx.Request = httptest.NewRequest("GET", "http://visionnexus.example/channels", nil)
 	api.fillRTMPPushAddr(ctx, []*ipc.Channel{channel})
-	if channel.Config.PushAddr != "rtmp://198.51.100.21:1935/live/camera" {
+	if channel.Config.PushAddr != "" {
+		t.Fatal("不能将播放地址用作推流地址")
+	}
+	if err := api.uc.DB.Model(&sms.MediaServer{}).Where("id=?", "edge-stream-ip").Updates(map[string]any{"rtmp_publish_host": "edge.example", "rtmp_publish_port": 11935}).Error; err != nil {
+		t.Fatal(err)
+	}
+	api.fillRTMPPushAddr(ctx, []*ipc.Channel{channel})
+	if channel.Config.PushAddr != "rtmp://edge.example:11935/live/camera" {
 		t.Fatalf("push address = %q, want bound media server host", channel.Config.PushAddr)
+	}
+}
+
+func TestLegacyPushListSeparatesNodeHostsAndPaginatesAfterFiltering(t *testing.T) {
+	local := &ipc.Channel{CreatedAt: orm.Now(), ID: "a", Type: ipc.TypeRTMP, App: "live", Stream: "first", Config: ipc.StreamConfig{IsAuthDisabled: true}}
+	api := newChannelMediaServerAPI(t, local)
+	api.uc.Conf = &conf.Bootstrap{LegacyAPI: conf.LegacyAPI{Enabled: true, PublicURL: "https://public.example", PublicRTMP: 11935}}
+	if err := api.uc.DB.Model(&sms.MediaServer{}).Where("id=?", "edge-loopback").Updates(map[string]any{"rtmp_publish_host": "2001:db8::1", "rtmp_publish_port": 1935}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, ch := range []*ipc.Channel{
+		{ID: "b", Type: ipc.TypeRTMP, App: "other", Stream: "second"},
+		{ID: "c", Type: ipc.TypeRTMP, App: "live", Stream: "third", Config: ipc.StreamConfig{MediaServerID: "edge-loopback", IsAuthDisabled: true}},
+	} {
+		ch.CreatedAt = local.CreatedAt
+		if err := api.uc.DB.Create(ch).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		query      string
+		page, size int
+		total      int64
+		want       []string
+	}{
+		{"", 2, 1, 3, []string{"b"}},
+		{"?app=live", 1, 2, 2, []string{"a", "c"}},
+		{"?app=live", 2, 1, 2, []string{"c"}},
+		{"?app=live", 3, 1, 2, nil},
+		{"?status=STOPPED", 3, 1, 3, []string{"c"}},
+		{"?stream=third&media_server_id=edge-loopback", 1, 1, 1, []string{"c"}},
+	} {
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ctx.Request = httptest.NewRequest("GET", "/stream_pushs"+tc.query, nil)
+		ctx.Request.Header.Set("X-Forwarded-Host", "admin.example:15123")
+		out, err := api.legacyList(ctx, &web.PagerFilter{Page: tc.page, Size: tc.size}, ipc.TypeRTMP)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := out.(gin.H)
+		items := result["items"].([]gin.H)
+		if result["total"] != tc.total || len(items) != len(tc.want) {
+			t.Fatalf("query %+v: total=%v, length=%d", tc, result["total"], len(items))
+		}
+		for i, id := range tc.want {
+			if items[i]["id"] != id {
+				t.Fatalf("item %d: got %v, expected %s", i, items[i]["id"], id)
+			}
+			want := map[string]string{"a": "rtmp://public.example:11935/live/first", "c": "rtmp://[2001:db8::1]:1935/live/third"}[id]
+			if got := items[i]["push_addrs"].([]string); want != "" && (len(got) != 1 || got[0] != want) {
+				t.Fatalf("item %s: expected %s", id, want)
+			}
+		}
 	}
 }
 
@@ -401,5 +510,57 @@ func TestONVIFWebhookFollowsChannelBinding(t *testing.T) {
 			}
 			checkPlaying(node != test.owner)
 		}
+	}
+}
+
+func TestRTMPPublishResetRoute(t *testing.T) {
+	ch := &ipc.Channel{ID: "mp7", Type: ipc.TypeRTMP, App: "push", Stream: "warehouse"}
+	api := newChannelMediaServerAPI(t, ch)
+	cfg := &conf.Bootstrap{}
+	cfg.Server.RTMPSecret = "test-only-publish"
+	api.uc.Conf = cfg
+	if err := api.uc.DB.Model(&sms.MediaServer{}).Where("id=?", "local").Updates(map[string]any{"rtmp_publish_host": "publish.example", "rtmp_publish_port": 11935, "rtmps_publish_enabled": true, "rtmps_publish_port": 443}).Error; err != nil {
+		t.Fatal(err)
+	}
+	router := gin.New()
+	registerGB28181(router, api, func(c *gin.Context) {
+		if c.GetHeader("Authorization") != "Bearer test" {
+			c.AbortWithStatus(401)
+		}
+	})
+	reset := func(auth bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "/channels/mp7/rtmp_key/reset", strings.NewReader("{}"))
+		req.Header.Set("Content-Type", "application/json")
+		if auth {
+			req.Header.Set("Authorization", "Bearer test")
+		}
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+	if reset(false).Code != 401 {
+		t.Fatal("重置接口未保护")
+	}
+	resp := reset(true)
+	if resp.Code != 200 || resp.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("重置请求失败", resp.Code)
+	}
+	saved, err := api.ipc.GetChannel(t.Context(), ch.ID)
+	if err != nil || saved.RTMPKeyNonce == "" || strings.Contains(resp.Body.String(), saved.RTMPKeyNonce) || saved.Config.PushAddr != "" {
+		t.Fatal("重置状态有误", err)
+	}
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest("GET", "/stream_pushs", nil)
+	out, err := api.legacyList(ctx, &web.PagerFilter{Page: 1, Size: 10}, ipc.TypeRTMP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := out.(gin.H)["items"].([]gin.H)
+	if len(items) != 1 || items[0]["id"] != ch.ID {
+		t.Fatal("重置后的通道未出现在兼容列表")
+	}
+	list := items[0]["push_addrs"].([]string)
+	if len(list) != 2 || !strings.HasPrefix(list[0], "rtmp://") || !strings.HasPrefix(list[1], "rtmps://") || !strings.Contains(resp.Body.String(), list[0]) || !strings.Contains(resp.Body.String(), list[1]) {
+		t.Fatal("兼容接口与重置后的参数不一致")
 	}
 }

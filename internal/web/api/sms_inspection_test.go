@@ -126,6 +126,12 @@ func TestMediaInspectionRoutesReadOnlyAndNodeScoped(t *testing.T) {
 	if response.Code != 200 || strings.Contains(response.Body.String(), "secret") || !strings.Contains(response.Body.String(), "zlm-test") {
 		t.Fatalf("invalid or credential-bearing node list: %s", response.Body.String())
 	}
+	for _, path := range []string{"/media_servers?key=ZLM&page=1&size=1", "/media_servers?state=offline&page=2&size=1"} {
+		page := request("GET", path, true)
+		if page.Code != 200 || !strings.Contains(page.Body.String(), `"zlm-test"`) || strings.Contains(page.Body.String(), `"lal-test"`) {
+			t.Fatalf("unexpected filtered page %s", path)
+		}
+	}
 	if queries != 3 {
 		t.Fatalf("unexpected upstream calls, read performed writes or invalid inputs reached node: %d", queries)
 	}

@@ -2,6 +2,7 @@ package capture
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -10,7 +11,7 @@ import (
 // Run 有界执行后台抓拍。重启后保留排队任务、标记中断任务，不回补错过的定时拍照。
 func (s *Service) Run(ctx context.Context, run func(context.Context, *Record) error) {
 	for {
-		if err := s.db.WithContext(ctx).Model(&Record{}).Where("state = ?", "running").Updates(map[string]any{"state": "failed", "error": "服务重启，抓拍中断，请重新抓拍"}).Error; err == nil {
+		if err := s.db.WithContext(ctx).Model(&Record{}).Where("state = ?", "running").Updates(map[string]any{"state": "failed", "error": "服务重启，抓拍中断，请重新抓拍", "request_url": ""}).Error; err == nil {
 			break
 		} else {
 			slog.Error("recover capture tasks", "err", err)
@@ -94,21 +95,34 @@ func (s *Service) Run(ctx context.Context, run func(context.Context, *Record) er
 
 func (s *Service) tickSchedules(ctx context.Context) {
 	var rows []Schedule
-	if err := s.db.WithContext(ctx).Where("enabled = ? AND next_run_at <= ?", true, time.Now()).Order("next_run_at").Limit(50).Find(&rows).Error; err != nil {
+	if err := s.db.WithContext(ctx).Where("enabled = ? AND next_run_at <= ?", true, time.Now()).
+		Where("interval_seconds BETWEEN ? AND ?", minIntervalSeconds, maxIntervalSeconds).
+		Order("next_run_at, channel_id").Limit(50).Find(&rows).Error; err != nil {
 		slog.Warn("load capture schedules", "err", err)
 		return
 	}
 	for _, row := range rows {
-		if row.IntervalSeconds < 10 {
-			continue
-		}
-		next := time.Now().Add(time.Duration(row.IntervalSeconds) * time.Second)
-		claim := s.db.WithContext(ctx).Model(&Schedule{}).Where("channel_id = ? AND enabled = ? AND next_run_at = ?", row.ChannelID, true, row.NextRunAt).Update("next_run_at", next)
-		if claim.Error != nil || claim.RowsAffected != 1 {
-			continue
-		}
-		if _, err := s.Enqueue(ctx, row.ChannelID, "schedule"); err != nil {
-			s.db.WithContext(ctx).Model(&Schedule{}).Where("channel_id = ?", row.ChannelID).Update("last_error", err.Error())
+		if err := s.dispatchSchedule(ctx, row); err != nil {
+			slog.Warn("dispatch capture schedule", "channel_id", row.ChannelID, "err", err)
 		}
 	}
+}
+
+func (s *Service) dispatchSchedule(ctx context.Context, row Schedule) error {
+	// 与计划编辑和通道删除互斥，避免计划已停用后才插入排队任务。
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	db := s.db.WithContext(ctx)
+	next := time.Now().Add(time.Duration(row.IntervalSeconds) * time.Second)
+	claim := db.Model(&Schedule{}).
+		Where("channel_id = ? AND enabled = ? AND next_run_at = ? AND interval_seconds = ?", row.ChannelID, true, row.NextRunAt, row.IntervalSeconds).
+		Update("next_run_at", next)
+	if claim.Error != nil || claim.RowsAffected != 1 {
+		return claim.Error
+	}
+	if _, err := s.enqueueLocked(ctx, row.ChannelID, "schedule", ""); err != nil {
+		saveErr := db.Model(&Schedule{}).Where("channel_id = ?", row.ChannelID).Update("last_error", err.Error()).Error
+		return errors.Join(err, saveErr)
+	}
+	return nil
 }

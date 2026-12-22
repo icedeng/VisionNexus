@@ -146,6 +146,11 @@ func (g Adapter) GetDeviceByDeviceID(gbDeviceID string) (*Device, error) {
 
 // GetDeviceByDeviceIDContext 查询设备，不存在时自动建档，并允许调用方取消数据库操作。
 func (g Adapter) GetDeviceByDeviceIDContext(ctx context.Context, gbDeviceID string) (*Device, error) {
+	return g.GetOrCreateGBDevice(ctx, gbDeviceID, DefaultGBStreamMode)
+}
+
+// GetOrCreateGBDevice 仅在首次创建时采用协商后的默认模式，重读已有档案时保留原配置。
+func (g Adapter) GetOrCreateGBDevice(ctx context.Context, gbDeviceID string, defaultMode int8) (*Device, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -155,6 +160,7 @@ func (g Adapter) GetDeviceByDeviceIDContext(ctx context.Context, gbDeviceID stri
 	err := store.Get(ctx, dev, byCode)
 	if orm.IsErrRecordNotFound(err) {
 		dev.init(g.uni.UniqueID(bz.IDPrefixGB), gbDeviceID)
+		dev.StreamMode = defaultMode
 		err = store.Create(ctx, dev)
 		if orm.IsDuplicatedKey(err) {
 			// 并发首次注册只重读一次。用空模型，避免把本次申请的主键带入查询。
