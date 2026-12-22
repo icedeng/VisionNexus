@@ -7,13 +7,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"syscall"
 	"time"
 
 	"github.com/icedeng/VisionNexus/internal/notify"
 	"github.com/ixugo/goddd/pkg/orm"
 	"github.com/ixugo/goddd/pkg/system"
 	"github.com/ixugo/goddd/pkg/web"
+	"github.com/shirou/gopsutil/v4/disk"
 	"gorm.io/gorm"
 )
 
@@ -277,7 +277,7 @@ func (c Core) removeBatchFiles(ctx context.Context, rows []*Recording) removalBa
 			slog.Warn("无法解析所属节点录像文件，保留记录", "path", row.Path, "err", err)
 		} else {
 			detail.Path = path
-			removed, removeErr := c.removeRecordingFile(ctx, row)
+			removed, removeErr := removeRecordingFile(path, row)
 			switch {
 			case removeErr != nil:
 				detail.Status = "failed"
@@ -356,16 +356,15 @@ func (c Core) batchDeleteRecordings(ctx context.Context, reason string, conditio
 
 // getDiskUsage 获取指定路径所在磁盘的使用率（百分比）
 func getDiskUsage(path string) (float64, error) {
-	var fs syscall.Statfs_t
-	if err := syscall.Statfs(path, &fs); err != nil {
+	fs, err := disk.Usage(path)
+	if err != nil {
 		return 0, err
 	}
-	block := uint64(fs.Bsize)
-	capacity := fs.Blocks * block
-	if capacity == 0 {
+	if fs.Total == 0 || fs.Free >= fs.Total {
 		return 0, nil
 	}
-	return float64(capacity-fs.Bavail*block) / float64(capacity) * 100, nil
+	// 保持原阈值口径，文件系统预留块不计入可用空间。
+	return float64(fs.Total-fs.Free) / float64(fs.Total) * 100, nil
 }
 
 // 后序遍历，只删除已确认为空的子目录，不跟随符号链接，不删除存储根。

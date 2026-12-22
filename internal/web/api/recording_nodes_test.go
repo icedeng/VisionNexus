@@ -63,7 +63,8 @@ func TestRecordingNodeWebhookPlaybackAndDeletion(t *testing.T) {
 			c.AbortWithStatus(401)
 		}
 	})
-	body, _ := json.Marshal(onRecordMP4Input{MediaServerID: "edge", App: "rtp", Stream: "ch1", FilePath: "/nodes/edge/video.mp4", FileSize: 10, StartTime: time.Now().Unix(), TimeLen: 10, Vhost: recording.DefaultVhost})
+	midnight := time.Date(2027, 1, 1, 0, 0, 0, 0, time.Local)
+	body, _ := json.Marshal(onRecordMP4Input{MediaServerID: "edge", App: "rtp", Stream: "ch1", FilePath: "/nodes/edge/video.mp4", FileSize: 10, StartTime: midnight.Unix() - 5, TimeLen: 10, Vhost: recording.DefaultVhost})
 	for range 2 {
 		req := httptest.NewRequest("POST", "/webhook/on_record_mp4?media_server_id=edge&secret=edge-secret", strings.NewReader(string(body)))
 		req.Header.Set("Content-Type", "application/json")
@@ -95,7 +96,24 @@ func TestRecordingNodeWebhookPlaybackAndDeletion(t *testing.T) {
 		router.ServeHTTP(res, req)
 		return res
 	}
-	fileURL := fmt.Sprintf("/recordings/%d/file", rec.ID)
+	// 次日列表与详情保留旧时间字段，同时给出原始文件的毫秒时间戳。
+	listURL := fmt.Sprintf("/recordings?cid=ch1&start_ms=%d&end_ms=%d", midnight.UnixMilli(), midnight.Add(time.Hour).UnixMilli())
+	detailURL := fmt.Sprintf("/recordings/%d", rec.ID)
+	var page SwaggerRecordingsResponse
+	var detail recordingItem
+	if res := request("GET", listURL, "", true); res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &page) != nil || page.Total != 1 || len(page.Items) != 1 {
+		t.Fatal("跨日列表漏查", res.Body.String())
+	}
+	if res := request("GET", detailURL, "", true); res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &detail) != nil {
+		t.Fatal("录像详情读取失败", res.Body.String())
+	}
+	for _, item := range []recordingItem{page.Items[0], detail} {
+		if item.Recording == nil || item.ID != rec.ID || item.StartMs != rec.StartedAt.UnixMilli() || item.EndMs != rec.EndedAt.UnixMilli() ||
+			item.StartedAt.IsZero() || item.EndedAt.IsZero() {
+			t.Fatalf("跨日录像时间字段不一致: %+v", item)
+		}
+	}
+	fileURL := detailURL + "/file"
 	if res := request("GET", fileURL, "", false); res.Code != 401 {
 		t.Fatal("文件路由缺少鉴权", res.Code)
 	}
@@ -107,6 +125,21 @@ func TestRecordingNodeWebhookPlaybackAndDeletion(t *testing.T) {
 	}
 	if err := os.WriteFile(filepath.Join(edge, recording.StorageMarker), []byte("edge"), 0600); err != nil {
 		t.Fatal(err)
+	}
+	if res := request("GET", fileURL, "", true); res.Code != 404 {
+		t.Fatal("挂载正常时缺失文件应返回 404", res.Code)
+	}
+	if err := os.WriteFile(filepath.Join(edge, "video.mp4"), []byte("replacement"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if res := request("GET", fileURL, "", true); res.Code != 503 {
+		t.Fatal("读取了与索引大小不匹配的文件", res.Code)
+	}
+	if _, err := core.DeleteRecording(t.Context(), rec.ID); err == nil {
+		t.Fatal("误删与索引不匹配的文件")
+	}
+	if b, err := os.ReadFile(filepath.Join(edge, "video.mp4")); err != nil || string(b) != "replacement" {
+		t.Fatal("大小不符时未保留文件", err)
 	}
 	if err := os.WriteFile(filepath.Join(edge, "video.mp4"), []byte("edge-file!"), 0600); err != nil {
 		t.Fatal(err)

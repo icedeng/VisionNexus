@@ -147,7 +147,12 @@ func (c Core) ResolveRecordingPath(ctx context.Context, rec *Recording) (string,
 	if storage.Mount == "" {
 		return "", fmt.Errorf("请配置媒体节点 %s 的平台录像挂载目录", rec.MediaServerID)
 	}
-	if rec.MediaServerID != LocalNode {
+	if rec.MediaServerID == LocalNode {
+		// 根目录失联时不能将目录内所有文件误判为已删除。
+		if info, err := os.Stat(storage.Mount); err != nil || !info.IsDir() {
+			return "", fmt.Errorf("本地录像存储目录不可用")
+		}
+	} else {
 		// 标记由运维在原存储创建，不能由平台自动创建；避免共享挂载掉线后落到空本地目录。
 		marker, err := os.ReadFile(filepath.Join(storage.Mount, StorageMarker))
 		if err != nil || strings.TrimSpace(string(marker)) != rec.MediaServerID {
@@ -165,20 +170,41 @@ func (c Core) ResolveRecordingPath(ctx context.Context, rec *Recording) (string,
 	return resolver.ResolvePath(rec.Path)
 }
 
-func (c Core) removeRecordingFile(ctx context.Context, rec *Recording) (bool, error) {
+// RecordingFile 供回放、下载使用，与删除共用文件核对规则。
+func (c Core) RecordingFile(ctx context.Context, rec *Recording) (string, error) {
 	full, err := c.ResolveRecordingPath(ctx, rec)
 	if err != nil {
-		return false, err
+		return "", err
 	}
+	if err := checkRecordingFile(full, rec); err != nil {
+		return "", err
+	}
+	return full, nil
+}
+
+func checkRecordingFile(full string, rec *Recording) error {
 	info, err := os.Stat(full)
-	if os.IsNotExist(err) && rec.MediaServerID != "" {
-		return false, nil
+	if os.IsNotExist(err) {
+		return os.ErrNotExist
 	}
 	if err != nil {
-		return false, err
+		return fmt.Errorf("录像文件暂不可用")
 	}
 	if !info.Mode().IsRegular() {
-		return false, fmt.Errorf("拒绝删除非普通录像文件")
+		return fmt.Errorf("录像路径不是普通文件")
+	}
+	if rec.Size > 0 && info.Size() != rec.Size {
+		return fmt.Errorf("录像文件大小与索引不一致，请核对存储")
+	}
+	return nil
+}
+
+func removeRecordingFile(full string, rec *Recording) (bool, error) {
+	if err := checkRecordingFile(full, rec); err != nil {
+		if os.IsNotExist(err) && rec.MediaServerID != "" {
+			return false, nil
+		}
+		return false, err
 	}
 	if err := os.Remove(full); err != nil {
 		return false, err

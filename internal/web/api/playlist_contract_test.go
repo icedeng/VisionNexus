@@ -24,9 +24,9 @@ func TestHistoricalPlaylistContract(t *testing.T) {
 	if records[0].ID != 1 || strings.Contains(text, "example.invalid") || strings.Count(text, "#EXT-X-DISCONTINUITY") != 2 || !strings.Contains(text, "#EXT-X-ENDLIST") || !strings.Contains(text, "#EXT-X-PLAYLIST-TYPE:VOD") {
 		t.Fatal(text)
 	}
-	for _, id := range []string{"2", "3", "1"} {
-		_, rest, ok := strings.Cut(text, "/recordings/"+id+"/file?token=a%2Bb+%26")
-		if !ok {
+	for index, id := range []string{"2", "3", "1"} {
+		prefix, rest, ok := strings.Cut(text, "/recordings/"+id+"/file?token=a%2Bb+%26")
+		if !ok || strings.Count(prefix, "#EXT-X-DISCONTINUITY") != min(index, 1) {
 			t.Fatal(text)
 		}
 		text = rest
