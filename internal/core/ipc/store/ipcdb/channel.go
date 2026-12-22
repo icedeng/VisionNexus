@@ -24,11 +24,11 @@ func (d Channel) Update(ctx context.Context, row *ipc.Channel, apply func(*ipc.C
 // BatchEdit implements ipc.ChannelStorer.
 func (d Channel) BatchEdit(ctx context.Context, column string, value any, args ...orm.QueryOption) error {
 	if len(args) == 0 {
-		panic("没有查询条件")
+		return gorm.ErrMissingWhereClause
 	}
 	db := dbstore.Handle(d.channelRows).WithContext(ctx).Model(new(ipc.Channel))
 	for _, fn := range args {
-		fn(db)
+		db = fn(db)
 	}
 	return db.UpdateColumn(column, value).Error
 }

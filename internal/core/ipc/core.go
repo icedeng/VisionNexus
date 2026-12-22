@@ -2,9 +2,6 @@
 package ipc
 
 import (
-	"maps"
-	"slices"
-
 	"github.com/ixugo/goddd/domain/uniqueid"
 )
 
@@ -40,9 +37,4 @@ func NewCore(store Storer, uni uniqueid.Core, protocols map[string]Protocoler) C
 
 func (c Core) GetProtocol(atype string) Protocoler {
 	return c.protocols[atype]
-}
-
-// getProtocolKeys 获取所有可用的协议类型键名（用于调试）
-func (c Core) getProtocolKeys() []string {
-	return slices.AppendSeq(make([]string, 0, len(c.protocols)), maps.Keys(c.protocols))
 }

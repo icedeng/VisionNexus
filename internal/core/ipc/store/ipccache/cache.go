@@ -106,6 +106,16 @@ func (c *Cache) LoadDeviceToMemoryContext(ctx context.Context, conn sip.Connecti
 		if deviceType := strings.TrimSpace(d.Type); deviceType != "" && !strings.EqualFold(deviceType, ipc.TypeGB28181) {
 			continue
 		}
+		if gbs.NeedsRTPModeRepair(d) {
+			var repaired ipc.Device
+			if err := c.Device().Update(ctx, &repaired, func(current *ipc.Device) error {
+				gbs.ApplyGBVersionProfile(current)
+				return nil
+			}, orm.Where("id = ?", d.ID)); err != nil {
+				return fmt.Errorf("修复国标设备 %s 收流模式失败: %w", d.DeviceID, err)
+			}
+			d = &repaired
+		}
 		// 媒体会话不跨进程恢复；无论 UDP/TCP/TLS，启动时都不能保留旧进程的播放中标记。
 		if err := c.Storer.Channel().BatchEdit(ctx, "is_playing", false, orm.Where("device_id = ?", d.GetGB28181DeviceID())); err != nil {
 			return fmt.Errorf("clear restored GB28181 channel playing state for %s: %w", d.GetGB28181DeviceID(), err)

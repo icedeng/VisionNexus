@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 
+	"github.com/ixugo/goddd/pkg/orm"
 	"github.com/ixugo/goddd/pkg/reason"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -33,9 +34,21 @@ func (c Core) CreateLegacyStream(ctx context.Context, ch *Channel) error {
 	})
 }
 func (c Core) DeleteStream(ctx context.Context, id string) (*Channel, error) {
+	return c.deleteChannel(ctx, id, true)
+}
+
+// 兼容接口严格校验协议与父设备计数，普通接口允许重复删除和清理历史孤立通道。
+func (c Core) deleteChannel(ctx context.Context, id string, strictStream bool) (*Channel, error) {
 	var ch Channel
 	err := c.store.Channel().Session(ctx, func(tx *gorm.DB) error {
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND type IN ?", id, []string{TypeRTSP, TypeRTMP}).Take(&ch).Error; err != nil {
+		query := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=?", id)
+		if strictStream {
+			query = query.Where("type IN ?", []string{TypeRTSP, TypeRTMP})
+		}
+		if err := query.Take(&ch).Error; err != nil {
+			if !strictStream && orm.IsErrRecordNotFound(err) {
+				return nil
+			}
 			return err
 		}
 		if err := tx.Delete(&ch).Error; err != nil {
@@ -44,7 +57,11 @@ func (c Core) DeleteStream(ctx context.Context, id string) (*Channel, error) {
 		if ch.DID == "" {
 			return nil
 		}
-		r := tx.Model(&Device{}).Where("id=? AND channels>0", ch.DID).UpdateColumn("channels", gorm.Expr("channels-1"))
+		parent := tx.Model(&Device{}).Where("id=? AND channels>0", ch.DID)
+		if !strictStream {
+			return parent.Update("channels", gorm.Expr("channels-1")).Error
+		}
+		r := parent.UpdateColumn("channels", gorm.Expr("channels-1"))
 		if r.Error != nil {
 			return r.Error
 		}

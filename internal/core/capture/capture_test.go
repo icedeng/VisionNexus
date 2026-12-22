@@ -224,6 +224,24 @@ func TestQueueDeduplicationAndTerminalStateRejectsUpload(t *testing.T) {
 	}
 }
 
+func TestSchedulesInvalidIntervalsDoNotBlockDueTasks(t *testing.T) {
+	s := testService(t)
+	due := time.Now().Add(-time.Hour)
+	var rows []Schedule
+	for i := range 50 {
+		rows = append(rows, Schedule{ChannelID: fmt.Sprintf("bad-%d", i), Enabled: true, IntervalSeconds: 1, NextRunAt: due})
+	}
+	rows = append(rows, Schedule{ChannelID: "valid", Enabled: true, IntervalSeconds: 10, NextRunAt: due.Add(time.Minute)})
+	if err := s.db.Create(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	s.tickSchedules(t.Context())
+	tasks, total, err := s.List(t.Context(), "", 1, 100)
+	if err != nil || total != 1 || len(tasks) != 1 || tasks[0].ChannelID != "valid" {
+		t.Fatalf("无效计划阻塞了正常调度，total=%d err=%v", total, err)
+	}
+}
+
 func TestSchedulesPersistClaimOnceAndDisableOnRemoval(t *testing.T) {
 	s := testService(t)
 	due := time.Now().Add(-24 * time.Hour)
@@ -241,12 +259,15 @@ func TestSchedulesPersistClaimOnceAndDisableOnRemoval(t *testing.T) {
 	if err != nil || time.Until(plan.NextRunAt) < 8*time.Second {
 		t.Fatal("下次时间未按当前时间计算", plan, err)
 	}
+	if err := s.db.Model(&rows[0]).Update("request_url", "rtsp://example.test/camera").Error; err != nil {
+		t.Fatal(err)
+	}
 	if err := s.DisableSchedules(t.Context(), []string{"ch"}); err != nil {
 		t.Fatal(err)
 	}
 	plan, _ = s.GetSchedule(t.Context(), "ch")
 	row, _ := s.Get(t.Context(), rows[0].ID)
-	if plan.Enabled || row.State != "failed" {
+	if plan.Enabled || row.State != "failed" || row.RequestURL != "" {
 		t.Fatal("删除通道未停计划与排队任务")
 	}
 }
@@ -254,6 +275,9 @@ func TestSchedulesPersistClaimOnceAndDisableOnRemoval(t *testing.T) {
 func TestWorkerRestartRecoversQueueAndShutdownCancelsWork(t *testing.T) {
 	s := testService(t)
 	interrupted := running(t, s, "old")
+	if err := s.db.Model(interrupted).Update("request_url", "rtsp://example.test/camera").Error; err != nil {
+		t.Fatal(err)
+	}
 	queued, err := s.Enqueue(t.Context(), "new", "manual")
 	if err != nil {
 		t.Fatal(err)
@@ -288,7 +312,7 @@ func TestWorkerRestartRecoversQueueAndShutdownCancelsWork(t *testing.T) {
 	}
 	old, _ := s.Get(t.Context(), interrupted.ID)
 	stopped, _ := s.Get(t.Context(), queued.ID)
-	if old.State != "failed" || stopped.State != "failed" || calls.Load() != 1 {
+	if old.State != "failed" || old.RequestURL != "" || stopped.State != "failed" || calls.Load() != 1 {
 		t.Fatal("重启恢复/退出状态错误", old, stopped, calls.Load())
 	}
 }

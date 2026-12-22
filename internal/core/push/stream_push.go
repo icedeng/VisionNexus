@@ -2,12 +2,13 @@ package push
 
 import (
 	"context"
-	"fmt"
+	"crypto/hmac"
+	"errors"
 	"log/slog"
 
 	"github.com/icedeng/VisionNexus/internal/core/bz"
+	"github.com/icedeng/VisionNexus/internal/core/ipc"
 	"github.com/icedeng/VisionNexus/internal/core/records"
-	"github.com/ixugo/goddd/pkg/hook"
 	"github.com/ixugo/goddd/pkg/orm"
 	"github.com/ixugo/goddd/pkg/reason"
 )
@@ -55,6 +56,11 @@ func (c Core) DeleteStreamPush(ctx context.Context, id string) (*StreamPush, err
 	return records.Remove(ctx, c.store.StreamPush(), id)
 }
 
+// PublishChannel 将旧推流表的记录投影为通道，沿用同一地址和签名规则。
+func (p *StreamPush) PublishChannel() *ipc.Channel {
+	return &ipc.Channel{ID: p.ID, Type: ipc.TypeRTMP, App: p.App, Stream: p.Stream, Config: ipc.StreamConfig{MediaServerID: p.MediaServerID, IsAuthDisabled: p.IsAuthDisabled}}
+}
+
 type PublishInput struct {
 	App           string
 	Stream        string
@@ -69,9 +75,9 @@ func (c Core) Publish(ctx context.Context, in PublishInput) error {
 	if err != nil {
 		return err
 	}
-	if !current.IsAuthDisabled && hook.MD5(in.Session+in.Secret) != in.Sign {
+	if key := current.PublishChannel().RTMPPublishKey(in.Secret); !current.IsAuthDisabled && (key == "" || !hmac.Equal([]byte(key), []byte(in.Sign))) {
 		slog.InfoContext(ctx, "推流鉴权失败")
-		return fmt.Errorf("Unauthorized, rtmp secret error, got[%s]", in.Sign)
+		return errors.New("Unauthorized, rtmp secret error")
 	}
 	return c.store.StreamPush().Update(ctx, new(StreamPush), func(row *StreamPush) {
 		row.MediaServerID, row.Session = in.MediaServerID, in.Session
@@ -98,5 +104,5 @@ func (c Core) OnPlay(ctx context.Context, in OnPlayInput) error {
 		return nil
 	}
 	slog.InfoContext(ctx, "拉流鉴权失败")
-	return fmt.Errorf("Unauthorized, session error, got[%s]", in.Session)
+	return errors.New("Unauthorized, session error")
 }

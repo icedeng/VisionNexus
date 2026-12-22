@@ -119,7 +119,19 @@ func TestMediaServerManagementLifecycle(t *testing.T) {
 			t.Fatalf("unprotected route: %s", action.path)
 		}
 	}
+	body["rtmp_publish_port"] = 11935
+	for _, host := range []string{"zlm", "127.0.0.1", "::1", "0.0.0.0", "rtmp://example.org", "example.org:443"} {
+		body["rtmp_publish_host"] = host
+		mustFail("POST", "/media_servers", body)
+	}
+	body["rtmp_publish_host"] = "publish.example"
+	body["rtmps_publish_enabled"] = true
+	mustFail("POST", "/media_servers", body)
+	body["rtmps_publish_port"] = 443
 	mustOK("POST", "/media_servers", body)
+	for _, field := range []string{"rtmp_publish_host", "rtmp_publish_port", "rtmps_publish_enabled", "rtmps_publish_port"} {
+		delete(body, field)
+	}
 	if !core.IsOnline("edge-1") {
 		t.Fatal("created node was not connected")
 	}
@@ -138,6 +150,12 @@ func TestMediaServerManagementLifecycle(t *testing.T) {
 	body["secret"] = ""
 	mustOK("PUT", "/media_servers/edge-1", body)
 	saved, _ := core.GetMediaServer(t.Context(), "edge-1")
+	if saved.RTMPPublishHost != "publish.example" || saved.RTMPPublishPort != 11935 || !saved.RTMPSPublishEnabled || saved.RTMPSPublishPort != 443 {
+		t.Fatal("编辑或重连丢失对外推流配置")
+	}
+	if !strings.Contains(mustOK("GET", "/media_servers/edge-1", nil).Body.String(), `"rtmps_publish_port":443`) {
+		t.Fatal("详情未返回 TLS 端口")
+	}
 	if saved.Secret != "node-secret" {
 		t.Fatal("empty edit erased secret")
 	}
@@ -175,6 +193,8 @@ func TestMediaServerManagementLifecycle(t *testing.T) {
 	core2 := sms.NewCore(store)
 	restartCfg := conf.DefaultConfig()
 	restartCfg.Media.Secret = "global-secret"
+	restartCfg.Media.RTMPPublishHost = "default.example"
+	restartCfg.Media.RTMPPublishPort = 21935
 	if err := db.Model(&sms.MediaServer{}).Where("id = ?", "local").Update("disabled", true).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -182,6 +202,10 @@ func TestMediaServerManagementLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	core2.Close()
+	local, err := core.GetMediaServer(t.Context(), "local")
+	if err != nil || local.RTMPPublishHost != "default.example" || local.RTMPPublishPort != 21935 || local.RTMPSPublishEnabled {
+		t.Fatal("默认节点未同步推流配置", err)
+	}
 	if setups.Load() != before {
 		t.Fatal("restart reconnected disabled node")
 	}

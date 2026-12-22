@@ -47,12 +47,19 @@ func TestSecureRuntimeSecretsEnvironmentOverride(t *testing.T) {
 	t.Setenv(envMediaHTTPPort, "80")
 	t.Setenv(envMediaWebhook, "visionnexus")
 	t.Setenv(envMediaSDPIP, "192.0.2.10")
+	t.Setenv("VISIONNEXUS_RTMP_PUBLISH_HOST", "publish.example")
+	t.Setenv("VISIONNEXUS_RTMP_PUBLISH_PORT", "11935")
+	t.Setenv("VISIONNEXUS_RTMPS_PUBLISH_ENABLED", "true")
+	t.Setenv("VISIONNEXUS_RTMPS_PUBLISH_PORT", "443")
 	cfg := DefaultConfig()
 	if err := SecureRuntimeSecrets(&cfg); err != nil {
 		t.Fatalf("SecureRuntimeSecrets() error = %v", err)
 	}
 	if cfg.Server.Password != "" || !VerifyAdminPassword(cfg.Server.PasswordHash, "environment-password") || cfg.Server.HTTP.JwtSecret != "environment-jwt" {
 		t.Fatalf("environment overrides not applied")
+	}
+	if cfg.Media.RTMPPublishHost != "publish.example" || cfg.Media.RTMPPublishPort != 11935 || !cfg.Media.RTMPSPublishEnabled || cfg.Media.RTMPSPublishPort != 443 {
+		t.Fatal("未应用推流环境变量")
 	}
 	if cfg.Media.IP != "zlm" || cfg.Media.HTTPPort != 80 || cfg.Media.WebHookIP != "visionnexus" || cfg.Media.SDPIP != "192.0.2.10" {
 		t.Fatalf("media environment overrides not applied: %+v", cfg.Media)

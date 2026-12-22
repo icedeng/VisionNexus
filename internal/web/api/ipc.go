@@ -25,6 +25,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	agcore "github.com/icedeng/VisionNexus/extensions/accessgateway/platform/core"
 	"github.com/icedeng/VisionNexus/internal/adapter/onvifadapter"
 	"github.com/icedeng/VisionNexus/internal/core/bz"
 	"github.com/icedeng/VisionNexus/internal/core/capture"
@@ -35,10 +36,8 @@ import (
 	"github.com/icedeng/VisionNexus/pkg/gbs/annexg/gormstore"
 	"github.com/icedeng/VisionNexus/pkg/thumbnail"
 	"github.com/icedeng/VisionNexus/pkg/zlm"
-	"github.com/ixugo/goddd/pkg/hook"
 	"github.com/ixugo/goddd/pkg/reason"
 	"github.com/ixugo/goddd/pkg/web"
-	"golang.org/x/sync/singleflight"
 	"gorm.io/gorm"
 )
 
@@ -132,10 +131,9 @@ type snapshotCoordinator struct {
 	active  int
 	changed chan struct{}
 	tasks   map[string]*snapshotTask
-	// generations 使删除与刚进入 singleflight、尚未来得及登记的任务也能串行收敛。
+	// generations 使删除与尚未来得及登记的任务也能串行收敛。
 	generations map[string]uint64
 	blocked     map[string]struct{}
-	group       singleflight.Group
 }
 
 type snapshotTask struct {
@@ -216,7 +214,6 @@ func (c *snapshotCoordinator) cancelTasks(channelIDs []string) {
 			tasks = append(tasks, task)
 			delete(c.tasks, channelID)
 		}
-		c.group.Forget(channelID)
 	}
 	c.mu.Unlock()
 	for _, task := range tasks {
@@ -370,11 +367,12 @@ func registerGB28181(g gin.IRouter, api IPCAPI, handler ...gin.HandlerFunc) {
 		group.PUT("/:id", web.WrapH(api.editChannel))                         // 修改通道（所有协议）
 		group.PUT("/:id/media_server", web.WrapH(api.editChannelMediaServer)) // 绑定媒体节点（GB28181）
 		group.DELETE("/:id", web.WrapH(api.delChannel))                       // 删除通道（RTMP/RTSP）
-		group.POST("/:id/play", web.WrapH(api.play))                          // 播放（所有协议）
-		group.POST("/:id/records/query", web.WrapH(api.queryRecords))         // 录像目录查询（GB28181）
-		group.POST("/:id/ptz", web.WrapH(api.ptzControl))                     // 云台控制（GB28181/ONVIF）
-		group.POST("/:id/ptz_probe", web.WrapH(api.ptzProbe))                 // 云台能力探测（GB28181/ONVIF）
-		group.POST("/:id/upgrade", web.WrapH(api.upgradeDevice))              // 设备升级（GB28181-2022）
+		group.POST("/:id/rtmp_key/reset", web.WrapH(api.resetRTMPKey))
+		group.POST("/:id/play", web.WrapH(api.play))                  // 播放（所有协议）
+		group.POST("/:id/records/query", web.WrapH(api.queryRecords)) // 录像目录查询（GB28181）
+		group.POST("/:id/ptz", web.WrapH(api.ptzControl))             // 云台控制（GB28181/ONVIF）
+		group.POST("/:id/ptz_probe", web.WrapH(api.ptzProbe))         // 云台能力探测（GB28181/ONVIF）
+		group.POST("/:id/upgrade", web.WrapH(api.upgradeDevice))      // 设备升级（GB28181-2022）
 		group.GET("/:id/upgrade/:session_id", web.WrapH(api.upgradeDeviceState))
 		group.POST("/:id/history/start", web.WrapH(api.startHistory)) // 历史回放/下载开始（GB28181）
 		group.POST("/:id/history/stop", web.WrapH(api.stopHistory))   // 历史回放/下载停止（GB28181）
@@ -449,7 +447,7 @@ type deviceHistoryInput struct {
 
 func (a IPCAPI) deviceHistory(c *gin.Context, in *deviceHistoryInput) (any, error) {
 	if in.Kind != ipc.DeviceHistoryHeartbeat && in.Kind != ipc.DeviceHistoryRegister {
-		return nil, reason.ErrBadRequest.SetMsg("kind 仅支持 heartbeat 或 register")
+		return nil, reason.ErrBadRequest.WithMsg("kind 仅支持 heartbeat 或 register")
 	}
 	device, err := a.ipc.GetDevice(c.Request.Context(), c.Param("id"))
 	if err != nil {
@@ -507,7 +505,7 @@ func (a IPCAPI) resolveChannelParamID(c *gin.Context) (string, error) {
 	deviceID := strings.TrimSpace(c.Param("device_id"))
 	channelID := strings.TrimSpace(c.Param("channel_id"))
 	if deviceID == "" || channelID == "" {
-		return "", reason.ErrBadRequest.SetMsg("device_id and channel_id are required")
+		return "", reason.ErrBadRequest.WithMsg("device_id and channel_id are required")
 	}
 
 	ch, err := a.ipc.GetChannelByDeviceChannelID(c.Request.Context(), deviceID, channelID)
@@ -515,18 +513,6 @@ func (a IPCAPI) resolveChannelParamID(c *gin.Context) (string, error) {
 		return "", err
 	}
 	return ch.ID, nil
-}
-
-func channelSnapshotPath(c *gin.Context, channelID string) string {
-	deviceID := strings.TrimSpace(c.Param("device_id"))
-	gbChannelID := strings.TrimSpace(c.Param("channel_id"))
-	if strings.HasPrefix(c.FullPath(), "/channels/gb28181/") {
-		return fmt.Sprintf("/channels/gb28181/%s/%s/snapshot", deviceID, gbChannelID)
-	}
-	if deviceID != "" && gbChannelID != "" {
-		return fmt.Sprintf("/gb28181/devices/%s/channels/%s/snapshot", deviceID, gbChannelID)
-	}
-	return fmt.Sprintf("/channels/%s/snapshot", channelID)
 }
 
 // 下面这组 wrapper 仅用于 `/channels/gb28181/{device_id}/{channel_id}` 路由的独立文档，
@@ -893,6 +879,9 @@ func (a IPCAPI) gbSnapshotUpload(c *gin.Context) {
 // @Param page query int false "页码"
 // @Param size query int false "每页数量"
 // @Param key query string false "关键字"
+// @Param type query string false "设备协议"
+// @Param is_online query string false "设备是否在线" Enums(true, false)
+// @Param gateway_id query string false "接入网关 ID，direct 表示直连"
 // @Success 200 {object} SwaggerDevicesResponse
 // @Failure 400 {object} SwaggerErrorResponse
 // @Router /devices [get]
@@ -991,7 +980,7 @@ func (a IPCAPI) editDevice(c *gin.Context, in *ipc.EditDeviceInput) (any, error)
 func (a IPCAPI) addDevice(c *gin.Context, in *ipc.AddDeviceInput) (any, error) {
 	in.Type = strings.ToUpper(in.Type)
 	if !slices.Contains([]string{ipc.TypeGB28181, ipc.TypeOnvif}, in.Type) {
-		return nil, reason.ErrBadRequest.SetMsg("不支持的设备类型")
+		return nil, reason.ErrBadRequest.WithMsg("不支持的设备类型")
 	}
 	return a.ipc.AddDevice(c.Request.Context(), in)
 }
@@ -1108,18 +1097,24 @@ func (a IPCAPI) queryCatalog(c *gin.Context, _ *struct{}) (any, error) {
 
 // FindChannelsForDevice godoc
 // @Summary 查询设备及其通道列表
+// @Description 每台设备最多附带最近创建的 5 个通道，total 为筛选后的设备数。
 // @Tags Device
 // @Security BearerAuth
 // @Produce json
 // @Param page query int false "页码"
 // @Param size query int false "每页数量"
 // @Param key query string false "关键字"
+// @Param type query string false "设备协议"
+// @Param is_online query string false "设备是否在线" Enums(true, false)
 // @Success 200 {object} SwaggerDevicesResponse
 // @Failure 400 {object} SwaggerErrorResponse
 // @Router /devices/channels [get]
 func (a IPCAPI) FindChannelsForDevice(c *gin.Context, in *ipc.FindDeviceInput) (any, error) {
 	ctx := c.Request.Context()
 	items, total, err := a.ipc.FindChannelsForDevice(ctx, in)
+	if err != nil {
+		return nil, err
+	}
 	fillDeviceRecordMode(items)
 
 	// 预览只查本页实际返回的通道，直接回填到原有子列表。
@@ -1134,7 +1129,10 @@ func (a IPCAPI) FindChannelsForDevice(c *gin.Context, in *ipc.FindDeviceInput) (
 				ids = append(ids, child.ID)
 			}
 		}
-		recorded, _ := a.recordingCore.HasRecordings(ctx, ids)
+		recorded, err := a.recordingCore.HasRecordings(ctx, ids)
+		if err != nil {
+			return nil, reason.ErrDB.WithMsg("查询通道录像状态失败")
+		}
 		for _, device := range items {
 			for _, child := range device.Children {
 				child.HasRecording = recorded[child.ID]
@@ -1142,15 +1140,20 @@ func (a IPCAPI) FindChannelsForDevice(c *gin.Context, in *ipc.FindDeviceInput) (
 		}
 	}
 	orderDevicePreview(items)
-	return pageResult(items, total, err)
+	return pageResult(items, total, nil)
 }
 
-// 保留原来的两次稳定排序，缺少首通道时不做跨组比较。
+// 首通道在线优先，其次按设备在线状态排列，同组保留原分页顺序。
 func orderDevicePreview(devices []*ipc.Device) {
-	sort.SliceStable(devices, func(i, j int) bool { return devices[i].IsOnline && !devices[j].IsOnline })
+	hasOnlinePreview := func(d *ipc.Device) bool {
+		return len(d.Children) > 0 && d.Children[0].IsOnline
+	}
 	sort.SliceStable(devices, func(i, j int) bool {
-		left, right := devices[i].Children, devices[j].Children
-		return len(left) != 0 && len(right) != 0 && left[0].IsOnline && !right[0].IsOnline
+		left, right := hasOnlinePreview(devices[i]), hasOnlinePreview(devices[j])
+		if left != right {
+			return left
+		}
+		return devices[i].IsOnline && !devices[j].IsOnline
 	})
 }
 
@@ -1209,8 +1212,13 @@ func fillChannelPTZStatus(ch *ipc.Channel) {
 // @Param page query int false "页码"
 // @Param size query int false "每页数量"
 // @Param did query string false "设备ID"
+// @Param device_id query string false "国标编码，未指定 did 时生效"
 // @Param key query string false "关键字"
 // @Param type query string false "协议类型"
+// @Param is_online query string false "通道是否在线" Enums(true, false)
+// @Param is_playing query string false "通道是否播放中" Enums(true, false)
+// @Param app query string false "应用名"
+// @Param stream query string false "流 ID"
 // @Param include_stream_status query bool false "查询媒体节点实际直播推流状态"
 // @Success 200 {object} SwaggerChannelsResponse
 // @Failure 400 {object} SwaggerErrorResponse
@@ -1233,75 +1241,6 @@ func (a IPCAPI) findChannel(c *gin.Context, in *ipc.FindChannelInput) (any, erro
 	return gin.H{"items": items, "total": total}, nil
 }
 
-// fillRTMPPushAddr 为 RTMP 类型通道填充推流地址
-func (a IPCAPI) fillRTMPPushAddr(c *gin.Context, items []*ipc.Channel) {
-	if a.uc == nil {
-		return
-	}
-	servers := make(map[string]*sms.MediaServer)
-	host := web.GetHost(c.Request)
-	sign := hook.MD5(a.uc.Conf.Server.RTMPSecret)
-
-	for _, item := range items {
-		if item == nil || !item.IsRTMP() {
-			continue
-		}
-		mediaServerID := channelMediaServerID(item)
-		ms, ok := servers[mediaServerID]
-		if !ok {
-			var err error
-			ms, err = a.uc.SMSAPI.smsCore.GetMediaServer(c.Request.Context(), mediaServerID)
-			if err != nil {
-				continue
-			}
-			servers[mediaServerID] = ms
-		}
-		rtmpPort := ms.Ports.RTMP
-		if l := a.uc.Conf.LegacyAPI; l.Enabled && ms.ID == sms.DefaultMediaServerID && l.PublicRTMP > 0 {
-			if u, e := url.Parse(l.PublicURL); e == nil && u.Hostname() != "" {
-				host = u.Hostname()
-			}
-			rtmpPort = l.PublicRTMP
-		}
-		if rtmpPort == 0 {
-			rtmpPort = 1935 // 默认 RTMP 端口
-		}
-		if item.IsRTMP() {
-			publishHost := mediaServerPublishHost(ms, host)
-			item.Config.PushAddr = fmt.Sprintf("rtmp://%s/%s/%s", net.JoinHostPort(publishHost, strconv.Itoa(rtmpPort)), item.App, item.Stream)
-			if !item.Config.IsAuthDisabled {
-				item.Config.PushAddr += "?sign=" + sign
-			}
-		}
-	}
-}
-
-// mediaServerPublishHost 返回客户端向媒体节点推流时应使用的主机地址。
-// StreamIP/IP 是节点级显式地址；两者为空或为回环地址时回退请求 Host，保持旧部署兼容。
-func mediaServerPublishHost(server *sms.MediaServer, fallback string) string {
-	if server != nil {
-		for _, candidate := range []string{server.StreamIP, server.IP} {
-			candidate = strings.TrimSpace(candidate)
-			if candidate == "" || isLoopbackHost(candidate) {
-				continue
-			}
-			return candidate
-		}
-	}
-	return strings.TrimSpace(fallback)
-}
-
-func isLoopbackHost(host string) bool {
-	host = strings.TrimSpace(host)
-	host = strings.TrimPrefix(host, "[")
-	host = strings.TrimSuffix(host, "]")
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
-}
-
 // channelMediaServerID 返回通道绑定的媒体节点；空值沿用默认节点。
 func channelMediaServerID(channel *ipc.Channel) string {
 	if channel == nil {
@@ -1309,11 +1248,6 @@ func channelMediaServerID(channel *ipc.Channel) string {
 	}
 	return sms.ResolveMediaServerID(channel.Config.MediaServerID)
 }
-
-// func (a GB28181API) getChannel(c *gin.Context, _ *struct{}) (any, error) {
-// 	channelID := c.Param("id")
-// 	return a.gb28181Core.GetChannel(c.Request.Context(), channelID)
-// }
 
 // editChannel godoc
 // @Summary 修改通道
@@ -1374,7 +1308,7 @@ func (a IPCAPI) editChannelMediaServer(c *gin.Context, in *editChannelMediaServe
 		return nil, err
 	}
 	if !channel.IsGB28181() {
-		return nil, reason.ErrBadRequest.SetMsg("仅支持绑定 GB28181 通道媒体节点")
+		return nil, reason.ErrBadRequest.WithMsg("仅支持绑定 GB28181 通道媒体节点")
 	}
 	if a.channelMediaBindingCoordinator != nil {
 		unlock, err := a.channelMediaBindingCoordinator.LockChannelMedia(ctx, channel)
@@ -1389,7 +1323,7 @@ func (a IPCAPI) editChannelMediaServer(c *gin.Context, in *editChannelMediaServe
 	}
 
 	if a.uc == nil {
-		return nil, reason.ErrServer.SetMsg("流媒体服务不可用")
+		return nil, reason.ErrServer.WithMsg("流媒体服务不可用")
 	}
 	unlockNode := a.uc.SMSAPI.smsCore.LockMediaServerAssignment()
 	defer unlockNode()
@@ -1401,12 +1335,12 @@ func (a IPCAPI) editChannelMediaServer(c *gin.Context, in *editChannelMediaServe
 		return channel, nil
 	}
 	if channel.IsPlaying {
-		return nil, reason.ErrBadRequest.SetMsg("通道存在活动媒体会话，请先停止预览、回放、下载或语音会话")
+		return nil, reason.ErrBadRequest.WithMsg("通道存在活动媒体会话，请先停止预览、回放、下载或语音会话")
 	}
 	if node, err := a.uc.SMSAPI.smsCore.GetMediaServer(ctx, mediaServerID); err != nil {
-		return nil, reason.ErrBadRequest.SetMsg("目标媒体节点不存在")
+		return nil, reason.ErrBadRequest.WithMsg("目标媒体节点不存在")
 	} else if node.Disabled {
-		return nil, reason.ErrBadRequest.SetMsg("目标媒体节点已停用")
+		return nil, reason.ErrBadRequest.WithMsg("目标媒体节点已停用")
 	}
 
 	return a.ipc.EditChannelConfig(ctx, channelID, func(config *ipc.StreamConfig) {
@@ -1433,7 +1367,7 @@ func (a IPCAPI) addChannel(c *gin.Context, in *ipc.AddChannelInput) (any, error)
 	}
 	in.Type = strings.ToUpper(in.Type)
 	if !bz.IsStreamType(in.Type) {
-		return nil, reason.ErrBadRequest.SetMsg("仅支持 RTMP/RTSP 类型通道")
+		return nil, reason.ErrBadRequest.WithMsg("仅支持 RTMP/RTSP 类型通道")
 	}
 	unlock, err := a.lockRequestedMediaNode(c.Request.Context(), in.Config.MediaServerID)
 	if err != nil {
@@ -1466,7 +1400,7 @@ func (a IPCAPI) delChannel(c *gin.Context, _ *struct{}) (any, error) {
 
 	// 仅允许删除 RTMP/RTSP 类型通道
 	if !bz.IsStreamID(channelID) {
-		return nil, reason.ErrBadRequest.SetMsg("仅支持删除 RTMP/RTSP 类型通道")
+		return nil, reason.ErrBadRequest.WithMsg("仅支持删除 RTMP/RTSP 类型通道")
 	}
 
 	return a.removeStream(c, channelID, false)
@@ -1529,7 +1463,7 @@ func (a IPCAPI) play(c *gin.Context, _ *struct{}) (*playOutput, error) {
 	case ipc.TypeRTMP:
 		// 从 Channel 获取 RTMP 推流信息
 		if !ch.IsOnline {
-			return nil, reason.ErrNotFound.SetMsg("未推流")
+			return nil, reason.ErrNotFound.WithMsg("未推流")
 		}
 		app = ch.App
 		appStream = ch.Stream
@@ -1551,7 +1485,7 @@ func (a IPCAPI) play(c *gin.Context, _ *struct{}) (*playOutput, error) {
 		app = "live"
 		appStream = channelID
 	default:
-		return nil, reason.ErrNotFound.SetMsg("不支持的播放通道")
+		return nil, reason.ErrNotFound.WithMsg("不支持的播放通道")
 	}
 
 	svr, err := a.uc.SMSAPI.smsCore.GetMediaServer(c.Request.Context(), mediaServerID)
@@ -1559,13 +1493,36 @@ func (a IPCAPI) play(c *gin.Context, _ *struct{}) (*playOutput, error) {
 		return nil, err
 	}
 	if svr.Disabled {
-		return nil, reason.ErrBadRequest.SetMsg("媒体节点已停用")
+		return nil, reason.ErrBadRequest.WithMsg("媒体节点已停用")
 	}
 	if ch.GetType() == ipc.TypeGB28181 && svr.GetSDPIP() == "127.0.0.1" {
-		return nil, reason.ErrUsedLogic.SetMsg("请先配置流媒体 SDP 收流地址")
+		return nil, reason.ErrUsedLogic.WithMsg("请先配置流媒体 SDP 收流地址")
 	}
 	if !a.uc.SMSAPI.smsCore.IsOnline(mediaServerID) {
-		return nil, reason.ErrNotFound.SetMsg("Oops! 流媒体服务离线或IP有误")
+		return nil, reason.ErrNotFound.WithMsg("Oops! 流媒体服务离线或IP有误")
+	}
+	// ZLM 按需回调晚于地址签发，浏览器无法收到回调中的协议或网关错误。
+	if ch.GetType() == ipc.TypeGB28181 && !ch.IsPlaying {
+		device, err := a.ipc.GetDevice(c.Request.Context(), ch.DID)
+		if err != nil {
+			return nil, err
+		}
+		if err := a.uc.SipServer.CheckLiveTransport(c.Request.Context(), device.DeviceID, device.StreamMode); err != nil {
+			var gatewayErr *agcore.Error
+			var modeErr *gbs.RTPModeError
+			switch {
+			case errors.Is(err, gbs.ErrDeviceOffline):
+				return nil, reason.ErrBadRequest.WithMsg("国标设备未注册或绑定已失效，请重新注册后再点播")
+			case errors.As(err, &gatewayErr):
+				return nil, reason.ErrBadRequest.WithMsg("国标点播失败：" + gatewayErr.Message)
+			case gbs.ValidateRTPStreamMode(device.StreamMode) != nil:
+				return nil, reason.ErrBadRequest.Withf("设备收流模式 %d 无效，请编辑设备并重新选择 RTP 模式", device.StreamMode)
+			case errors.As(err, &modeErr):
+				return nil, reason.ErrBadRequest.WithMsg(modeErr.Error())
+			}
+			slog.WarnContext(c.Request.Context(), "国标点播收流能力检查失败", "device_id", device.DeviceID, "err", err)
+			return nil, reason.ErrBadRequest.WithMsg("国标点播失败，请检查设备协议版本、RTP 收流模式及接入网关能力")
+		}
 	}
 
 	stream = app + "/" + appStream
@@ -1579,7 +1536,7 @@ func (a IPCAPI) play(c *gin.Context, _ *struct{}) (*playOutput, error) {
 	}
 	playToken, err := a.uc.newPlayToken(c, smsPlayGrant{stream: appStream, app: app, mediaServerID: mediaServerID})
 	if err != nil {
-		return nil, reason.ErrServer.SetMsg("生成播放 token 失败")
+		return nil, reason.ErrServer.WithMsg("生成播放 token 失败")
 	}
 
 	item := a.uc.SMSAPI.smsCore.GetStreamLiveAddr(svr, prefix, host, app, appStream, playToken)
@@ -1630,7 +1587,7 @@ func (a IPCAPI) stopPlay(c *gin.Context, _ *struct{}) (gin.H, error) {
 
 	ch, err := a.ipc.GetChannel(ctx, channelID)
 	if err != nil {
-		return nil, reason.ErrBadRequest.SetMsg("通道不存在")
+		return nil, reason.ErrBadRequest.WithMsg("通道不存在")
 	}
 
 	log = log.With("type", ch.GetType())
@@ -1638,12 +1595,12 @@ func (a IPCAPI) stopPlay(c *gin.Context, _ *struct{}) (gin.H, error) {
 	if ch.GetType() == ipc.TypeGB28181 {
 		device, err := a.ipc.GetDevice(ctx, ch.DID)
 		if err != nil {
-			return nil, reason.ErrBadRequest.SetMsg("设备不存在")
+			return nil, reason.ErrBadRequest.WithMsg("设备不存在")
 		}
 
 		protocol := a.ipc.GetProtocol(ch.GetType())
 		if protocol == nil {
-			return nil, reason.ErrBadRequest.SetMsg("协议适配器不存在")
+			return nil, reason.ErrBadRequest.WithMsg("协议适配器不存在")
 		}
 
 		if err := protocol.StopPlay(ctx, device, ch); err != nil {
@@ -1699,7 +1656,7 @@ func (a IPCAPI) getMediaInfo(c *gin.Context, _ *struct{}) (any, error) {
 		return nil, err
 	}
 	if len(items) == 0 {
-		return nil, reason.ErrNotFound.SetMsg("流不在线或不存在")
+		return nil, reason.ErrNotFound.WithMsg("流不在线或不存在")
 	}
 	return items[0], nil
 }
@@ -2044,7 +2001,7 @@ func recordQueryAPIResult(out *ipc.RecordQueryOutput, err error) (any, error) {
 	}
 	incomplete := gbIncompleteResult(err)
 	if out == nil || incomplete == nil {
-		return nil, ErrDevice.SetMsg(err.Error())
+		return nil, ErrDevice.WithMsg(err.Error())
 	}
 	return recordQueryOutput{RecordQueryOutput: out, Incomplete: incomplete}, nil
 }
@@ -2075,7 +2032,7 @@ func (a IPCAPI) upgradeDevice(c *gin.Context, in *upgradeDeviceInput) (any, erro
 		Timeout:      in.Timeout,
 	})
 	if err != nil {
-		return nil, ErrDevice.SetMsg(err.Error())
+		return nil, ErrDevice.WithMsg(err.Error())
 	}
 	return out, nil
 }
@@ -2084,7 +2041,7 @@ func (a IPCAPI) upgradeDevice(c *gin.Context, in *upgradeDeviceInput) (any, erro
 // 双编号入口先解析内部主键，再读取当前通道和父设备，保留原查询顺序。
 func (a IPCAPI) resolveSessionTarget(c *gin.Context) (*ipc.Channel, *ipc.Device, error) {
 	if a.uc == nil || a.uc.SipServer == nil {
-		return nil, nil, ErrDevice.SetMsg("GB28181 server is unavailable")
+		return nil, nil, ErrDevice.WithMsg("GB28181 server is unavailable")
 	}
 	id, err := a.resolveChannelParamID(c)
 	if err != nil {
@@ -2120,7 +2077,7 @@ func (a IPCAPI) upgradeDeviceState(c *gin.Context, _ *struct{}) (any, error) {
 		return nil, err
 	}
 	if !ok || (state.ChannelID != "" && state.ChannelID != channel.ChannelID) {
-		return nil, reason.ErrBadRequest.SetMsg("upgrade session not found")
+		return nil, reason.ErrBadRequest.WithMsg("upgrade session not found")
 	}
 	return state, nil
 }
@@ -2158,7 +2115,7 @@ func (a IPCAPI) startHistory(c *gin.Context, in *historyControlInput) (any, erro
 		RecordType:    in.RecordType,
 	})
 	if err != nil {
-		return nil, ErrDevice.SetMsg(err.Error())
+		return nil, ErrDevice.WithMsg(err.Error())
 	}
 	out := gin.H{"msg": "ok"}
 	if strings.EqualFold(strings.TrimSpace(in.Mode), "playback") {
@@ -2205,7 +2162,7 @@ func (a IPCAPI) historyStatus(c *gin.Context, _ *struct{}) (any, error) {
 	rtpState, rtpOK := a.uc.SipServer.RTPDownloadByChannel(device.DeviceID, channel.ChannelID)
 	directState, directOK := a.uc.SipServer.DirectTCPDownloadByChannel(device.DeviceID, channel.ChannelID)
 	if !rtpOK && !directOK {
-		return nil, reason.ErrBadRequest.SetMsg("download session not found")
+		return nil, reason.ErrBadRequest.WithMsg("download session not found")
 	}
 	if directOK && (!rtpOK || directState.StartedAt.After(rtpState.StartedAt)) {
 		return struct {
@@ -2230,11 +2187,11 @@ func (a IPCAPI) historyStatus(c *gin.Context, _ *struct{}) (any, error) {
 // @Router /gb28181/downloads/{session_id} [get]
 func (a IPCAPI) directTCPDownloadState(c *gin.Context, _ *struct{}) (any, error) {
 	if a.uc == nil || a.uc.SipServer == nil {
-		return nil, ErrDevice.SetMsg("GB28181 server is unavailable")
+		return nil, ErrDevice.WithMsg("GB28181 server is unavailable")
 	}
 	state, ok := a.uc.SipServer.DirectTCPDownloadState(strings.TrimSpace(c.Param("session_id")))
 	if !ok {
-		return nil, reason.ErrBadRequest.SetMsg("direct TCP download session not found")
+		return nil, reason.ErrBadRequest.WithMsg("direct TCP download session not found")
 	}
 	return state, nil
 }
@@ -2250,10 +2207,10 @@ func (a IPCAPI) directTCPDownloadState(c *gin.Context, _ *struct{}) (any, error)
 // @Router /gb28181/downloads/{session_id} [delete]
 func (a IPCAPI) cancelDirectTCPDownload(c *gin.Context, _ *struct{}) (any, error) {
 	if a.uc == nil || a.uc.SipServer == nil {
-		return nil, ErrDevice.SetMsg("GB28181 server is unavailable")
+		return nil, ErrDevice.WithMsg("GB28181 server is unavailable")
 	}
 	if !a.uc.SipServer.CancelDirectTCPDownload(strings.TrimSpace(c.Param("session_id"))) {
-		return nil, reason.ErrBadRequest.SetMsg("direct TCP download session is not active")
+		return nil, reason.ErrBadRequest.WithMsg("direct TCP download session is not active")
 	}
 	return gin.H{"msg": "ok"}, nil
 }
@@ -2268,7 +2225,7 @@ func (a IPCAPI) cancelDirectTCPDownload(c *gin.Context, _ *struct{}) (any, error
 // @Router /gb28181/metrics [get]
 func (a IPCAPI) gbMetrics(_ *gin.Context, _ *struct{}) (any, error) {
 	if a.uc == nil || a.uc.SipServer == nil {
-		return nil, ErrDevice.SetMsg("GB28181 server is unavailable")
+		return nil, ErrDevice.WithMsg("GB28181 server is unavailable")
 	}
 	return a.uc.SipServer.Metrics(), nil
 }
@@ -2283,7 +2240,7 @@ func (a IPCAPI) gbMetrics(_ *gin.Context, _ *struct{}) (any, error) {
 // @Router /gb28181/cascade/status [get]
 func (a IPCAPI) gbCascadeStatus(_ *gin.Context, _ *struct{}) (any, error) {
 	if a.uc == nil || a.uc.SipServer == nil {
-		return nil, ErrDevice.SetMsg("GB28181 server is unavailable")
+		return nil, ErrDevice.WithMsg("GB28181 server is unavailable")
 	}
 	return gin.H{"items": a.uc.SipServer.CascadeStatuses()}, nil
 }
@@ -2326,7 +2283,7 @@ func (a IPCAPI) gbAnnexGAlarmAudits(c *gin.Context, in *gbAnnexGAuditInput) (any
 	}
 	begin, end, err := parseAnnexGAuditRange(in.BeginTime, in.EndTime)
 	if err != nil {
-		return nil, reason.ErrBadRequest.SetMsg(err.Error())
+		return nil, reason.ErrBadRequest.WithMsg(err.Error())
 	}
 	result, err := server.AnnexGAlarmAudits(c.Request.Context(), gormstore.AlarmAuditQuery{
 		Kind: in.Kind, BeginTime: begin, EndTime: end, AlarmClass: in.AlarmClass,
@@ -2336,7 +2293,7 @@ func (a IPCAPI) gbAnnexGAlarmAudits(c *gin.Context, in *gbAnnexGAuditInput) (any
 		Page: in.Page, PageSize: in.PageSize,
 	})
 	if err != nil {
-		return nil, reason.ErrBadRequest.SetMsg(err.Error())
+		return nil, reason.ErrBadRequest.WithMsg(err.Error())
 	}
 	return result, nil
 }
@@ -2359,11 +2316,11 @@ func (a IPCAPI) gbAnnexGDefenceStates(c *gin.Context, in *gbAnnexGAuditInput) (a
 	}
 	query, err := annexGDefenceAuditQuery(in)
 	if err != nil {
-		return nil, reason.ErrBadRequest.SetMsg(err.Error())
+		return nil, reason.ErrBadRequest.WithMsg(err.Error())
 	}
 	result, err := server.AnnexGDefenceStates(c.Request.Context(), query)
 	if err != nil {
-		return nil, reason.ErrBadRequest.SetMsg(err.Error())
+		return nil, reason.ErrBadRequest.WithMsg(err.Error())
 	}
 	return result, nil
 }
@@ -2386,18 +2343,18 @@ func (a IPCAPI) gbAnnexGDefenceAudits(c *gin.Context, in *gbAnnexGAuditInput) (a
 	}
 	query, err := annexGDefenceAuditQuery(in)
 	if err != nil {
-		return nil, reason.ErrBadRequest.SetMsg(err.Error())
+		return nil, reason.ErrBadRequest.WithMsg(err.Error())
 	}
 	result, err := server.AnnexGDefenceAudits(c.Request.Context(), query)
 	if err != nil {
-		return nil, reason.ErrBadRequest.SetMsg(err.Error())
+		return nil, reason.ErrBadRequest.WithMsg(err.Error())
 	}
 	return result, nil
 }
 
 func (a IPCAPI) gbServer() (*gbs.Server, error) {
 	if a.uc == nil || a.uc.SipServer == nil {
-		return nil, ErrDevice.SetMsg("GB28181 server is unavailable")
+		return nil, ErrDevice.WithMsg("GB28181 server is unavailable")
 	}
 	return a.uc.SipServer, nil
 }
@@ -2462,7 +2419,7 @@ func (a IPCAPI) stopHistory(c *gin.Context, in *historyControlInput) (any, error
 		Mode: in.Mode,
 	})
 	if err != nil {
-		return nil, ErrDevice.SetMsg(err.Error())
+		return nil, ErrDevice.WithMsg(err.Error())
 	}
 	return gin.H{"msg": "ok"}, nil
 }
@@ -2501,7 +2458,7 @@ func (a IPCAPI) controlHistory(c *gin.Context, in *historyControlInput) (any, er
 		SeekAt: in.SeekAt,
 	})
 	if err != nil {
-		return nil, ErrDevice.SetMsg(err.Error())
+		return nil, ErrDevice.WithMsg(err.Error())
 	}
 	return gin.H{"msg": "ok"}, nil
 }
@@ -2535,7 +2492,7 @@ func (a IPCAPI) startVoice(c *gin.Context, in *voiceControlInput) (any, error) {
 		SourceStream:  in.SourceStream,
 	})
 	if err != nil {
-		return nil, ErrDevice.SetMsg(err.Error())
+		return nil, ErrDevice.WithMsg(err.Error())
 	}
 	return gin.H{"msg": "ok"}, nil
 }
@@ -2564,7 +2521,7 @@ func (a IPCAPI) stopVoice(c *gin.Context, in *voiceControlInput) (any, error) {
 		Mode: in.Mode,
 	})
 	if err != nil {
-		return nil, ErrDevice.SetMsg(err.Error())
+		return nil, ErrDevice.WithMsg(err.Error())
 	}
 	return gin.H{"msg": "ok"}, nil
 }
@@ -2586,7 +2543,7 @@ func (a IPCAPI) syncTime(c *gin.Context, _ *struct{}) (any, error) {
 		return nil, err
 	}
 	if err := a.ipc.SyncTime(c.Request.Context(), deviceID); err != nil {
-		return nil, ErrDevice.SetMsg(err.Error())
+		return nil, ErrDevice.WithMsg(err.Error())
 	}
 	return gin.H{"msg": "ok"}, nil
 }
@@ -2627,7 +2584,7 @@ func (a IPCAPI) subscribe(c *gin.Context, in *subscribeInput) (any, error) {
 		EndTime:            in.EndTime,
 		Interval:           in.Interval,
 	}); err != nil {
-		return nil, ErrDevice.SetMsg(err.Error())
+		return nil, ErrDevice.WithMsg(err.Error())
 	}
 	return gin.H{"msg": "ok"}, nil
 }
@@ -2648,7 +2605,7 @@ func (a IPCAPI) subscriptionStates(c *gin.Context, _ *struct{}) (any, error) {
 	}
 	states, err := a.ipc.SubscriptionStates(c.Request.Context(), deviceID)
 	if err != nil {
-		return nil, ErrDevice.SetMsg(err.Error())
+		return nil, ErrDevice.WithMsg(err.Error())
 	}
 	if states == nil {
 		states = []ipc.SubscriptionState{}
@@ -2679,7 +2636,7 @@ func (a IPCAPI) optionsProbe(c *gin.Context, in *optionsProbeInput) (any, error)
 	if err := a.ipc.ProbeOptions(c.Request.Context(), deviceID, &ipc.OptionsProbeInput{
 		Timeout: in.Timeout,
 	}); err != nil {
-		return nil, ErrDevice.SetMsg(err.Error())
+		return nil, ErrDevice.WithMsg(err.Error())
 	}
 	return gin.H{"msg": "ok"}, nil
 }
@@ -2733,7 +2690,7 @@ func (a IPCAPI) gbDeviceControl(c *gin.Context, in *gbDeviceControlInput) (any, 
 		TargetTrack:     toIPCTargetTrack(in.TargetTrack),
 	})
 	if err != nil {
-		return nil, ErrDevice.SetMsg(err.Error())
+		return nil, ErrDevice.WithMsg(err.Error())
 	}
 	return out, nil
 }
@@ -2799,7 +2756,7 @@ func (a IPCAPI) gbDeviceQuery(c *gin.Context, in *gbDeviceQueryInput) (any, erro
 func gbDeviceQueryAPIResult(out *ipc.GBDeviceQueryOutput, err error) (any, error) {
 	if out == nil {
 		if err != nil {
-			return nil, ErrDevice.SetMsg(err.Error())
+			return nil, ErrDevice.WithMsg(err.Error())
 		}
 		return nil, nil
 	}
@@ -2825,7 +2782,7 @@ func gbDeviceQueryAPIResult(out *ipc.GBDeviceQueryOutput, err error) (any, error
 	if err != nil {
 		resp.Incomplete = gbIncompleteResult(err)
 		if resp.Incomplete == nil {
-			return nil, ErrDevice.SetMsg(err.Error())
+			return nil, ErrDevice.WithMsg(err.Error())
 		}
 	}
 	return resp, nil
@@ -2878,7 +2835,7 @@ func (a IPCAPI) gbDeviceConfig(c *gin.Context, in *gbDeviceConfigInput) (any, er
 	if in == nil || (in.BasicParam == nil && in.VideoParamConfig == nil && in.AudioParamConfig == nil && in.SVACEncodeConfig == nil && in.SVACDecodeConfig == nil &&
 		in.VideoParamAttribute == nil && in.VideoRecordPlan == nil && in.VideoAlarmRecord == nil && in.PictureMask == nil &&
 		in.FrameMirror == nil && in.AlarmReport == nil && in.OSDConfig == nil && in.SnapShotConfig == nil) {
-		return nil, ErrDevice.SetMsg("at least one device config section is required")
+		return nil, ErrDevice.WithMsg("at least one device config section is required")
 	}
 	deviceID, err := a.resolveDeviceParamID(c.Request.Context(), c.Param("id"))
 	if err != nil {
@@ -2950,7 +2907,7 @@ func (a IPCAPI) gbDeviceConfig(c *gin.Context, in *gbDeviceConfigInput) (any, er
 	}
 	out, err := a.ipc.GBDeviceConfig(c.Request.Context(), deviceID, input)
 	if err != nil {
-		return nil, ErrDevice.SetMsg(err.Error())
+		return nil, ErrDevice.WithMsg(err.Error())
 	}
 	return out, nil
 }
@@ -2961,11 +2918,11 @@ func (a IPCAPI) gbDiagnostics(c *gin.Context, _ *struct{}) (any, error) {
 		return nil, err
 	}
 	if !dev.IsGB28181() || strings.TrimSpace(dev.DeviceID) == "" {
-		return nil, reason.ErrBadRequest.SetMsg("国标诊断需要 GB28181 设备编号")
+		return nil, reason.ErrBadRequest.WithMsg("国标诊断需要 GB28181 设备编号")
 	}
 	out, err := a.uc.SipServer.GetDiagnostics(c.Request.Context(), dev.DeviceID)
 	if err != nil {
-		return nil, ErrDevice.SetMsg(err.Error())
+		return nil, ErrDevice.WithMsg(err.Error())
 	}
 	return out, nil
 }
@@ -2992,7 +2949,7 @@ func (a IPCAPI) gbAppendixA4Snapshot(c *gin.Context, in *gbAppendixA4SnapshotInp
 		Limit:   in.Limit,
 	})
 	if err != nil {
-		return nil, ErrDevice.SetMsg(err.Error())
+		return nil, ErrDevice.WithMsg(err.Error())
 	}
 	resp := gbAppendixA4SnapshotOutput{
 		DeviceID: out.DeviceID,
@@ -3101,7 +3058,7 @@ func (a IPCAPI) ptzControl(c *gin.Context, in *ptzControlInput) (any, error) {
 		Value:   in.Value,
 	})
 	if err != nil {
-		return nil, ErrDevice.SetMsg(err.Error())
+		return nil, ErrDevice.WithMsg(err.Error())
 	}
 	if a.uc != nil && a.uc.Conf.LegacyAPI.Enabled {
 		return gin.H{"msg": "ok"}, nil
@@ -3143,7 +3100,7 @@ func (a IPCAPI) probeChannelPTZ(ctx context.Context, channelID string, in *ptzPr
 		in = &ptzProbeInput{}
 	}
 	if action := strings.ToLower(strings.TrimSpace(in.Action)); action != "" && action != "stop" {
-		return nil, reason.ErrBadRequest.SetMsg("信令探测仅允许 stop；转动请使用云台控制")
+		return nil, reason.ErrBadRequest.WithMsg("信令探测仅允许 stop；转动请使用云台控制")
 	}
 	ch, err := a.ipc.GetChannel(ctx, channelID)
 	if err != nil {
@@ -3207,7 +3164,7 @@ func (a IPCAPI) devicePTZProbe(c *gin.Context, in *ptzProbeInput) (any, error) {
 		return nil, err
 	}
 	if len(channels) == 0 {
-		return nil, reason.ErrBadRequest.SetMsg("设备下无可探测通道")
+		return nil, reason.ErrBadRequest.WithMsg("设备下无可探测通道")
 	}
 
 	resp := struct {
@@ -3294,252 +3251,29 @@ func (a IPCAPI) snapshotState(c *gin.Context, _ *struct{}) (any, error) {
 		return nil, err
 	}
 	if !ok || (state.ChannelID != "" && state.ChannelID != channel.ChannelID) {
-		return nil, reason.ErrBadRequest.SetMsg("snapshot session not found")
+		return nil, reason.ErrBadRequest.WithMsg("snapshot session not found")
 	}
 	return state, nil
 }
 
-type snapshotResult struct {
-	Image    []byte
-	Method   string
-	Attempts []string
-}
-
-func (a IPCAPI) refreshGBSnapshotByLiveStreamSingleflight(ctx context.Context, channelID string, requestAt time.Time) (snapshotResult, error) {
-	coordinator := a.snapshotCoordinator()
-	generation := coordinator.taskGeneration(channelID)
-	ch := coordinator.group.DoChan(channelID, func() (any, error) {
-		taskCtx, finish := coordinator.beginTask(ctx, channelID, generation)
-		defer finish()
-		return a.refreshGBSnapshotByLiveStream(taskCtx, channelID, requestAt)
-	})
-
-	select {
-	case <-ctx.Done():
-		return snapshotResult{}, ctx.Err()
-	case out := <-ch:
-		var result snapshotResult
-		if out.Val != nil {
-			if r, ok := out.Val.(snapshotResult); ok {
-				result = r
-			}
-		}
-		if out.Shared {
-			result.Attempts = append([]string{"singleflight: shared"}, result.Attempts...)
-		}
-		return result, out.Err
-	}
-}
-
-func (a IPCAPI) refreshGBSnapshotByLiveStream(ctx context.Context, channelID string, requestAt time.Time) (snapshotResult, error) {
-	ch, err := a.ipc.GetChannel(ctx, channelID)
-	if err != nil {
-		return snapshotResult{}, err
-	}
-	dev, err := a.ipc.GetDevice(ctx, ch.DID)
-	if err != nil {
-		return snapshotResult{}, err
-	}
-	protocol := a.ipc.GetProtocol(dev.GetType())
-	if protocol == nil {
-		return snapshotResult{}, reason.ErrBadRequest.SetMsg("unsupported protocol")
-	}
-	playDev := gbSnapshotPlayDevice(dev)
-	temporaryPlay := !ch.IsPlaying
-	if temporaryPlay {
-		if _, err := protocol.StartPlay(ctx, playDev, ch); err != nil {
-			return snapshotResult{}, err
-		}
-		defer func() {
-			if err := protocol.StopPlay(context.Background(), playDev, ch); err != nil {
-				slog.WarnContext(ctx, "stop gb28181 snapshot fallback stream failed", "channel_id", channelID, "err", err)
-			}
-		}()
-	}
-	rtspURL, err := a.buildRTSPURL(ctx, channelID)
-	if err != nil {
-		return snapshotResult{}, err
-	}
-	if temporaryPlay {
-		if err := sleepWithContext(ctx, 3*time.Second); err != nil {
-			return snapshotResult{}, err
-		}
-	}
-	a.requestGBIFrame(ctx, dev.ID, ch.ChannelID)
-	if err := sleepWithContext(ctx, 2*time.Second); err != nil {
-		return snapshotResult{}, err
-	}
-	if result, err := a.refreshGBSnapshotFromCurrentStream(ctx, channelID, rtspURL, requestAt, ""); err == nil {
-		return result, nil
-	} else {
-		firstErr := err
-		if temporaryPlay {
-			slog.WarnContext(ctx, "gb28181 temporary snapshot fallback failed, wait and retry", "channel_id", channelID, "err", err)
-			if err := sleepWithContext(ctx, 5*time.Second); err != nil {
-				return snapshotResult{}, err
-			}
-			a.requestGBIFrame(ctx, dev.ID, ch.ChannelID)
-			if err := sleepWithContext(ctx, 2*time.Second); err != nil {
-				return snapshotResult{}, err
-			}
-			result, err := a.refreshGBSnapshotFromCurrentStream(ctx, channelID, rtspURL, requestAt, " after wait")
-			if err != nil {
-				return snapshotResult{}, fmt.Errorf("%s; retry failed: %w", firstErr.Error(), err)
-			}
-			result.Attempts = append([]string{fmt.Sprintf("first_round_failed: %s", firstErr.Error())}, result.Attempts...)
-			return result, nil
-		}
-		slog.WarnContext(ctx, "gb28181 snapshot fallback stream has no fresh image, restart live stream", "channel_id", channelID, "err", err)
-		if _, startErr := protocol.StartPlay(ctx, playDev, ch); startErr != nil {
-			return snapshotResult{}, fmt.Errorf("%s; restart live stream failed: %w", err.Error(), startErr)
-		}
-	}
-	if err := sleepWithContext(ctx, 3*time.Second); err != nil {
-		return snapshotResult{}, err
-	}
-	a.requestGBIFrame(ctx, dev.ID, ch.ChannelID)
-	if err := sleepWithContext(ctx, 2*time.Second); err != nil {
-		return snapshotResult{}, err
-	}
-	return a.refreshGBSnapshotFromCurrentStream(ctx, channelID, rtspURL, requestAt, " after restart")
-}
-
-func (a IPCAPI) refreshGBSnapshotFromCurrentStream(ctx context.Context, channelID, rtspURL string, requestAt time.Time, logSuffix string) (snapshotResult, error) {
-	if result, err := a.refreshGBSnapshotByFFmpeg(ctx, channelID, rtspURL, requestAt, 5); err == nil {
-		return result, nil
-	} else {
-		slog.WarnContext(ctx, "gb28181 ffmpeg snapshot fallback failed, try zlm snapshot"+logSuffix, "channel_id", channelID, "err", err)
-		attempts := append([]string{}, result.Attempts...)
-		attempts = append(attempts, fmt.Sprintf("ffmpeg: %s", err.Error()))
-		if zlmErr := a.refreshSnapshotFromURL(ctx, channelID, rtspURL, requestAt, 6, 3*time.Second); zlmErr != nil {
-			return snapshotResult{}, fmt.Errorf("ffmpeg failed: %s; zlm_get_snap failed: %w", err.Error(), zlmErr)
-		}
-		attempts = append(attempts, "zlm_get_snap: ok")
-		return snapshotResult{Method: "zlm_get_snap", Attempts: attempts}, nil
-	}
-}
-
-func gbSnapshotPlayDevice(dev *ipc.Device) *ipc.Device {
-	playDev := *dev
-	if playDev.StreamMode == 0 {
-		playDev.StreamMode = 1
-	}
-	return &playDev
-}
-
-func (a IPCAPI) requestGBIFrame(ctx context.Context, deviceID, channelID string) {
-	if _, err := a.ipc.GBDeviceControl(ctx, deviceID, &ipc.GBDeviceControlInput{
-		TargetID: channelID,
-		Action:   "iframe_send",
-		Timeout:  3,
-	}); err != nil {
-		slog.WarnContext(ctx, "request gb28181 iframe failed", "device_id", deviceID, "channel_id", channelID, "err", err)
-	}
-}
-
-func (a IPCAPI) refreshSnapshotFromURL(ctx context.Context, channelID, snapshotURL string, requestAt time.Time, attempts int, delay time.Duration) error {
-	var channel *ipc.Channel
-	if loaded, loadErr := a.ipc.GetChannel(ctx, channelID); loadErr == nil {
-		channel = loaded
-	}
-	svr, err := a.uc.SMSAPI.smsCore.GetMediaServer(ctx, channelMediaServerID(channel))
-	if err != nil {
-		return err
-	}
-	if attempts <= 0 {
-		attempts = 1
-	}
-	var lastErr error
-	for i := range attempts {
-		if delay > 0 && i > 0 {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(delay):
-			}
-		}
-		img, err := a.uc.SMSAPI.smsCore.GetSnapshot(svr, sms.GetSnapRequest{
-			GetSnapRequest: zlm.GetSnapRequest{
-				URL:        snapshotURL,
-				TimeoutSec: 10,
-				ExpireSec:  0,
-			},
-			Stream: channelID,
-		})
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		if hook.MD5FromBytes(img) == "" {
-			lastErr = fmt.Errorf("empty snapshot")
-			continue
-		}
-		if err := validateSnapshotImage(img); err != nil {
-			lastErr = err
-			slog.WarnContext(ctx, "discard invalid snapshot", "channel_id", channelID, "err", err)
-			continue
-		}
-		if err := writeCover(a.uc.Conf.ConfigDir, channelID, img); err != nil {
-			return err
-		}
-		if waitForFreshCover(ctx, readCoverPath(a.uc.Conf.ConfigDir, channelID), requestAt, time.Second) {
-			return nil
-		}
-		lastErr = fmt.Errorf("snapshot file not refreshed")
-	}
-	if lastErr != nil {
-		return lastErr
-	}
-	return fmt.Errorf("snapshot failed")
-}
-
-func (a IPCAPI) refreshGBSnapshotByFFmpeg(ctx context.Context, channelID, rtspURL string, requestAt time.Time, frameCount int) (snapshotResult, error) {
-	release, _, err := a.snapshotCoordinator().acquire(ctx, a.snapshotFFmpegConcurrency())
-	if err != nil {
-		return snapshotResult{}, err
-	}
-	defer release()
-	result, err := a.extractSnapshotByFFmpeg(ctx, channelID, rtspURL, requestAt, frameCount)
-	if err != nil || frameCount <= 1 {
-		return result, err
-	}
-	// 旧接口仍发布共享封面；永久抓拍在 Complete 成功后才更新封面。
-	if err := writeCover(a.uc.Conf.ConfigDir, channelID, result.Image); err != nil {
-		return result, err
-	}
-	if !waitForFreshCover(ctx, readCoverPath(a.uc.Conf.ConfigDir, channelID), requestAt, time.Second) {
-		return result, fmt.Errorf("snapshot file not refreshed")
-	}
-	return result, nil
-}
-
-func (a IPCAPI) extractSnapshotByFFmpeg(ctx context.Context, channelID, rtspURL string, requestAt time.Time, frameCount int) (snapshotResult, error) {
-	return a.extractSnapshotWithSettings(ctx, channelID, rtspURL, requestAt, frameCount, a.captureSettings())
-}
-
-func (a IPCAPI) extractSnapshotWithSettings(ctx context.Context, channelID, rtspURL string, requestAt time.Time, frameCount int, settings snapshotConfig) (snapshotResult, error) {
-	startedAt := time.Now()
-	result := snapshotResult{Method: "ffmpeg", Attempts: make([]string, 0, 8)}
+func (a IPCAPI) extractSnapshotWithSettings(ctx context.Context, channelID, rtspURL string, frameCount int, settings snapshotConfig) ([]byte, error) {
 	if frameCount <= 0 {
 		frameCount = 1
 	}
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
-		return result, fmt.Errorf("ffmpeg not found: %w", err)
+		return nil, fmt.Errorf("ffmpeg not found: %w", err)
 	}
 
-	if _, err := exec.LookPath("ffprobe"); frameCount > 1 && err == nil {
-		probeInfo, err := probeRTSPVideoStream(ctx, rtspURL, settings)
-		if err != nil {
-			return result, err
+	if frameCount > 1 {
+		if _, err := exec.LookPath("ffprobe"); err != nil {
+			slog.WarnContext(ctx, "ffprobe not found, skip video stream probe", "channel_id", channelID, "err", err)
+		} else if err := probeRTSPVideoStream(ctx, rtspURL, settings); err != nil {
+			return nil, err
 		}
-		result.Attempts = append(result.Attempts, "ffprobe: "+probeInfo)
-	} else if frameCount > 1 {
-		slog.WarnContext(ctx, "ffprobe not found, skip video stream probe", "channel_id", channelID, "err", err)
-		result.Attempts = append(result.Attempts, fmt.Sprintf("ffprobe: skipped err=%s", err.Error()))
 	}
 	dir, err := os.MkdirTemp("", "visionnexus-gb-snapshot-*")
 	if err != nil {
-		return result, err
+		return nil, err
 	}
 	defer os.RemoveAll(dir)
 
@@ -3574,16 +3308,15 @@ func (a IPCAPI) extractSnapshotWithSettings(ctx context.Context, channelID, rtsp
 		filter := fmt.Sprintf("select=gte(n\\,%d),fps=1000/%d", settings.SkipFrames, settings.FrameIntervalMS)
 		args = append(args[:len(args)-1], "-vf", filter, outputPattern)
 	}
-	output, cmdErr := runCommandCombinedOutput(ffmpegCtx, "ffmpeg", args...)
+	// 标准错误可能包含完整取流地址和凭据，不能写入抓拍记录或日志。
+	cmdErr := exec.CommandContext(ffmpegCtx, "ffmpeg", args...).Run()
 
 	files, err := filepath.Glob(filepath.Join(dir, "frame-*.jpg"))
 	if err != nil {
-		return result, err
+		return nil, err
 	}
-	sort.Strings(files)
-	result.Attempts = append(result.Attempts, fmt.Sprintf("ffmpeg_run: duration_ms=%d,generated_frames=%d,requested_frames=%d", time.Since(startedAt).Milliseconds(), len(files), frameCount))
 	var lastErr error
-	for i, file := range files {
+	for _, file := range files {
 		img, err := os.ReadFile(file)
 		if err != nil {
 			lastErr = err
@@ -3592,26 +3325,23 @@ func (a IPCAPI) extractSnapshotWithSettings(ctx context.Context, channelID, rtsp
 		if err := validateLegacySnapshotFrame(img, frameCount); err != nil {
 			lastErr = err
 			slog.WarnContext(ctx, "discard invalid ffmpeg snapshot", "channel_id", channelID, "file", filepath.Base(file), "err", err)
-			result.Attempts = append(result.Attempts, fmt.Sprintf("ffmpeg_frame_%d: invalid err=%s,size=%d", i+1, err.Error(), len(img)))
 			continue
 		}
-		result.Image = img
-		result.Attempts = append(result.Attempts, fmt.Sprintf("ffmpeg: ok valid_frame=%d,size=%d,total_ms=%d", i+1, len(img), time.Since(startedAt).Milliseconds()))
-		return result, nil
+		return img, nil
 	}
 	if lastErr != nil {
-		return result, lastErr
+		return nil, lastErr
+	}
+	if err := ffmpegCtx.Err(); err != nil {
+		return nil, err
 	}
 	if cmdErr != nil {
-		return result, fmt.Errorf("ffmpeg snapshot failed: %w, output: %s", cmdErr, trimCommandOutput(output))
+		return nil, fmt.Errorf("ffmpeg snapshot failed: %w", cmdErr)
 	}
-	if ffmpegCtx.Err() != nil {
-		return result, ffmpegCtx.Err()
-	}
-	return result, fmt.Errorf("ffmpeg snapshot produced no frames, output: %s", trimCommandOutput(output))
+	return nil, fmt.Errorf("ffmpeg snapshot produced no frames")
 }
 
-func probeRTSPVideoStream(ctx context.Context, rtspURL string, settings snapshotConfig) (string, error) {
+func probeRTSPVideoStream(ctx context.Context, rtspURL string, settings snapshotConfig) error {
 	probeCtx, cancel := context.WithTimeout(ctx, time.Duration(settings.ProbeTimeoutSeconds)*time.Second)
 	defer cancel()
 	args := []string{
@@ -3623,53 +3353,17 @@ func probeRTSPVideoStream(ctx context.Context, rtspURL string, settings snapshot
 		"-of", "csv=p=0",
 		rtspURL,
 	}
-	output, err := runCommandCombinedOutput(probeCtx, "ffprobe", args...)
+	output, err := exec.CommandContext(probeCtx, "ffprobe", args...).Output()
+	if probeCtx.Err() != nil {
+		return probeCtx.Err()
+	}
 	if err != nil {
-		return "", fmt.Errorf("ffprobe video stream failed: %w, output: %s", err, trimCommandOutput(output))
+		return fmt.Errorf("ffprobe video stream failed: %w", err)
 	}
-	line := strings.TrimSpace(string(output))
-	if line == "" {
-		return "", fmt.Errorf("ffprobe video stream failed: no video stream")
+	if len(bytes.TrimSpace(output)) == 0 {
+		return fmt.Errorf("ffprobe video stream failed: no video stream")
 	}
-	fields := strings.Split(strings.Split(line, "\n")[0], ",")
-	if len(fields) >= 3 {
-		return fmt.Sprintf("codec=%s,width=%s,height=%s", strings.TrimSpace(fields[0]), strings.TrimSpace(fields[1]), strings.TrimSpace(fields[2])), nil
-	}
-	return "stream=" + strings.ReplaceAll(line, "\n", " "), nil
-}
-
-func runCommandCombinedOutput(ctx context.Context, name string, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, name, args...)
-	output, err := cmd.CombinedOutput()
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
-		}
-		if cmd.ProcessState == nil {
-			_ = cmd.Wait()
-		}
-		return output, ctxErr
-	}
-	return output, err
-}
-
-func trimCommandOutput(output []byte) string {
-	output = bytes.TrimSpace(output)
-	if len(output) > 1200 {
-		output = output[:1200]
-	}
-	return string(output)
-}
-
-func sleepWithContext(ctx context.Context, d time.Duration) error {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
+	return nil
 }
 
 func validateSnapshotImage(body []byte) error {
@@ -3877,7 +3571,7 @@ func (a IPCAPI) getSnapshot(c *gin.Context) {
 	if c.Query("thumbnail") == "true" {
 		path, err := thumbnail.Ensure(c.Request.Context(), readCoverPath(a.uc.Conf.ConfigDir, channelID))
 		if err != nil {
-			web.Fail(c, reason.ErrNotFound.SetMsg("缩略图暂不可用"))
+			web.Fail(c, reason.ErrNotFound.WithMsg("缩略图暂不可用"))
 			return
 		}
 		c.File(path)
@@ -3885,7 +3579,7 @@ func (a IPCAPI) getSnapshot(c *gin.Context) {
 	}
 	body, err := readCover(a.uc.Conf.ConfigDir, channelID)
 	if err != nil {
-		web.Fail(c, reason.ErrNotFound.SetMsg(err.Error()))
+		web.Fail(c, reason.ErrNotFound.WithMsg(err.Error()))
 		return
 	}
 	c.Data(200, http.DetectContentType(body), body)
@@ -3903,7 +3597,7 @@ func (a IPCAPI) discover(c *gin.Context) {
 	p := a.ipc.GetProtocol(ipc.TypeOnvif)
 	onvifAdapter, ok := p.(*onvifadapter.Adapter)
 	if !ok {
-		web.Fail(c, reason.ErrNotFound.SetMsg("不支持的协议"))
+		web.Fail(c, reason.ErrNotFound.WithMsg("不支持的协议"))
 		return
 	}
 

@@ -52,6 +52,11 @@ type Schedule struct {
 	UpdatedAt       time.Time  `json:"updated_at"`
 }
 
+const (
+	minIntervalSeconds = 10
+	maxIntervalSeconds = 365 * 24 * 60 * 60
+)
+
 func (Schedule) TableName() string { return "channel_capture_schedules" }
 
 type Service struct {
@@ -108,6 +113,10 @@ func (s *Service) Enqueue(ctx context.Context, channelID, source string) (*Recor
 func (s *Service) EnqueueURL(ctx context.Context, channelID, source, requestURL string) (*Record, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.enqueueLocked(ctx, channelID, source, requestURL)
+}
+
+func (s *Service) enqueueLocked(ctx context.Context, channelID, source, requestURL string) (*Record, error) {
 	var existing Record
 	err := s.db.WithContext(ctx).Where("channel_id = ? AND state IN ?", channelID, []string{"queued", "running"}).Order("created_at").First(&existing).Error
 	if err == nil {
@@ -321,13 +330,15 @@ func (s *Service) GetSchedule(ctx context.Context, channelID string) (*Schedule,
 }
 
 func (s *Service) SaveSchedule(ctx context.Context, row *Schedule) error {
-	if row.IntervalSeconds < 10 || row.IntervalSeconds > 31536000 {
-		return fmt.Errorf("抓拍间隔须为 10–31536000 秒")
+	if row.IntervalSeconds < minIntervalSeconds || row.IntervalSeconds > maxIntervalSeconds {
+		return fmt.Errorf("抓拍间隔须为 %d–%d 秒", minIntervalSeconds, maxIntervalSeconds)
 	}
 	if row.NextRunAt.IsZero() {
 		row.NextRunAt = time.Now().Add(time.Duration(row.IntervalSeconds) * time.Second)
 	}
 	// 保留最近执行结果，编辑计划不会伪造一次新执行。
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var current Schedule
 		if err := tx.FirstOrCreate(&current, Schedule{ChannelID: row.ChannelID}).Error; err != nil {
@@ -350,7 +361,7 @@ func (s *Service) DisableSchedules(ctx context.Context, ids []string) error {
 		if err := tx.Model(&Schedule{}).Where("channel_id IN ?", ids).Update("enabled", false).Error; err != nil {
 			return err
 		}
-		return tx.Model(&Record{}).Where("channel_id IN ? AND state IN ?", ids, []string{"queued", "running"}).Updates(map[string]any{"state": "failed", "error": "通道已删除"}).Error
+		return tx.Model(&Record{}).Where("channel_id IN ? AND state IN ?", ids, []string{"queued", "running"}).Updates(map[string]any{"state": "failed", "error": "通道已删除", "request_url": ""}).Error
 	})
 }
 

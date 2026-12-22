@@ -2,14 +2,10 @@
 package api
 
 import (
-	"fmt"
-	"log/slog"
-
 	"github.com/gin-gonic/gin"
 	"github.com/icedeng/VisionNexus/internal/conf"
 	"github.com/icedeng/VisionNexus/internal/core/push"
 	"github.com/icedeng/VisionNexus/internal/core/sms"
-	"github.com/ixugo/goddd/pkg/hook"
 	"github.com/ixugo/goddd/pkg/web"
 )
 
@@ -44,32 +40,14 @@ func (a PushAPI) listStreamPushs(c *gin.Context, in *push.FindStreamPushInput) (
 	}
 
 	page := &web.PageOutput[*push.FindStreamPushOutputItem]{Total: total, Items: make([]*push.FindStreamPushOutputItem, len(items))}
+	c.Header("Cache-Control", "no-store")
 	for i, source := range items {
-		page.Items[i] = &push.FindStreamPushOutputItem{StreamPush: *source, PushAddrs: []string{a.pushAddress(c, source)}}
+		ch := source.PublishChannel()
+		node, _ := a.smsCore.GetMediaServer(c.Request.Context(), channelMediaServerID(ch))
+		fillPublishAddresses(ch, node, a.conf)
+		page.Items[i] = &push.FindStreamPushOutputItem{StreamPush: *source, PushAddrs: publishAddressList(ch)}
 	}
 	return page, nil
-}
-func (a PushAPI) pushAddress(c *gin.Context, source *push.StreamPush) string {
-	id := source.MediaServerID
-	if id == "" {
-		id = sms.DefaultMediaServerID
-	}
-	node, err := a.smsCore.GetMediaServer(c.Request.Context(), id)
-	if err != nil {
-		slog.ErrorContext(c.Request.Context(), "GetMediaServer", "err", err)
-	}
-	if node == nil {
-		return "unknow"
-	}
-	port := node.Ports.RTMP
-	if port == 0 {
-		port = 1935
-	}
-	addr := fmt.Sprintf("rtmp://%s:%d/%s/%s", web.GetHost(c.Request), port, source.App, source.Stream)
-	if source.IsAuthDisabled {
-		return addr
-	}
-	return addr + "?sign=" + hook.MD5(a.conf.Server.RTMPSecret)
 }
 
 func (a PushAPI) getStreamPush(c *gin.Context, in *streamPushIDInput) (*push.StreamPush, error) {

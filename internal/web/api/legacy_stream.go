@@ -50,12 +50,26 @@ func registerLegacyRoutes(r gin.IRouter, a IPCAPI, auth gin.HandlerFunc) {
 	}
 }
 func (a IPCAPI) legacyItem(c *gin.Context, ch *ipc.Channel) gin.H {
+	row := a.legacyRow(ch)
+	if ch.GetType() == ipc.TypeRTMP {
+		a.fillLegacyPushAddresses(c, []*ipc.Channel{ch}, []gin.H{row})
+	}
+	return row
+}
+
+func (a IPCAPI) fillLegacyPushAddresses(c *gin.Context, channels []*ipc.Channel, items []gin.H) {
+	a.fillRTMPPushAddr(c, channels)
+	for i, ch := range channels {
+		items[i]["push_addrs"] = publishAddressList(ch)
+	}
+}
+
+func (a IPCAPI) legacyRow(ch *ipc.Channel) gin.H {
 	cfg := ch.Config
 	node := channelMediaServerID(ch)
 	out := gin.H{"id": ch.ID, "created_at": ch.CreatedAt, "updated_at": ch.UpdatedAt, "name": ch.Name, "app": ch.App, "stream": ch.Stream, "media_server_id": node}
 	online := ch.IsOnline && a.uc.SMSAPI.smsCore.IsOnline(node)
 	if ch.GetType() == ipc.TypeRTMP {
-		a.fillRTMPPushAddr(c, []*ipc.Channel{ch})
 		out["server_id"] = ""
 		out["status"] = "STOPPED"
 		if online {
@@ -64,10 +78,6 @@ func (a IPCAPI) legacyItem(c *gin.Context, ch *ipc.Channel) gin.H {
 		out["is_auth_enabled"] = !cfg.IsAuthDisabled
 		out["pushed_at"] = cfg.PushedAt
 		out["stopped_at"] = cfg.StoppedAt
-		out["push_addrs"] = []string{}
-		if ch.Config.PushAddr != "" {
-			out["push_addrs"] = []string{ch.Config.PushAddr}
-		}
 	} else {
 		out["source_url"] = cfg.SourceURL
 		out["timeout_s"] = cfg.TimeoutS
@@ -82,8 +92,7 @@ func (a IPCAPI) legacyItem(c *gin.Context, ch *ipc.Channel) gin.H {
 	return out
 }
 func (a IPCAPI) legacyList(c *gin.Context, in *web.PagerFilter, kind string) (any, error) {
-	var all []*ipc.Channel
-	db := a.uc.DB.WithContext(c.Request.Context()).Where("type=?", kind)
+	db := a.uc.DB.WithContext(c.Request.Context()).Model(&ipc.Channel{}).Where("type=?", kind)
 	if k := c.Query("key"); k != "" {
 		pattern := "%" + k + "%"
 		db = db.Where("(name LIKE ? OR app LIKE ? OR stream LIKE ? OR id=?)", pattern, pattern, pattern, k)
@@ -92,33 +101,69 @@ func (a IPCAPI) legacyList(c *gin.Context, in *web.PagerFilter, kind string) (an
 	if in.Sort == "created_at" {
 		order = "created_at,id"
 	}
-	if err := db.Order(order).Find(&all).Error; err != nil {
-		return nil, reason.ErrDB.WithMsg("读取流失败")
-	}
 	page, size := max(1, in.Page), in.Size
 	if size < 1 {
 		size = 10
 	}
 	size = min(size, 1000)
-	start := min(page-1, len(all)) * size
-	items := []gin.H{}
-	total := 0
-	for _, ch := range all {
-		row := a.legacyItem(c, ch)
-		match := true
-		for _, key := range []string{"status", "app", "stream", "media_server_id", "source_url", "timeout_s", "transport", "enabled", "pulling", "stream_key", "enabled_audio", "enabled_remove_none_reader", "enabled_disabled_none_reader"} {
-			if value := c.Query(key); value != "" && fmt.Sprint(row[key]) != value {
-				match = false
-				break
+	filters := make(map[string]string)
+	for _, key := range []string{"status", "app", "stream", "media_server_id", "source_url", "timeout_s", "transport", "enabled", "pulling", "stream_key", "enabled_audio", "enabled_remove_none_reader", "enabled_disabled_none_reader"} {
+		if value := c.Query(key); value != "" {
+			filters[key] = value
+		}
+	}
+	var total int64
+	if len(filters) == 0 {
+		if err := db.Count(&total).Error; err != nil {
+			return nil, reason.ErrDB.WithMsg("读取流失败")
+		}
+		if total == 0 || int64(page-1) > (total-1)/int64(size) {
+			return gin.H{"items": []gin.H{}, "total": total}, nil
+		}
+		db = db.Offset((page - 1) * size).Limit(size)
+	} else {
+		// 先用索引缩小范围。部分数据库忽略大小写，仍保留下方的精确比较。
+		if app := filters["app"]; app != "" {
+			db = db.Where("app = ?", app)
+		}
+		if stream := filters["stream"]; stream != "" {
+			db = db.Where("stream = ?", stream)
+		}
+	}
+	rows, err := db.Select("id, created_at, updated_at, name, app, stream, type, is_online, config, rtmp_key_nonce").Order(order).Rows()
+	if err != nil {
+		return nil, reason.ErrDB.WithMsg("读取流失败")
+	}
+	defer rows.Close()
+	// 兼容筛选依赖运行状态和转换后的字段，先匹配再分页，仅为当前页查询推流地址。
+	items := make([]gin.H, 0, size)
+	selected := make([]*ipc.Channel, 0, size)
+nextChannel:
+	for rows.Next() {
+		ch := new(ipc.Channel)
+		if err := rows.Scan(&ch.ID, &ch.CreatedAt, &ch.UpdatedAt, &ch.Name, &ch.App, &ch.Stream, &ch.Type, &ch.IsOnline, &ch.Config, &ch.RTMPKeyNonce); err != nil {
+			return nil, reason.ErrDB.WithMsg("读取流失败")
+		}
+		row := a.legacyRow(ch)
+		for key, value := range filters {
+			if fmt.Sprint(row[key]) != value {
+				continue nextChannel
 			}
 		}
-		if !match {
-			continue
+		if len(filters) > 0 {
+			total++
+			if (total-1)/int64(size) != int64(page-1) {
+				continue
+			}
 		}
-		if total >= start && len(items) < size {
-			items = append(items, row)
-		}
-		total++
+		selected = append(selected, ch)
+		items = append(items, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, reason.ErrDB.WithMsg("读取流失败")
+	}
+	if kind == ipc.TypeRTMP {
+		a.fillLegacyPushAddresses(c, selected, items)
 	}
 	return gin.H{"items": items, "total": total}, nil
 }

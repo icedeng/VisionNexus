@@ -340,13 +340,13 @@ func (a IPCAPI) runCapture(ctx context.Context, row *capture.Record) (runErr err
 	if settings.FFmpegMode == "single_frame" {
 		frameCount = 1
 	}
-	result, err := a.extractSnapshotWithSettings(streamCtx, ch.ID, rtspURL, at, frameCount, settings)
+	result, err := a.extractSnapshotWithSettings(streamCtx, ch.ID, rtspURL, frameCount, settings)
 	frameWait = time.Since(at)
 	if err != nil {
 		return err
 	}
 	saveAt := time.Now()
-	_, err = a.captures.Complete(streamCtx, row.ID, result.Image, "ffmpeg")
+	_, err = a.captures.Complete(streamCtx, row.ID, result, "ffmpeg")
 	saveWait = time.Since(saveAt)
 	return err
 }

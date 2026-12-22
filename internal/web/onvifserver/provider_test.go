@@ -81,8 +81,8 @@ func TestSOAPCatalogAndDiagnosticPage(t *testing.T) {
 
 	// 通道同名，父设备排在设备页外。排障页既不能增加通道，也不能补出父设备信息。
 	const seq = `WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<10001) `
-	must(db.Exec(seq + `INSERT INTO devices(id,device_id,name,is_online,created_at)
-		SELECT printf('d%05d',n),printf('d%05d',n),'NVR',1,
+	must(db.Exec(seq + `INSERT INTO devices(id,device_id,name,is_online,stream_mode,created_at)
+		SELECT printf('d%05d',n),printf('d%05d',n),'NVR',1,1,
 		CASE WHEN n=10001 THEN '2020-01-01 00:00:00' ELSE '2025-01-01 00:00:00' END FROM seq`).Error)
 	must(db.Exec(seq + `INSERT INTO channels(id,did,channel_id,type,name,is_online)
 		SELECT printf('pr%05d',n),'d10001',printf('p%05d',n),'ONVIF','前门',1 FROM seq`).Error)

@@ -23,6 +23,8 @@ type Channel struct {
 	UpdatedAt orm.Time  `gorm:"column:updated_at;notNull;default:CURRENT_TIMESTAMP;comment:更新时间" json:"updated_at"`                                                        // 更新时间
 	Type      string    `gorm:"column:type;notNull;default:'';comment:通道类型" json:"type"`                                                                                   // 通道类型，继承父级设备类型
 
+	RTMPKeyNonce string `gorm:"column:rtmp_key_nonce;not null;default:''" json:"-"`
+
 	// RTMP/RTSP 流配置字段
 	App    string       `gorm:"column:app;index;notNull;default:'';comment:应用名" json:"app"`        // 应用名 (RTMP/RTSP)
 	Stream string       `gorm:"column:stream;index;notNull;default:'';comment:流 ID" json:"stream"` // 流 ID (RTMP/RTSP)

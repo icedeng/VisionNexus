@@ -297,8 +297,8 @@ func TestFastFFmpegPathDoesNotProbeWait75FramesOrWriteSharedCover(t *testing.T) 
 	_ = os.WriteFile(filepath.Join(bin, "ffmpeg"), []byte(script), 0700)
 	_ = os.WriteFile(filepath.Join(bin, "ffprobe"), []byte("#!/bin/sh\nexit 99\n"), 0700)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	result, err := a.refreshGBSnapshotByFFmpeg(context.Background(), "ch", "rtsp://127.0.0.1/live/ch", time.Now(), 1)
-	if err != nil || len(result.Image) == 0 {
+	result, err := a.extractSnapshotWithSettings(t.Context(), "ch", "rtsp://127.0.0.1/live/ch", 1, a.captureSettings())
+	if err != nil || len(result) == 0 {
 		t.Fatal("快路径仍依赖ffprobe或取帧失败", err)
 	}
 	args, _ := os.ReadFile(argsFile)
@@ -316,6 +316,26 @@ func TestFastFFmpegPathDoesNotProbeWait75FramesOrWriteSharedCover(t *testing.T) 
 	}
 	if _, err := os.Stat(readCoverPath(cfg.ConfigDir, "ch")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("快路径仍写入共享封面")
+	}
+}
+
+func TestSnapshotCommandErrorsDoNotExposeStreamURL(t *testing.T) {
+	if os.PathSeparator != '/' {
+		t.Skip("shell fake only")
+	}
+	a, _ := captureTestAPI(t)
+	bin := t.TempDir()
+	for _, tool := range []string{"ffmpeg", "ffprobe"} {
+		if err := os.WriteFile(filepath.Join(bin, tool), []byte("#!/bin/sh\necho \"$@\" >&2\nexit 1\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin)
+	for _, frames := range []int{1, 2} {
+		_, err := a.extractSnapshotWithSettings(t.Context(), "ch", "rtsp://example.test/camera?session=private", frames, a.captureSettings())
+		if err == nil || strings.Contains(err.Error(), "private") || !strings.Contains(err.Error(), "exit status 1") {
+			t.Fatalf("取帧失败信息未按预期脱敏，帧数 %d", frames)
+		}
 	}
 }
 
