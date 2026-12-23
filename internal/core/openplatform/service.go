@@ -41,6 +41,8 @@ type Service struct {
 	cancel            context.CancelFunc
 	wg                sync.WaitGroup
 	auditFailures     atomic.Uint64
+	signatureMu       sync.Mutex
+	allowOwlSignature atomic.Bool
 	connections       map[string]int
 	bandwidth         map[string]*rate.Limiter
 }
@@ -92,6 +94,7 @@ func New(db *gorm.DB, cfg Config, host Host) (*Service, error) {
 	if err := os.MkdirAll(filepath.Join(cfg.DataDir, "open-snapshots"), 0700); err != nil {
 		return nil, err
 	}
+	s.loadSignaturePolicy()
 	// 首期仅单实例；遗留播放会话失效，未知设备命令在 worker 中优先停止。
 	if err := db.Model(&Session{}).Where("state IN ?", []string{"preparing", "ready"}).Update("state", "expired").Error; err != nil {
 		return nil, err

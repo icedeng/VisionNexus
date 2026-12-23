@@ -50,7 +50,22 @@ python3 scripts/release-publish.py --root "$RELEASE_DIR" --channel "$RELEASE_CHA
 
 每个平台目录均包含代理专用 `.visionnexus-release.tar.gz` 和 `-manual.tar.gz`。手动更新时先验签通道索引，再根据对应 `id` 核对文件长度和 SHA-256。只有 Docker 的手动包可直接交给 `docker load`。原生手动包需先解压到新的版本目录，并按站点流程核验平台签名、设置结构保护及检查服务路径。不要将新版本直接解压到旧服务或数据目录。
 
-### 续签现有通道
+## 制作完整首装包
+
+使用已签名的三服务发行归档，在受控构建机执行下列命令。需要 Python 3.11+、Go、Docker Buildx 和对应的目标平台构建能力。`RELEASE_DIR` 指向含通道索引与 `releases/` 的原始发行目录，`PUBLIC_KEY` 指向独立核实过的发行公钥。版本和构建来自已验签的应用清单，代理与运维脚本来自当前受审源码，应用不重新编译。制包不需要签名私钥和 OSS 写入身份。
+
+```bash
+for arch in amd64 arm64; do
+  python3 scripts/build-installer.py --root "${RELEASE_DIR:?}" --key "${PUBLIC_KEY:?}" \
+    --channel "${RELEASE_CHANNEL:?}" --arch "$arch" || exit 1
+done
+```
+
+脚本核实索引有效期、签名、应用负载摘要和镜像平台，构建 PostgreSQL、带项目补丁的 ZLM 和对应架构代理。仅在同一受控环境已构建并核实 `visionnexus-v1-postgres:installer-<架构>` 和 `visionnexus-v1-zlm:installer-<架构>` 时，才可加 `--reuse-deps` 复用镜像。默认输出到 `build/installers/`。已有同名归档时拒绝覆盖，可用 `--out` 指定新目录。
+
+交付 `.tar.gz` 与 `.sha256`，并通过独立可信渠道提供整包 SHA-256 摘要。原应用签名只覆盖应用，完整首装包使用单独的整包摘要校验。首装包不进入在线升级索引，请按[新服务器安装指南](install.md)在空白主机验证。升级代理的安装不等于完成站点验收登记。
+
+## 续签现有通道
 
 没有新版本且仍要分发原产物时，先核实原目录对应当前通道最近一次完整发布。使用原签名密钥、新序号和仓库外的全新输出目录。工具会核对旧索引签名和时序、复制并核对每个产物的大小和摘要，只更新索引序号和时间。原目录保留。即使旧索引已过期也能在签名机续签，客户端仍拒绝过期索引。
 

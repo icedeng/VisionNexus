@@ -10,7 +10,9 @@ VisionNexus is a Go and Vue 3 platform for video monitoring, device management a
 
 **Existing installations** should review the [unreleased changes](CHANGELOG.md#未发布). The source tree uses schema `0.0.41`, up from `0.0.38` in the initial `v1.0.0` release. Back up the database before upgrading. The upgrade drops the two obsolete push and proxy tables while keeping their HTTP routes. Update each authenticated RTMP encoder with its channel's new stream key. The [cross-engine migration tool](docs/deployment/database.md#跨引擎迁移) now copies and verifies vehicle terminal profiles, registration requests, access logs and position history. For installations using embedded analytics, follow the [upgrade guide](docs/guides/getting-started.md#升级与数据保护) and [SightCore transition](docs/guides/sightcore.md).
 
-## Deployment options for v1.0.0
+## Deployment options
+
+For a fresh Linux host, see the [offline installer and first login guide (Chinese)](docs/deployment/install.md). The AMD64 and ARM64 bundles include all three production images, the host upgrade agent and scheduled maintenance. Existing sites should follow the upgrade guide.
 
 New servers default to separate VisionNexus, ZLM and PostgreSQL containers. The production profile adds scheduled maintenance to the same layout.
 
@@ -18,7 +20,7 @@ New servers default to separate VisionNexus, ZLM and PostgreSQL containers. The 
 | --- | --- | --- |
 | [Quick deployment](docs/deployment/docker.md#快速部署) | Single-host trials | A combined VisionNexus and ZLM image with SQLite |
 | [Standalone three-service deployment](docs/deployment/docker.md#独立三服务部署) | Independent service maintenance | Separate VisionNexus, ZLM and PostgreSQL containers |
-| [Production operations](docs/deployment/docker.md#生产运维部署) | Long-running installations | The same three services with scheduled backups, monitoring, log rotation and optional signed upgrades on Linux amd64 |
+| [Production operations](docs/deployment/docker.md#生产运维部署) | Long-running installations | The same three services with scheduled backups, monitoring, log rotation and signed upgrades after platform validation and registration |
 
 See the [deployment commands](deployments/README.md), [database migration](docs/deployment/database.md), [recording storage](docs/deployment/multi-zlm-recording.md), [backup and recovery](docs/deployment/backup-restore.md) and [signed upgrades](docs/deployment/upgrade.md). The deployment guides are in Chinese.
 

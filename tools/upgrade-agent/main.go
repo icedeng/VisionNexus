@@ -22,6 +22,7 @@ func main() {
 	root := flag.String("root", "/srv/visionnexus", "部署根目录")
 	discover := flag.Bool("discover", false, "只读探测并输出候选部署清单")
 	register := flag.String("register", "", "确认部署与演练完毕，登记探测结果的 SHA-256")
+	initChannel := flag.String("init-channel", "", "生产新装时初始化官方更新源，stable 或 beta")
 	resolve := flag.String("resolve", "", "核实服务、数据库和媒体正常后解除安装禁用，填写恢复依据")
 	actor := flag.String("actor", "", "解除人")
 	application := flag.Bool("app-service", false, "Windows SCM 原生应用服务包装")
@@ -65,6 +66,15 @@ func main() {
 		d.Media = ""
 	}
 	state := filepath.Join(*root, "upgrader")
+	if *initChannel != "" {
+		if d.Mode != "production" || *discover || *register != "" || *resolve != "" {
+			log.Fatal("初始化更新源仅适用于独立的生产新装步骤")
+		}
+		if err := initChannelPolicy(*root, *initChannel); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	lock := filepath.Join(state, "release.lock")
 	if *root == "/srv/visionnexus" {
 		lock = "/run/lock/visionnexus-v1-release.lock"
@@ -129,4 +139,22 @@ func main() {
 	if err := runService(serve); err != nil {
 		log.Fatal(err)
 	}
+}
+
+// 复用管理端的策略校验与审计，只允许为全新配置目录建立首份策略。
+func initChannelPolicy(root, channel string) error {
+	p := upgrader.DefaultPolicy()
+	p.Source, p.Channel = "official", channel
+	if err := p.Validate(); err != nil {
+		return err
+	}
+	if err := os.Setenv("VISIONNEXUS_UPDATE_KEY", filepath.Join(root, "upgrader", "release-public.pem")); err != nil {
+		return err
+	}
+	config := filepath.Join(root, "data", "configs")
+	if err := os.Mkdir(filepath.Join(config, "upgrade-center"), 0700); err != nil {
+		return fmt.Errorf("无法独占创建升级配置目录，已有站点禁止覆盖，%w", err)
+	}
+	center := upgrader.NewCenter(config, "", nil)
+	return center.SetPolicy(context.Background(), p, "installer")
 }

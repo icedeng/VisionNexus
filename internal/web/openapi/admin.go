@@ -45,7 +45,27 @@ func (a *API) admin(g *gin.RouterGroup) {
 		respond(c, gin.H{"mode": app.DeviceAccessMode, "items": items}, nil)
 	})
 	g.GET("/status", func(c *gin.Context) {
-		respond(c, gin.H{"enabled": true, "allow_http": a.S.Config.AllowHTTP, "audience": a.S.Config.Audience, "public_url": a.S.Config.PublicBaseURL, "scopes": op.Scopes, "default_actions": op.BasicActions, "deployment": "single-instance"}, nil)
+		respond(c, gin.H{"enabled": true, "allow_http": a.S.Config.AllowHTTP, "allow_owl_signature": a.S.AllowsOwlSignature(), "audience": a.S.Config.Audience, "public_url": a.S.Config.PublicBaseURL, "scopes": op.Scopes, "default_actions": op.BasicActions, "deployment": "single-instance"}, nil)
+	})
+	g.PUT("/signature-policy", func(c *gin.Context) {
+		var in struct {
+			AllowOwlSignature *bool `json:"allow_owl_signature"`
+		}
+		if err := Body(c, &in); err != nil {
+			respond(c, nil, err)
+			return
+		}
+		if in.AllowOwlSignature == nil {
+			respond(c, nil, op.Fail(400, "INVALID_SIGNATURE_POLICY", "请明确是否兼容旧 Owl 请求签名"))
+			return
+		}
+		allow := *in.AllowOwlSignature
+		if err := a.S.SetOwlSignature(allow); err != nil {
+			respond(c, nil, err)
+			return
+		}
+		c.Set("open_result", "allow_owl_signature="+strconv.FormatBool(allow))
+		respond(c, gin.H{"allow_owl_signature": allow}, nil)
 	})
 	g.GET("/apps", func(c *gin.Context) {
 		q := a.S.DB.Model(&op.App{})

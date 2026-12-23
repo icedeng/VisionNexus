@@ -197,8 +197,26 @@ func (a *API) auth(c *gin.Context) {
 		deny(op.Fail(429, "RATE_LIMITED", "请求过于频繁"))
 		return
 	}
-	for _, h := range []string{"Authorization", "X-VisionNexus-Audience", "X-VisionNexus-Timestamp", "X-VisionNexus-Nonce", "X-VisionNexus-Content-SHA256", "Content-Type", "Idempotency-Key", "Content-Encoding"} {
-		if len(c.Request.Header.Values(h)) > 1 || len(c.GetHeader(h)) > 512 || strings.ContainsAny(c.GetHeader(h), "\r\n") {
+	invalidHeader := func(h string) bool {
+		return len(c.Request.Header.Values(h)) > 1 || len(c.GetHeader(h)) > 512 || strings.ContainsAny(c.GetHeader(h), "\r\n")
+	}
+	for _, h := range []string{"Authorization", "Content-Type", "Idempotency-Key", "Content-Encoding"} {
+		if invalidHeader(h) {
+			deny(op.ErrAuth)
+			return
+		}
+	}
+	scheme, ak, sig, e := op.ParseAuthorization(c.GetHeader("Authorization"), a.S.AllowsOwlSignature())
+	if e != nil {
+		deny(e)
+		return
+	}
+	prefix, other := "X-VisionNexus-", "X-Owl-"
+	if scheme == op.OwlHMAC {
+		prefix, other = other, prefix
+	}
+	for _, field := range []string{"Audience", "Timestamp", "Nonce", "Content-SHA256"} {
+		if invalidHeader(prefix+field) || len(c.Request.Header.Values(other+field)) != 0 {
 			deny(op.ErrAuth)
 			return
 		}
@@ -208,12 +226,13 @@ func (a *API) auth(c *gin.Context) {
 		deny(op.ErrAuth)
 		return
 	}
-	audience, ts, nonce, digest := c.GetHeader("X-VisionNexus-Audience"), c.GetHeader("X-VisionNexus-Timestamp"), c.GetHeader("X-VisionNexus-Nonce"), c.GetHeader("X-VisionNexus-Content-SHA256")
+	audience, ts := c.GetHeader(prefix+"Audience"), c.GetHeader(prefix+"Timestamp")
+	nonce, digest := c.GetHeader(prefix+"Nonce"), c.GetHeader(prefix+"Content-SHA256")
 	stamp, e := strconv.ParseInt(ts, 10, 64)
 	now := time.Now().Unix()
 	n, ne := base64.RawURLEncoding.DecodeString(nonce)
 	if e != nil || strconv.FormatInt(stamp, 10) != ts || stamp < now-300 || stamp > now+300 || ne != nil || len(n) < 16 || len(nonce) > 128 || audience != a.S.Config.Audience {
-		c.Header("X-VisionNexus-Server-Time", strconv.FormatInt(now, 10))
+		c.Header(prefix+"Server-Time", strconv.FormatInt(now, 10))
 		deny(op.ErrAuth)
 		return
 	}
@@ -241,17 +260,12 @@ func (a *API) auth(c *gin.Context) {
 		deny(op.ErrAuth)
 		return
 	}
-	ak, sig, e := op.ParseAuthorization(c.GetHeader("Authorization"))
-	if e != nil {
-		deny(e)
-		return
-	}
 	p, key, e := a.S.Lookup(ak)
 	if e != nil {
 		deny(e)
 		return
 	}
-	if !op.Verify(key, op.Canonical(audience, c.Request.Method, path, query, ct, ts, nonce, c.GetHeader("Idempotency-Key"), digest), sig) {
+	if !op.Verify(key, scheme.Canonical(audience, c.Request.Method, path, query, ct, ts, nonce, c.GetHeader("Idempotency-Key"), digest), sig) {
 		deny(op.ErrAuth)
 		return
 	}
@@ -260,7 +274,7 @@ func (a *API) auth(c *gin.Context) {
 		deny(op.Fail(403, "IP_DENIED", "来源IP不允许"))
 		return
 	}
-	if e = a.S.UseNonce(ak, nonce, stamp); e != nil {
+	if e = a.S.UseNonce(p.Credential.AccessKey, nonce, stamp); e != nil {
 		result = "nonce_rejected"
 		deny(e)
 		return

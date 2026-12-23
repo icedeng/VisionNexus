@@ -62,6 +62,7 @@ const selected = ref<OpenApp | null>(null),
 const scopes = ref<string[]>([]),
   actions = ref<string[]>([]),
   allowHTTP = ref(false);
+const allowOwlSignature = ref<boolean>();
 const editOpen = ref(false),
   editing = ref(false),
   form = reactive(defaultOpenApp()),
@@ -421,7 +422,7 @@ async function refreshRoute() {
   rowPage.value = 1;
   rowTotal.value = 0;
   try {
-    if (!scopes.value.length) await loadStatus();
+    if (!isDetail.value || !scopes.value.length) await loadStatus(sequence);
     if (sequence !== routeSequence) return;
     if (isDetail.value) {
       if (selected.value?.id !== appID.value) selected.value = null;
@@ -696,12 +697,15 @@ function present(value: unknown, key = "") {
     : String(value);
 }
 watch(() => route.fullPath, refreshRoute);
-async function loadStatus() {
+async function loadStatus(sequence: number) {
   const status = await openRequest<{
     scopes: string[];
     default_actions: string[];
     allow_http: boolean;
+    allow_owl_signature?: boolean;
   }>("GET", "/status");
+  if (sequence !== routeSequence) return;
+  allowOwlSignature.value = status.allow_owl_signature;
   scopes.value = status.scopes || [];
   actions.value = [
     ...(status.default_actions || []),
@@ -720,6 +724,17 @@ async function loadStatus() {
     "aux_off",
   ];
   allowHTTP.value = status.allow_http;
+}
+async function toggleOwlSignature() {
+  if (allowOwlSignature.value === undefined) return;
+  const next = !allowOwlSignature.value;
+  await run(async () => {
+    const saved = await openRequest<{ allow_owl_signature: boolean }>(
+      "PUT", "/signature-policy", { allow_owl_signature: next }
+    );
+    allowOwlSignature.value = saved.allow_owl_signature;
+    ui.toast(saved.allow_owl_signature ? "已开启旧 Owl 请求签名兼容" : "已关闭旧 Owl 请求签名兼容");
+  });
 }
 onMounted(refreshRoute);
 onBeforeUnmount(() => {
@@ -776,6 +791,28 @@ useLeaveGuard(() => Boolean(secret.value), '一次性凭据关闭后无法再次
         重新加载
       </button>
     </div>
+
+    <label
+      v-if="!isDetail && allowOwlSignature !== undefined"
+      class="card toggle-row open-signature-policy"
+    >
+      <span>
+        <strong>兼容旧 Owl 请求签名</strong>
+        <small id="owl-signature-help">全站生效。开启后，已迁移的调用方可继续使用原 AK/SK 和 Owl 请求头。新版签名始终可用，回调签名不变。</small>
+      </span>
+      <span class="switch">
+        <input
+          type="checkbox"
+          role="switch"
+          aria-label="兼容旧 Owl 请求签名"
+          aria-describedby="owl-signature-help"
+          :checked="allowOwlSignature"
+          :disabled="blocked"
+          @click.prevent="toggleOwlSignature"
+        />
+        <span class="slider" />
+      </span>
+    </label>
 
     <section
       v-if="!isDetail"
@@ -1817,6 +1854,13 @@ useLeaveGuard(() => Boolean(secret.value), '一次性凭据关闭后无法再次
 <style scoped>
 .open-platform-page {
   min-width: 0;
+}
+.open-signature-policy {
+  margin-bottom: 12px;
+  padding: 12px 16px;
+}
+.open-signature-policy small {
+  color: var(--muted);
 }
 .open-search .input {
   width: 300px;

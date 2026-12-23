@@ -2583,6 +2583,11 @@
             "example": true,
             "type": "boolean"
           },
+          "allow_owl_signature": {
+            "description": "是否全站兼容旧 Owl 请求签名。默认关闭，新版请求签名始终可用。",
+            "example": false,
+            "type": "boolean"
+          },
           "audience": {
             "description": "签名所需的固定部署标识，大小写必须一致。",
             "example": "\u003c当前部署 Audience\u003e",
@@ -3171,6 +3176,20 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "SignaturePolicy": {
+        "additionalProperties": false,
+        "properties": {
+          "allow_owl_signature": {
+            "description": "是否全站兼容旧 Owl 请求签名。默认关闭，新版请求签名始终可用。",
+            "example": false,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "allow_owl_signature"
+        ],
         "type": "object"
       },
       "Snapshot": {
@@ -3793,7 +3812,7 @@
         "type": "http"
       },
       "ApplicationSignature": {
-        "description": "VISIONNEXUS-HMAC-SHA256 Credential=\u003cAK\u003e,Signature=\u003chex\u003e；另带Audience/timestamp/nonce/body hash，十行规范详见signing-v1.md",
+        "description": "VISIONNEXUS-HMAC-SHA256 Credential=\u003cAK\u003e,Signature=\u003chex\u003e；另带Audience/timestamp/nonce/body hash。启用旧 Owl 兼容时可整套使用 OWL-HMAC-SHA256 和 X-Owl-*，规则详见 signing-v1.md",
         "in": "header",
         "name": "Authorization",
         "type": "apiKey"
@@ -7166,6 +7185,83 @@
         "x-scope": "严格管理员 Bearer JWT；三方 AK/SK 无权调用"
       }
     },
+    "/admin/open-platform/signature-policy": {
+      "put": {
+        "description": "仅管理员可修改。保存后全站即时生效，保留新版签名和现有凭据的授权范围。开关不影响回调签名。",
+        "operationId": "put_admin_open_platform_signature_policy",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "allow_owl_signature": true
+              },
+              "schema": {
+                "$ref": "#/components/schemas/SignaturePolicy"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "code": "OK",
+                  "data": {
+                    "allow_owl_signature": true
+                  },
+                  "message": "success",
+                  "request_id": "request-001"
+                },
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/EnvelopeBase"
+                    },
+                    {
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/SignaturePolicy"
+                        }
+                      },
+                      "required": [
+                        "data"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "返回已保存的签名设置。"
+          },
+          "400": {
+            "$ref": "#/components/responses/HTTP400"
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401"
+          },
+          "413": {
+            "$ref": "#/components/responses/HTTP413"
+          },
+          "503": {
+            "$ref": "#/components/responses/HTTP503"
+          }
+        },
+        "security": [
+          {
+            "AdminJWT": []
+          }
+        ],
+        "summary": "设置旧 Owl 请求签名兼容",
+        "tags": [
+          "管理"
+        ],
+        "x-scope": "严格管理员 Bearer JWT；三方 AK/SK 无权调用"
+      }
+    },
     "/admin/open-platform/status": {
       "get": {
         "description": "返回部署信息、可授予 Scope 与默认动作。仅管理员可调用。",
@@ -7179,6 +7275,7 @@
                   "code": "OK",
                   "data": {
                     "allow_http": true,
+                    "allow_owl_signature": false,
                     "audience": "\u003c当前部署 Audience\u003e",
                     "default_actions": [
                       "left",

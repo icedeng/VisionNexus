@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -135,6 +136,99 @@ func TestSignedAPIIsolationReplayAndResourceFiltering(t *testing.T) {
 		t.Fatal("revoked credential", out.Code)
 	}
 }
+
+func TestOwlSignaturePolicy(t *testing.T) {
+	r, s, p, key := apiFixture(t)
+	const devices = "/openapi/v1/devices"
+	const policy = "/admin/open-platform/signature-policy"
+	const enable = `{"allow_owl_signature":true}`
+	const disable = `{"allow_owl_signature":false}`
+	send := func(router *gin.Engine, req *http.Request, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		out := httptest.NewRecorder()
+		router.ServeHTTP(out, req)
+		if out.Code != want {
+			t.Fatalf("%s %s: got %d, want %d: %s", req.Method, req.URL, out.Code, want, out.Body.String())
+		}
+		return out
+	}
+	owl := func(nonce string) *http.Request {
+		ts := strconv.FormatInt(time.Now().Unix(), 10)
+		digest := op.Hash(nil)
+		canonical := strings.Join([]string{"OWL-HMAC-SHA256", "visionnexus-test", "GET", devices, "size=10", "", ts, nonce, "", digest}, "\n")
+		ak := "owl_ak_" + strings.TrimPrefix(p.Credential.AccessKey, "visionnexus_ak_")
+		req := httptest.NewRequest("GET", devices+"?size=10", nil)
+		req.Header.Set("Authorization", "OWL-HMAC-SHA256 Credential="+ak+",Signature="+op.Sign(key, canonical))
+		req.Header.Set("X-Owl-Audience", "visionnexus-test")
+		req.Header.Set("X-Owl-Timestamp", ts)
+		req.Header.Set("X-Owl-Nonce", nonce)
+		req.Header.Set("X-Owl-Content-SHA256", digest)
+		return req
+	}
+	admin := gin.New()
+	New(s).Register(admin, func(c *gin.Context) { c.Set("open_admin", "operator") })
+	put := func(body string) *http.Request { return httptest.NewRequest("PUT", policy, strings.NewReader(body)) }
+	send(r, put(enable), 401)
+	for _, body := range []string{`{}`, `{"allow_owl_signature":null}`, `{"allow_owl_signature":"true"}`} {
+		send(admin, put(body), 400)
+	}
+	send(r, owl(op.Random(24)), 401)
+	send(admin, put(enable), 200)
+	status := send(admin, httptest.NewRequest("GET", "/admin/open-platform/status", nil), 200)
+	if !strings.Contains(status.Body.String(), `"allow_owl_signature":true`) {
+		t.Fatal("missing signature policy")
+	}
+	reloaded, err := op.New(s.DB, s.Config, nil)
+	if err != nil || !reloaded.AllowsOwlSignature() {
+		t.Fatal("policy did not persist", err)
+	}
+	nonce := op.Random(24)
+	out := send(r, owl(nonce), 200)
+	if !strings.Contains(out.Body.String(), "gb1") || strings.Contains(out.Body.String(), "gb2") {
+		t.Fatal("device authorization not applied")
+	}
+	send(r, signed(p, key, "GET", devices, "", nil, nonce), 401)
+	nonce = op.Random(24)
+	send(r, signed(p, key, "GET", devices, "", nil, nonce), 200)
+	send(r, owl(nonce), 401)
+	for _, change := range []func(*http.Request){
+		func(r *http.Request) { r.Header.Add("X-Owl-Nonce", "duplicate") },
+		func(r *http.Request) { r.Header.Set("X-VisionNexus-Timestamp", "") },
+		func(r *http.Request) { r.URL.RawQuery = "size=20" },
+		func(r *http.Request) {
+			r.Header.Set("Authorization", strings.Replace(r.Header.Get("Authorization"), "owl_ak_", "visionnexus_ak_", 1))
+		},
+	} {
+		req := owl(op.Random(24))
+		change(req)
+		send(r, req, 401)
+	}
+	modern := signed(p, key, "GET", devices, "", nil, op.Random(24))
+	modern.Header.Set("X-Owl-Audience", "visionnexus-test")
+	send(r, modern, 401)
+	send(admin, put(disable), 200)
+	send(r, owl(op.Random(24)), 401)
+	send(r, signed(p, key, "GET", devices, "", nil, op.Random(24)), 200)
+	send(admin, put(enable), 200)
+	if err := s.Revoke(p.App.ID, p.Credential.ID, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	send(r, owl(op.Random(24)), 401)
+	// 配置目录不可用时保存失败，不能改变运行中的策略。
+	s.Config.DataDir = filepath.Join(t.TempDir(), "missing")
+	send(admin, put(disable), 503)
+	if !s.AllowsOwlSignature() {
+		t.Fatal("failed write changed policy")
+	}
+	if err := os.WriteFile(filepath.Join(reloaded.Config.DataDir, "open-platform-signature.toml"), []byte("allow_owl_signature = invalid"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err = op.New(s.DB, reloaded.Config, nil)
+	if err != nil || reloaded.AllowsOwlSignature() {
+		t.Fatal("invalid configuration must disable Owl only", err)
+	}
+}
+
 func TestTamperedBodyDuplicateHeadersAndJSON(t *testing.T) {
 	r, _, p, key := apiFixture(t)
 	req := signed(p, key, "POST", "/openapi/v1/snapshot-tasks", "", []byte(`{"channel_id":"c1"}`), op.Random(24))
