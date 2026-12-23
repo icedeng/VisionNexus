@@ -115,11 +115,11 @@ func (m *MessageDeviceInfoResponse) UnmarshalXML(decoder *xml.Decoder, start xml
 	return nil
 }
 
-// 解码失败沿用各自的诊断格式，统一返回 400；成功后的版本和业务校验分别执行。
-func decodeDeviceReply(ctx *sip.Context, operation string, out any, format func([]byte) string) bool {
+// 设备信息和配置可能含有设备回显的登录凭据，失败时不记录原文。
+func decodeDeviceReply(ctx *sip.Context, operation string, out any) bool {
 	body := ctx.Request.Body()
 	if err := sip.XMLDecode(body, out); err != nil {
-		ctx.Log.Error(operation, "err", err, "body", format(body))
+		ctx.Log.Error(operation, "err", err, "body_size", len(body))
 		ctx.String(400, ErrXMLDecode.Error())
 		return false
 	}
@@ -128,7 +128,7 @@ func decodeDeviceReply(ctx *sip.Context, operation string, out any, format func(
 
 func (g *GB28181API) sipMessageDeviceInfo(ctx *sip.Context) {
 	var msg MessageDeviceInfoResponse
-	if !decodeDeviceReply(ctx, "sipMessageDeviceInfo", &msg, func(b []byte) string { return string(b) }) {
+	if !decodeDeviceReply(ctx, "sipMessageDeviceInfo", &msg) {
 		return
 	}
 
@@ -165,7 +165,12 @@ func (g *GB28181API) sipMessageDeviceInfo(ctx *sip.Context) {
 			return
 		}
 	}
-	extended, err := g.validateAndDecodeAppendixA4(ctx.DeviceID, msg.CmdType, ctx.Request.Body())
+	body, err := filterDeviceReply(ctx.Request.Body(), "DeviceInfo")
+	if err != nil {
+		ctx.String(400, "invalid DeviceInfo extension")
+		return
+	}
+	extended, err := g.validateAndDecodeAppendixA4(ctx.DeviceID, msg.CmdType, body)
 	if err != nil {
 		ctx.String(400, err.Error())
 		return
@@ -189,7 +194,7 @@ func (g *GB28181API) sipMessageDeviceInfo(ctx *sip.Context) {
 			return
 		}
 		defer unlockCommit()
-		g.resolvePendingDeviceQueryResult(ctx.DeviceID, msg.CmdType, msg.SN, msg.Result, ctx.Request.Body(), msg.DeviceID, decodedDeviceQuery{})
+		g.resolvePendingDeviceQueryResult(ctx.DeviceID, msg.CmdType, msg.SN, msg.Result, body, msg.DeviceID, decodedDeviceQuery{})
 		return
 	}
 
@@ -240,7 +245,7 @@ func (g *GB28181API) sipMessageDeviceInfo(ctx *sip.Context) {
 
 	// 命中通用查询等待队列（A.2.4 DeviceInfo 查询等待）。
 	stateDeviceID := firstNonEmpty(msg.DeviceID, ctx.DeviceID)
-	decoded := g.decodeDeviceQueryResult(stateDeviceID, msg.CmdType, ctx.Request.Body(), extended)
+	decoded := g.decodeDeviceQueryResult(stateDeviceID, msg.CmdType, body, extended)
 	if err := ctx.RespondString(200, "OK"); err != nil {
 		ctx.Log.Error("respond DeviceInfo", "err", err, "sn", msg.SN, "target_id", msg.DeviceID)
 		return
@@ -251,7 +256,7 @@ func (g *GB28181API) sipMessageDeviceInfo(ctx *sip.Context) {
 	}
 	defer unlockCommit()
 	g.commitDecodedQueryStateForOwnerLocked(ctx.DeviceID, stateDeviceID, msg.CmdType, decoded)
-	g.resolvePendingDeviceQueryResult(ctx.DeviceID, msg.CmdType, msg.SN, msg.Result, ctx.Request.Body(), msg.DeviceID, decoded)
+	g.resolvePendingDeviceQueryResult(ctx.DeviceID, msg.CmdType, msg.SN, msg.Result, body, msg.DeviceID, decoded)
 	if err := persist(); err != nil {
 		ctx.Log.Error("persist DeviceInfo", "err", err, "target_id", msg.DeviceID)
 	}
@@ -259,5 +264,5 @@ func (g *GB28181API) sipMessageDeviceInfo(ctx *sip.Context) {
 	// 不能把通道编码当作设备表主键，否则扩展对象会静默丢失。
 	g.persistDecodedQuery(ctx.DeviceID, msg.CmdType, decoded)
 	// 9.11 事件源侧：设备信息变化通知。
-	g.publishEventNotify(msg.CmdType, ctx.DeviceID, ctx.Request.Body())
+	g.publishEventNotify(msg.CmdType, ctx.DeviceID, body)
 }

@@ -656,6 +656,7 @@ func (g *GB28181API) sipNotifyCatalog(ctx *sip.Context) {
 	}
 	msg.CmdType = strings.TrimSpace(msg.CmdType)
 	msg.DeviceID = strings.TrimSpace(msg.DeviceID)
+	normalizeDeviceCatalogItems(msg.Item, version)
 	if err := g.validateCatalogEnvelope(ctx, msg, true); err != nil {
 		ctx.String(400, "invalid catalog notify")
 		return

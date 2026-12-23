@@ -4,8 +4,8 @@ import { isAxiosError } from 'axios'
 import { Download as DownloadIcon, LoaderCircle, ShieldAlert, UploadCloud } from '@lucide/vue'
 import { errorMessage } from '../../services/api'
 import { http } from '../../services/http'
-import { artifacts, bytes, grades, platform, stamp } from './presentation'
-import type { Artifact, Download, Environment } from './types'
+import { artifacts, bytes, grades, installedPackage, platform, stamp } from './presentation'
+import type { Artifact, Download, Environment, Package } from './types'
 
 const props = defineProps<{ environment: Environment; limit?: number; disabled: boolean; download?: Download; downloading: boolean; checkFailed: boolean }>()
 const emit = defineEmits<{ refresh: []; download: [value: Download]; notes: [value: Artifact]; transferring: [value: boolean] }>()
@@ -60,12 +60,14 @@ async function upload() {
   if (!body.size || body.size > props.limit) { failure.value = `发布包为空或超过 ${bytes(props.limit)}。`; return }
   begin('upload', body.size)
   try {
-    const response = await http.post('/app/upgrade/packages', body, {
+    const response = await http.post<Package>('/app/upgrade/packages', body, {
       headers: { 'Content-Type': 'application/octet-stream' }, signal, timeout: 1200000,
       onUploadProgress: event => { transferred.value = event.loaded },
     })
     file.value = undefined
-    success.value = `发布包 ${response.data.version} 校验通过，请核对兼容结果。`
+    success.value = installedPackage(response.data, props.environment)
+      ? `发布包 ${response.data.version} 与当前运行的构建一致，无需重复安装。`
+      : `发布包 ${response.data.version} 校验通过，请核对兼容结果。`
     emit('refresh')
   } catch (error) { failure.value = errorMessage(error, '上传或校验失败，请重新选择发布包。') }
   finally { finish() }

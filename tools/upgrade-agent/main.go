@@ -30,6 +30,7 @@ func main() {
 	flag.StringVar(&d.Project, "project", "", "实际 Compose 项目名")
 	flag.StringVar(&d.Service, "service", "visionnexus", "应用服务名")
 	flag.StringVar(&d.Postgres, "postgres", "postgres", "数据库服务名")
+	flag.BoolVar(&d.HostPostgres, "host-postgres", false, "独立三服务使用宿主机 PostgreSQL")
 	flag.StringVar(&d.Media, "media", "zlm", "媒体服务名")
 	flag.StringVar(&d.HealthURL, "health", "http://127.0.0.1:15123/health", "应用本地健康地址")
 	flag.Parse()

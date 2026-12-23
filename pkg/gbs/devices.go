@@ -769,6 +769,7 @@ type CatalogItemInfo struct {
 	hasMobileDeviceType      bool
 	hasHorizontalFieldAngle  bool
 	hasVerticalFieldAngle    bool
+	hasGrassrootsCode        bool
 	hasPointType             bool
 	hasInstallTime           bool
 	hasContactInfo           bool
@@ -795,7 +796,7 @@ func (i *CatalogItemInfo) UnmarshalXML(decoder *xml.Decoder, start xml.StartElem
 		HorizontalFieldAngle     *float64 `xml:"HorizontalFieldAngle"`
 		VerticalFieldAngle       *float64 `xml:"VerticalFieldAngle"`
 		MaxViewDistance          float64  `xml:"MaxViewDistance"`
-		GrassrootsCode           string   `xml:"GrassrootsCode"`
+		GrassrootsCode           *string  `xml:"GrassrootsCode"`
 		PointType                *int     `xml:"PointType"`
 		PointCommonName          string   `xml:"PointCommonName"`
 		MAC                      string   `xml:"MAC"`
@@ -823,7 +824,6 @@ func (i *CatalogItemInfo) UnmarshalXML(decoder *xml.Decoder, start xml.StartElem
 		SVCTimeSupportMode:       value.SVCTimeSupportMode,
 		SSVCRatioSupportList:     strings.TrimSpace(value.SSVCRatioSupportList),
 		MaxViewDistance:          value.MaxViewDistance,
-		GrassrootsCode:           strings.TrimSpace(value.GrassrootsCode),
 		PointCommonName:          value.PointCommonName,
 		MAC:                      strings.TrimSpace(value.MAC),
 		FunctionType:             strings.TrimSpace(value.FunctionType),
@@ -831,6 +831,9 @@ func (i *CatalogItemInfo) UnmarshalXML(decoder *xml.Decoder, start xml.StartElem
 		ManagementUnit:           value.ManagementUnit,
 		IndustrialClassification: strings.TrimSpace(value.IndustrialClassification),
 		RawXML:                   value.RawXML,
+	}
+	if value.GrassrootsCode != nil {
+		i.GrassrootsCode, i.hasGrassrootsCode = strings.TrimSpace(*value.GrassrootsCode), true
 	}
 	if value.PTZType != nil {
 		i.PTZTypeList, i.hasPTZType = strings.TrimSpace(*value.PTZType), true

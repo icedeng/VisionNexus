@@ -22,6 +22,8 @@ type Deployment struct {
 	Project       string            `json:"project,omitempty"`
 	Service       string            `json:"service"`
 	Postgres      string            `json:"postgres,omitempty"`
+	HostPostgres  bool              `json:"host_postgres,omitempty"`
+	HostDatabase  string            `json:"host_database,omitempty"`
 	Media         string            `json:"media,omitempty"`
 	HealthURL     string            `json:"health_url"`
 	Mounts        map[string]string `json:"mounts"`
@@ -66,6 +68,9 @@ func (d Deployment) validate(root string) error {
 	}
 	if d.Architecture != "amd64" && d.Architecture != "arm64" {
 		return errors.New("尚未支持此架构")
+	}
+	if d.HostPostgres && (d.Mode != "standalone" || d.Verified && !digestPattern.MatchString(d.HostDatabase)) || !d.HostPostgres && d.HostDatabase != "" {
+		return errors.New("仅独立三服务可登记宿主 PostgreSQL")
 	}
 	switch d.Mode {
 	case "native":

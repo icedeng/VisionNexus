@@ -9,12 +9,12 @@ import ReleaseDetails from '../features/upgrade/ReleaseDetails.vue'
 import ReleaseTransfer from '../features/upgrade/ReleaseTransfer.vue'
 import TaskHistory from '../features/upgrade/TaskHistory.vue'
 import TaskProgress from '../features/upgrade/TaskProgress.vue'
-import { artifacts, checkSummary, modes, platform, sources, sourceText, stamp } from '../features/upgrade/presentation'
+import { artifacts, checkSummary, installedPackage, modes, phaseText, platform, sources, sourceText, stamp } from '../features/upgrade/presentation'
 import { useUpgradeNoticeStore } from '../stores/upgrade-notice'
 import { useUpgrade } from '../features/upgrade/useUpgrade'
 import type { Artifact, Download, Package } from '../features/upgrade/types'
 
-const { environment: env, status, task, historyRevision, loading, unavailable, pending, busy, recovering, locked,
+const { environment: env, status, task, result, dismissResult, historyRevision, loading, unavailable, pending, busy, recovering, locked,
   downloading, download, signal, refresh, chosen, checking, starting, installError, preflight, inspect, install, closeDialog } = useUpgrade()
 const notice = useUpgradeNoticeStore()
 // 登录检查可能晚于页面首次加载完成，此时同步升级中心的本地结果。
@@ -36,7 +36,9 @@ const pausing = ref(false)
 const guide = shallowRef<{ mode: 'manual' | 'notes' | 'agent'; release?: Artifact | Package }>()
 const online = computed(() => policy.value?.source !== 'offline')
 const latestError = computed(() => checkError.value || env.value?.check_error)
-const canReload = computed(() => task.value?.phase === 'succeeded' && task.value.version === env.value?.version && (!task.value.build || task.value.build === env.value?.build))
+const history = shallowRef<InstanceType<typeof TaskHistory>>()
+const succeeded = computed(() => result.value?.phase === 'succeeded')
+const releases = computed(() => status.value?.releases?.filter(item => !installedPackage(item, env.value)) || [])
 const ready = computed(() => !locked.value && !disconnected.value && !downloading.value && !transferring.value && !sourceBusy.value)
 const reason = (action: string) => env.value?.blocked_reasons[action]?.join('；')
 const blocked = (item: Package) => item.blocked_reason || (item.format !== 2 ? '缺少可信结构证明，需人工维护' : '') || (!caps.value?.install ? reason('install') || '当前部署需人工维护' : '')
@@ -71,6 +73,10 @@ function saved() {
   refresh()
 }
 function track(item: Download) { download.value = item; refresh() }
+function refreshStatus() {
+  if (succeeded.value) dismissResult()
+  void refresh()
+}
 function reloadPage() { window.location.reload() }
 </script>
 
@@ -79,7 +85,7 @@ function reloadPage() { window.location.reload() }
     <header class="page-head">
       <div class="button-row"><h1 class="page-title">版本升级</h1><span v-if="env" class="card-sub">{{ stamp(env.last_checked_at, '') ? `上次成功检查　${stamp(env.last_checked_at)}` : '尚未检查' }}</span></div>
       <div class="head-actions">
-        <button class="btn" :disabled="loading || starting" @click="refresh()"><RefreshCcw :class="{ 'animate-spin': loading }" />刷新状态</button>
+        <button class="btn" :disabled="loading || starting" @click="refreshStatus"><RefreshCcw :class="{ 'animate-spin': loading }" />刷新状态</button>
         <button v-if="env && online" class="btn btn-primary" :disabled="!caps?.check || sourceBusy || locked || transferring || downloading" @click="checkUpdates">
           <LoaderCircle v-if="sourceBusy" class="animate-spin" /><Search v-else />{{ sourceBusy ? '正在检查…' : '检查更新' }}
         </button>
@@ -115,21 +121,31 @@ function reloadPage() { window.location.reload() }
         <LoaderCircle class="animate-spin" /><span>正在确认是否已受理。将按原请求标识查询，结果明确前不能创建其他安装。</span>
         <button v-if="env.agent_state === 'ready' && !busy && !recovering" class="btn btn-sm" :disabled="loading || disconnected" @click="install(true)">按原请求重试</button>
       </div>
-      <section v-if="task && (busy || recovering || canReload || ['failed', 'rolled_back', 'resolved'].includes(task.phase))" class="card card-pad">
+      <section v-if="task && (busy || recovering)" class="card card-pad">
         <TaskProgress :task="task" />
-        <button v-if="canReload" class="btn btn-primary mt-4" @click="reloadPage"><CheckCircle2 />重新加载管理端</button>
       </section>
+      <div v-else-if="result" class="warning-box" :class="{ success: succeeded }" :role="succeeded ? 'status' : 'alert'">
+        <CheckCircle2 v-if="succeeded" /><ShieldAlert v-else />
+        <span v-if="succeeded">已升级至 {{ result.version }}，请重新加载管理端以使用新版本。</span>
+        <span v-else>{{ result.version }} {{ phaseText[result.phase] }}。{{ result.message }}</span>
+        <div class="button-row">
+          <button v-if="succeeded" class="btn btn-sm btn-primary" @click="reloadPage">重新加载管理端</button>
+          <button class="btn btn-sm" @click="history?.show(result)">查看详情</button>
+          <button class="btn btn-sm btn-ghost" @click="dismissResult">关闭</button>
+        </div>
+      </div>
       <div v-if="latestError" class="warning-box" role="alert"><ShieldAlert />{{ latestError }}</div>
       <template v-if="!locked">
         <ReleaseTransfer :environment="env" :limit="status?.max_upload_bytes" :disabled="sourceBusy || !!unavailable" :download="download" :downloading="downloading" :check-failed="!!latestError"
           @transferring="transferring = $event" @refresh="refresh()" @download="track" @notes="guide = { mode: 'notes', release: $event }" />
-        <section v-if="status?.releases?.length && env.agent_state === 'ready'" class="card card-pad">
+        <section v-if="releases.length && env.agent_state === 'ready'" class="card card-pad">
           <div class="card-head"><h2 class="card-title">已校验发布包</h2></div>
-          <div v-for="item in status.releases" :key="item.id" class="release-row">
+          <div v-for="item in releases" :key="item.id" class="release-row">
             <div>
               <div class="button-row"><strong>{{ item.version }}</strong> · {{ sourceText(item.source) }} · {{ artifacts[item.artifact_type || ''] || '应用镜像' }} · {{ platform(item) }}
                 <span class="status" :class="blocked(item) ? 'warning' : 'online'">{{ blocked(item) ? '需维护' : '可预检' }}</span>
               </div>
+              <p v-if="item.version === env.version && item.build" class="card-sub">发布包构建　{{ item.build }}</p>
               <p class="card-sub">{{ blocked(item) || item.impact }}</p>
             </div>
             <div class="button-row">
@@ -160,7 +176,7 @@ function reloadPage() { window.location.reload() }
           <p v-for="(notice, index) in env.notifications" :key="index" class="card-sub">{{ stamp(notice.time) }}　{{ notice.message }}</p>
         </details>
       </section>
-      <TaskHistory :environment="env" :task="task" :revision="historyRevision" />
+      <TaskHistory ref="history" :environment="env" :task="task" :revision="historyRevision" />
       <PolicyEditor :environment="env" :open="editing" @close="editing = false" @saved="saved" />
       <ReleaseDetails :open="!!guide" :environment="env" :mode="guide?.mode || 'manual'" :release="guide?.release" @close="guide = undefined" />
       <ModalDialog :open="!!chosen" :title="`确认安装 ${chosen?.version || ''}`" scroll-body @close="!starting && closeDialog()">
@@ -173,6 +189,7 @@ function reloadPage() { window.location.reload() }
           <dt>服务影响</dt><dd>{{ preflight.impact || (env.mode === 'quick' ? '应用与媒体服务一起中断' : '应用服务短暂中断') }}</dd>
           <dt>当前业务</dt><dd v-if="preflight.activity?.known">预览 {{ preflight.activity.previews }} 路，推拉流 {{ preflight.activity.streams }} 路，语音 {{ preflight.activity.voice }} 路，录像 {{ preflight.activity.recordings }} 路，取证 {{ preflight.activity.evidence }} 项，下载 {{ preflight.activity.downloads }} 项</dd><dd v-else>待确认</dd>
           <dt>备份位置</dt><dd>{{ preflight.backup }} · 安装前生成</dd>
+          <dt>备份保留</dt><dd>按升级任务保存，代理不按天数或版本数自动清理。</dd>
           <dt>恢复范围</dt><dd>兼容时恢复旧应用，不自动恢复业务数据库。</dd>
           <template v-if="preflight.preflight_id"><dt>确认有效期</dt><dd>{{ stamp(preflight.expires_at) }}</dd></template>
         </dl>
@@ -192,6 +209,7 @@ function reloadPage() { window.location.reload() }
 .upgrade { font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
 .upgrade > :is(.card, .warning-box) { margin-bottom: 14px; }
 .upgrade .warning-box { flex-wrap: wrap; align-items: center; }
+.warning-box.success { color: var(--green); background: var(--green-soft); border-color: #bde2d1; }
 .upgrade .warning-box span { flex: 1 1 260px; }
 .version { font-size: 22px; color: var(--ink-strong); line-height: 1.25; }
 .btn-ghost, summary { color: var(--blue); }

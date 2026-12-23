@@ -195,6 +195,7 @@ func (g *GB28181API) sipMessageCatalog(ctx *sip.Context) {
 	}
 	msg.CmdType = strings.TrimSpace(msg.CmdType)
 	msg.DeviceID = strings.TrimSpace(msg.DeviceID)
+	normalizeDeviceCatalogItems(msg.Item, version)
 	if err := g.validateCatalogEnvelope(ctx, msg, false); err != nil {
 		ctx.String(400, err.Error())
 		return
@@ -401,10 +402,11 @@ func validateCatalogItemValuesWithCompatibility(item Channels, version GBProtoco
 		}
 	}
 	if version == GBVersion30 {
-		if err := validateCatalog30RequiredFields(item, compatible); err != nil {
+		capabilityOnly := compatible && isGBCameraIdentifier(item.ChannelID) && deviceCatalogCapabilityOnly(info)
+		if err := validateCatalog30RequiredFields(item, compatible, capabilityOnly); err != nil {
 			return err
 		}
-		if err := validateCatalog30Info(info); err != nil {
+		if err := validateCatalog30Info(info, capabilityOnly); err != nil {
 			return err
 		}
 	}
@@ -420,7 +422,7 @@ func validateCatalogItemValuesWithCompatibility(item Channels, version GBProtoco
 	return nil
 }
 
-func validateCatalog30RequiredFields(item Channels, compatible bool) error {
+func validateCatalog30RequiredFields(item Channels, compatible, capabilityOnly bool) error {
 	deviceID := strings.TrimSpace(item.ChannelID)
 	if deviceID == "" {
 		// 内部字段级校验调用可不带目录项标识；协议入口在调用本函数前已校验 DeviceID。
@@ -507,7 +509,7 @@ func validateCatalog30RequiredFields(item Channels, compatible bool) error {
 		}
 		// 附录 J 的 132 摄像机示例允许整个 Info 缺省；设备携带 Info 时，
 		// 再按 A.2.1.9 校验其中的摄像机条件必填字段。
-		if isGBCameraIdentifier(deviceID) && item.Info.XMLName.Local != "" {
+		if isGBCameraIdentifier(deviceID) && item.Info.XMLName.Local != "" && !capabilityOnly {
 			return validateCatalog30CameraRequiredFields(item)
 		}
 		return nil
@@ -576,8 +578,8 @@ func isGBCameraIdentifier(value string) bool {
 	}
 }
 
-func validateCatalog30Info(info CatalogItemInfo) error {
-	if info.XMLName.Local != "" && strings.TrimSpace(info.GrassrootsCode) == "" {
+func validateCatalog30Info(info CatalogItemInfo, capabilityOnly bool) error {
+	if !capabilityOnly && info.XMLName.Local != "" && strings.TrimSpace(info.GrassrootsCode) == "" {
 		return fmt.Errorf("protocol 3.0 Catalog item Info requires GrassrootsCode")
 	}
 	if !validSlashSeparatedIntegers(info.PhotoelectricImagingType, 1, map[int]struct{}{1: {}, 2: {}, 3: {}, 4: {}, 5: {}, 9: {}}) {
@@ -1239,7 +1241,7 @@ func (g *GB28181API) saveCatalogChannelsContext(ctx context.Context, deviceID st
 			ChannelID: item.ChannelID,
 			Name:      item.Name,
 			PTZType:   item.Info.PTZType,
-			IsOnline:  item.Status == "OK" || item.Status == "ON",
+			IsOnline:  strings.EqualFold(strings.TrimSpace(item.Status), "ON") || item.Status == "OK",
 			Ext:       catalogChannelExt(item),
 			Type:      ipc.TypeGB28181,
 		})

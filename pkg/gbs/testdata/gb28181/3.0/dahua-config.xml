@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="GB18030"?>
+<Response>
+    <CmdType>ConfigDownload</CmdType>
+    <SN>503</SN>
+    <DeviceID>34020000001320000001</DeviceID>
+    <BasicParam>
+        <Name>Sample</Name>
+        <DeviceID>34020000001320000001</DeviceID>
+        <SIPServerID>34020000002000000001</SIPServerID>
+        <SIPServerIP>192.0.2.10</SIPServerIP>
+        <SIPServerPort>5060</SIPServerPort>
+        <DomainName>3402000000</DomainName>
+        <Expiration>3600</Expiration>
+        <Password>fixture-only</Password>
+        <HeartBeatInterval>60</HeartBeatInterval>
+        <HeartBeatCount>3</HeartBeatCount>
+        <PositionCapability>0</PositionCapability>
+    </BasicParam>
+    <Result>OK</Result>
+</Response>

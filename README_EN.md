@@ -12,6 +12,8 @@ VisionNexus is a Go and Vue 3 platform for video monitoring, device management a
 
 ## Deployment options for v1.0.0
 
+New servers default to separate VisionNexus, ZLM and PostgreSQL containers. The production profile adds scheduled maintenance to the same layout.
+
 | Mode | Best suited to | Components |
 | --- | --- | --- |
 | [Quick deployment](docs/deployment/docker.md#快速部署) | Single-host trials | A combined VisionNexus and ZLM image with SQLite |

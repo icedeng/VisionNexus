@@ -345,6 +345,7 @@ func validateBasicParamResponseStructureWithCompatibility(body []byte, version G
 	basicDepth := 0
 	childDepth := 0
 	basicSeen := false
+	legacyRegistration := false
 	lastOrder := -1
 	seen := make(map[string]int, len(basicParamResponseFields))
 	for {
@@ -381,6 +382,10 @@ func validateBasicParamResponseStructureWithCompatibility(body []byte, version G
 				fieldVersion = GBVersion20
 			}
 			order, supported := basicParamResponseFieldOrder(fieldVersion, name)
+			if compatible && !supported {
+				order, supported = basicParamResponseFieldOrder(GBVersion11, name)
+				legacyRegistration = true
+			}
 			if !supported {
 				return fmt.Errorf("ConfigDownload BasicParam field %s is not supported by %s", name, version.StandardName())
 			}
@@ -413,6 +418,9 @@ func validateBasicParamResponseStructureWithCompatibility(body []byte, version G
 	}
 	if !basicSeen {
 		return nil
+	}
+	if legacyRegistration {
+		version = GBVersion11
 	}
 	for _, field := range basicParamResponseRequiredFields(version) {
 		if seen[field] == 0 {
