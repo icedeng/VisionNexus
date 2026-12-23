@@ -1,6 +1,6 @@
 # VisionNexus 部署入口
 
-新服务器有完整发行包时，按[离线一键安装与首次登录](../docs/deployment/install.md)执行。需要分阶段挂盘、独立构建或自定义部署时，使用下面的源码部署流程。
+新服务器按[在线或离线一键安装与首次登录](../docs/deployment/install.md)执行。需要分阶段挂盘、独立构建或自定义部署时，使用下面的源码部署流程。
 
 从仓库根目录执行 [`deploy.sh`](docker/deploy.sh)。新服务器默认使用独立三服务，应用、ZLM 和 PostgreSQL 各运行一个容器。需要定时备份和巡检时选 `production`，同样采用三服务。`quick` 仅供显式选择的试用环境。三种方式默认使用相同端口。已有服务先做[备份与恢复演练](../docs/deployment/backup-restore.md)。
 

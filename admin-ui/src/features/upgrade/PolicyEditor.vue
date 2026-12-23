@@ -174,7 +174,7 @@ async function save() {
     <template #footer>
       <p v-if="failure" class="field-error" role="alert">{{ failure }}</p>
       <button class="btn" :disabled="busy" @click="review ? review = false : emit('close')">{{ review ? '返回修改' : '取消' }}</button>
-      <button v-if="review" class="btn btn-primary" :disabled="busy" @click="save">确认生效</button>
+      <button v-if="review" class="btn btn-primary" :disabled="busy" @click="save">确认保存</button>
       <button v-else class="btn btn-primary" :disabled="busy" type="submit" form="upgrade-policy">保存策略</button>
     </template>
   </ModalDialog>

@@ -11,10 +11,21 @@ if [[ -e storage.mounts ]]; then
     [[ $(findmnt -n -o UUID --target "$path") == "$uuid" ]] || fail "$path 设备不匹配"
   done <storage.mounts
 fi
-for dir in data data/{configs,logs,recordings,postgres,zlm-config,fflogs} backups upgrader upgrader/socket; do
+database=postgres
+if [[ -f .database ]]; then database=$(cat .database); fi
+db_dirs=()
+db_files=()
+case "$database" in
+  postgres) db_dirs=(data/postgres); db_files=(postgres-init.sh) ;;
+  mysql) db_dirs=(data/mysql); db_files=(installer-db.py) ;;
+  sqlite) db_files=(installer-db.py) ;;
+  external-postgres|external-mysql) db_files=(installer-db.py database.json db-password) ;;
+  *) fail '未知数据库配置' ;;
+esac
+for dir in data data/{configs,logs,recordings,zlm-config,fflogs} "${db_dirs[@]}" backups upgrader upgrader/socket; do
   [[ -d $dir && ! -L $dir ]] || fail "$dir 不存在或为软链接"
 done
-for file in .env docker-compose.yml postgres-init.sh data/configs/config.toml; do
+for file in .env docker-compose.yml "${db_files[@]}" data/configs/config.toml; do
   [[ -s $file && ! -L $file ]] || fail "$file 缺失或异常"
 done
 # 升级代理按行更新应用标签。拒绝缺项及重复项，避免回退时使用错误镜像。
@@ -32,9 +43,9 @@ LC_ALL=C awk -F= '
   }
   END {if(names==1) exit 1}
 ' .env || fail '请同时配置有效的数据库名称和应用角色'
-for dir in data/configs data/recordings data/logs data/postgres data/zlm-config data/fflogs backups; do
+for dir in data/configs data/recordings data/logs "${db_dirs[@]}" data/zlm-config data/fflogs backups; do
   # PostgreSQL 初始化后由容器内的 postgres 用户独占数据目录。
-  [[ $dir == data/postgres || -w $dir ]] || fail "$dir 无写权限"
+  [[ $dir == data/postgres || $dir == data/mysql || -w $dir ]] || fail "$dir 无写权限"
   available=$(df -Pk "$dir" | awk 'END {print $4}')
   [[ $available =~ ^[0-9]+$ && $available -gt 0 ]] || fail "$dir 空间不足"
 done

@@ -1,6 +1,6 @@
 # 数据库配置与迁移
 
-首版 `v1.0.0` 的结构基线为 `0.0.38`，当前源码的 [SchemaVersion](../../internal/data/schema.go) 为 `0.0.41`。快速部署默认使用 SQLite，独立三服务与生产运维默认使用 [PostgreSQL](postgresql.md)。自管数据库也可使用 MySQL。更换连接配置不会复制数据。
+首版 `v1.0.0` 的结构基线为 `0.0.38`，当前源码的 [SchemaVersion](../../internal/data/schema.go) 为 `0.0.41`。快速部署默认使用 SQLite，独立三服务与生产运维默认使用 [PostgreSQL](postgresql.md)。使用[在线安装器](install.md)时可选内置 PostgreSQL、MySQL 或 SQLite，也可接入已有 PostgreSQL / MySQL 实例中的专用空库。更换连接配置不会复制数据。
 
 ## 当前源码的升级注意事项
 

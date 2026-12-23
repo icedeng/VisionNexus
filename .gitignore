@@ -101,6 +101,7 @@ docs/protocols/standards/*.pdf
 !/deployments/scripts/maintenance.sh
 !/deployments/scripts/prepare-host.sh
 !/deployments/scripts/install.py
+!/deployments/scripts/installer-db.py
 !/deployments/sql/
 !/deployments/sql/postgresql/
 !/deployments/sql/postgresql/20261104-recording-query-indexes.sql

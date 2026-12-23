@@ -47,12 +47,41 @@ export interface Task {
   sha256?: string
   source?: string
   backup?: string
+  backup_pruned_at?: string
   started_at: string
   updated_at: string
   policy_version?: number
   resolved_by?: string
   resolution?: string
   events?: { time: string; phase: string; message: string }[]
+}
+
+export interface StoragePolicy {
+  backup_keep: number
+  package_keep: number
+  image_keep: number
+  history_keep: number
+}
+export interface StorageUsage {
+  count: number
+  bytes: number
+  removable: number
+  removable_bytes: number
+}
+export interface CleanupResult {
+  time: string
+  actor: string
+  removed: number
+  message: string
+}
+export interface StorageReport {
+  backups: StorageUsage
+  packages: StorageUsage
+  images: StorageUsage
+  history: StorageUsage
+  last_cleanup?: CleanupResult
+  token?: string
+  warning?: string
 }
 
 export interface Policy {
@@ -69,6 +98,8 @@ export interface Policy {
   interval_minutes?: number
   check_on_login?: boolean
   check_on_startup?: boolean
+  backup_keep?: number
+  storage?: StoragePolicy
   notify: boolean
   auto_download: boolean
   auto_install: boolean

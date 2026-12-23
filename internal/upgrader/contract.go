@@ -102,14 +102,18 @@ func (b Activity) Block(auto bool) string {
 	return ""
 }
 
+const maxBackupKeep = 100
+
 type Probe struct {
 	Target
-	Activity          Activity `json:"activity"`
-	PolicyVersion     int64    `json:"policy_version"`
-	PolicyHash        string   `json:"policy_hash"`
-	AuthorizedArchive string   `json:"authorized_archive"`
-	AutoInstall       bool     `json:"auto_install"`
-	Guard             string   `json:"guard"`
+	Activity          Activity       `json:"activity"`
+	Storage           *StoragePolicy `json:"storage,omitempty"`
+	BackupKeep        int            `json:"backup_keep,omitempty"`
+	PolicyVersion     int64          `json:"policy_version"`
+	PolicyHash        string         `json:"policy_hash"`
+	AuthorizedArchive string         `json:"authorized_archive"`
+	AutoInstall       bool           `json:"auto_install"`
+	Guard             string         `json:"guard"`
 }
 type Preflight struct {
 	ID        string    `json:"preflight_id"`
@@ -137,23 +141,33 @@ type Policy struct {
 	AutoCheck bool      `json:"auto_check"`
 	CheckTime string    `json:"check_time"`
 	// 未指定计划的旧策略仍由 AutoCheck 控制每日检查，保持旧维护计划的序列化摘要。
-	CheckSchedule   string `json:"check_schedule,omitempty"`
-	CheckWeekday    int    `json:"check_weekday,omitempty"`
-	IntervalMinutes int    `json:"interval_minutes,omitempty"`
-	CheckOnLogin    bool   `json:"check_on_login,omitempty"`
-	CheckOnStartup  bool   `json:"check_on_startup,omitempty"`
-	Notify          bool   `json:"notify"`
-	AutoDownload    bool   `json:"auto_download"`
-	AutoInstall     bool   `json:"auto_install"`
-	Zone            string `json:"zone"`
-	Start           string `json:"start"`
-	End             string `json:"end"`
+	CheckSchedule   string         `json:"check_schedule,omitempty"`
+	CheckWeekday    int            `json:"check_weekday,omitempty"`
+	IntervalMinutes int            `json:"interval_minutes,omitempty"`
+	CheckOnLogin    bool           `json:"check_on_login,omitempty"`
+	CheckOnStartup  bool           `json:"check_on_startup,omitempty"`
+	Storage         *StoragePolicy `json:"storage,omitempty"`
+	BackupKeep      int            `json:"backup_keep,omitempty" minimum:"0" maximum:"100"` // 保留最近的成功升级备份份数，0 表示全部保留
+	Notify          bool           `json:"notify"`
+	AutoDownload    bool           `json:"auto_download"`
+	AutoInstall     bool           `json:"auto_install"`
+	Zone            string         `json:"zone"`
+	Start           string         `json:"start"`
+	End             string         `json:"end"`
 }
 
 func DefaultPolicy() Policy {
 	return Policy{Source: "offline", Channel: "stable", Notify: true, Zone: "Asia/Shanghai", CheckTime: "01:00", Start: "02:00", End: "04:00"}
 }
 func (p Policy) Validate() error {
+	if p.Storage != nil {
+		if err := p.Storage.validate(); err != nil {
+			return err
+		}
+	}
+	if p.BackupKeep < 0 || p.BackupKeep > maxBackupKeep {
+		return errors.New("升级备份保留数量应为 0 至 100，0 表示全部保留")
+	}
 	if !slices.Contains([]string{"official", "github", "private", "offline"}, p.Source) || !slices.Contains([]string{"stable", "beta"}, p.Channel) {
 		return errors.New("更新来源或通道无效")
 	}

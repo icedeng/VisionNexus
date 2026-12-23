@@ -66,6 +66,8 @@ type Task struct {
 	StartedAt       time.Time   `json:"started_at"`
 	UpdatedAt       time.Time   `json:"updated_at"`
 	Backup          string      `json:"backup,omitempty"`
+	HistoryPruned   bool        `json:"history_pruned,omitempty"`
+	BackupPrunedAt  *time.Time  `json:"backup_pruned_at,omitempty"`
 	Events          []TaskEvent `json:"events"`
 }
 type TaskEvent struct {

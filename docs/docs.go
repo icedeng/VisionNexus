@@ -629,6 +629,115 @@ const docTemplate = `{
                 }
             }
         },
+        "/app/upgrade/storage": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "tags": [
+                    "System"
+                ],
+                "summary": "查看本站升级存储用量和清理预览",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/upgrader.StorageReport"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/api.SwaggerErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/app/upgrade/storage/cleanup": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "tags": [
+                    "System"
+                ],
+                "summary": "按已保存的策略确认清理",
+                "parameters": [
+                    {
+                        "description": "本次预览凭据",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/upgrader.CleanupInput"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/upgrader.CleanupResult"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/api.SwaggerErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/app/upgrade/storage/policy": {
+            "put": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "tags": [
+                    "System"
+                ],
+                "summary": "保存升级存储保留数量",
+                "parameters": [
+                    {
+                        "description": "当前策略版本与各类资源保留数",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/upgrader.StoragePolicyInput"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/upgrader.Policy"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/api.SwaggerErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/app/upgrade/tasks": {
             "get": {
                 "security": [
@@ -7210,6 +7319,9 @@ const docTemplate = `{
                 "available": {
                     "type": "boolean"
                 },
+                "backup_retention": {
+                    "type": "boolean"
+                },
                 "max_upload_bytes": {
                     "type": "integer",
                     "format": "int64"
@@ -7228,6 +7340,9 @@ const docTemplate = `{
                 },
                 "source": {
                     "type": "string"
+                },
+                "storage": {
+                    "type": "boolean"
                 },
                 "task": {
                     "$ref": "#/definitions/upgrader.Task"
@@ -9609,6 +9724,31 @@ const docTemplate = `{
                 }
             }
         },
+        "upgrader.CleanupInput": {
+            "type": "object",
+            "properties": {
+                "token": {
+                    "type": "string"
+                }
+            }
+        },
+        "upgrader.CleanupResult": {
+            "type": "object",
+            "properties": {
+                "actor": {
+                    "type": "string"
+                },
+                "message": {
+                    "type": "string"
+                },
+                "removed": {
+                    "type": "integer"
+                },
+                "time": {
+                    "type": "string"
+                }
+            }
+        },
         "upgrader.Download": {
             "type": "object",
             "properties": {
@@ -9809,6 +9949,12 @@ const docTemplate = `{
                 "auto_install": {
                     "type": "boolean"
                 },
+                "backup_keep": {
+                    "description": "保留最近的成功升级备份份数，0 表示全部保留",
+                    "type": "integer",
+                    "maximum": 100,
+                    "minimum": 0
+                },
                 "channel": {
                     "type": "string"
                 },
@@ -9845,6 +9991,9 @@ const docTemplate = `{
                 },
                 "start": {
                     "type": "string"
+                },
+                "storage": {
+                    "$ref": "#/definitions/upgrader.StoragePolicy"
                 },
                 "updated_at": {
                     "type": "string"
@@ -9939,6 +10088,87 @@ const docTemplate = `{
                 }
             }
         },
+        "upgrader.StoragePolicy": {
+            "type": "object",
+            "properties": {
+                "backup_keep": {
+                    "type": "integer",
+                    "maximum": 100,
+                    "minimum": 0
+                },
+                "history_keep": {
+                    "type": "integer",
+                    "maximum": 10000,
+                    "minimum": 0
+                },
+                "image_keep": {
+                    "type": "integer",
+                    "maximum": 100,
+                    "minimum": 0
+                },
+                "package_keep": {
+                    "type": "integer",
+                    "maximum": 100,
+                    "minimum": 0
+                }
+            }
+        },
+        "upgrader.StoragePolicyInput": {
+            "type": "object",
+            "properties": {
+                "storage": {
+                    "$ref": "#/definitions/upgrader.StoragePolicy"
+                },
+                "version": {
+                    "type": "integer"
+                }
+            }
+        },
+        "upgrader.StorageReport": {
+            "type": "object",
+            "properties": {
+                "backups": {
+                    "$ref": "#/definitions/upgrader.StorageUsage"
+                },
+                "history": {
+                    "$ref": "#/definitions/upgrader.StorageUsage"
+                },
+                "images": {
+                    "$ref": "#/definitions/upgrader.StorageUsage"
+                },
+                "last_cleanup": {
+                    "$ref": "#/definitions/upgrader.CleanupResult"
+                },
+                "packages": {
+                    "$ref": "#/definitions/upgrader.StorageUsage"
+                },
+                "token": {
+                    "type": "string"
+                },
+                "warning": {
+                    "type": "string"
+                }
+            }
+        },
+        "upgrader.StorageUsage": {
+            "type": "object",
+            "properties": {
+                "bytes": {
+                    "type": "integer",
+                    "format": "int64"
+                },
+                "count": {
+                    "type": "integer"
+                },
+                "removable": {
+                    "type": "integer"
+                },
+                "removable_bytes": {
+                    "type": "integer",
+                    "format": "int64"
+                }
+            }
+        },
         "upgrader.Task": {
             "type": "object",
             "properties": {
@@ -9949,6 +10179,9 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "backup": {
+                    "type": "string"
+                },
+                "backup_pruned_at": {
                     "type": "string"
                 },
                 "before": {
@@ -9965,6 +10198,9 @@ const docTemplate = `{
                     "items": {
                         "$ref": "#/definitions/upgrader.TaskEvent"
                     }
+                },
+                "history_pruned": {
+                    "type": "boolean"
                 },
                 "id": {
                     "type": "string"

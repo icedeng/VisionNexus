@@ -43,6 +43,7 @@ const events = computed(() => {
     </ol>
     <p v-else>{{ task.message }}</p>
     <p v-if="task.backup">备份编号　<CopyIdentifier :value="task.backup" /></p>
+    <p v-if="task.backup_pruned_at" class="card-sub">该备份已于 {{ stamp(task.backup_pruned_at) }} 按保留策略清理。</p>
     <div v-if="needsRecovery(task)" class="warning-box"><CircleAlert /><span>需人工恢复。{{ task.message }} 请运维核对运行构建、配置、数据库结构和媒体服务，保留故障现场与备份。核实后在宿主机解除安装锁，勿直接覆盖业务数据库。</span></div>
     <p v-else-if="task.phase === 'resolved'">{{ task.resolved_by || '运维' }} 已核实恢复并解除安装锁。处理依据　{{ task.resolution || '未记录' }}</p>
     <p v-else-if="task.phase === 'rolled_back'">旧版本已恢复。请核对录像和预览，排查失败阶段后再安排升级。</p>

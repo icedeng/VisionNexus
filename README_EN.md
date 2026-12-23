@@ -12,7 +12,7 @@ VisionNexus is a Go and Vue 3 platform for video monitoring, device management a
 
 ## Deployment options
 
-For a fresh Linux host, see the [offline installer and first login guide (Chinese)](docs/deployment/install.md). The AMD64 and ARM64 bundles include all three production images, the host upgrade agent and scheduled maintenance. Existing sites should follow the upgrade guide.
+For a fresh Linux host, see the [online installation and first login guide (Chinese)](docs/deployment/install.md). The bootstrap downloads only the selected AMD64 or ARM64 components from Chengdu OSS. Choose PostgreSQL, MySQL, SQLite, or an empty database on an existing PostgreSQL or MySQL server. The offline bundle includes PostgreSQL. Existing sites should follow the upgrade guide.
 
 New servers default to separate VisionNexus, ZLM and PostgreSQL containers. The production profile adds scheduled maintenance to the same layout.
 

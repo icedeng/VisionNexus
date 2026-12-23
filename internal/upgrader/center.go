@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/mod/semver"
 )
 
 type Notification struct {
@@ -155,6 +157,15 @@ func (c *Center) agent(ctx context.Context, path string, body io.Reader, size in
 	}
 	return nil
 }
+
+// 旧缓存仍供历史任务核对。显式签名授权的版本重编号仍须在页面单独确认。
+func pendingReleases(items []CatalogItem, t Target) []CatalogItem {
+	return slices.DeleteFunc(items, func(item CatalogItem) bool {
+		return semver.IsValid(t.Version) && semver.IsValid(item.Version) &&
+			semver.Compare(item.Version, t.Version) < 0 && !item.CanInstall(t.Version)
+	})
+}
+
 func (c *Center) Status(ctx context.Context, t Target) (Status, string) {
 	var s Status
 	if c.socket == "" {
@@ -168,6 +179,7 @@ func (c *Center) Status(ctx context.Context, t Target) (Status, string) {
 	if s.AgentVersion != AgentVersion {
 		return s, "legacy"
 	}
+	s.Releases = pendingReleases(s.Releases, t)
 	for i, r := range s.Releases {
 		s.Releases[i].BlockedReason = r.Block(t, false)
 	}
@@ -206,6 +218,10 @@ func (c *Center) Environment(ctx context.Context) Environment {
 	s := c.state
 	p := s.Policy
 	e := Environment{Target: t, AgentState: state, AgentVersion: status.AgentVersion, Policy: p, LastCheckedAt: s.Checked, CheckError: s.Failure, Notifications: s.Notifications, History: s.History, Downloads: slices.Clone(c.downloads), Capabilities: map[string]bool{}, BlockedReasons: map[string][]string{}, Updates: []Update{}}
+	// 离线时管理端会回退到最近任务缓存，避免重新展示超出保留数的历史详情。
+	if p.Storage != nil && p.Storage.HistoryKeep > 0 && len(e.History) > p.Storage.HistoryKeep {
+		e.History = e.History[:p.Storage.HistoryKeep]
+	}
 	can := func(key string, ok bool, why string) {
 		e.Capabilities[key] = ok
 		if !ok {
@@ -225,6 +241,8 @@ func (c *Center) Environment(ctx context.Context) Environment {
 		install = false
 		reason = "当前数据库结构未确认"
 	}
+	can("storage", state == "ready" && status.Verified && status.Storage, "需连接支持存储清理的已登记代理")
+	can("backup_retention", state == "ready" && status.Verified && status.BackupRetention, "需连接支持备份清理的宿主机升级代理")
 	can("install", install, reason)
 	can("schedule", install, reason)
 	if p.AutoInstall {
@@ -267,6 +285,8 @@ func (c *Center) Authorize(p *Probe) {
 	defer c.mu.Unlock()
 	s := c.state
 	p.PolicyVersion = s.Policy.Version
+	p.BackupKeep = s.Policy.BackupKeep
+	p.Storage = s.Policy.Storage
 	p.PolicyHash = hashValue(s.Policy.installPolicy())
 	p.AutoInstall, p.AuthorizedArchive = false, ""
 	if !s.Policy.AutoInstall || s.Failure != "" || c.fault != nil {
@@ -308,11 +328,25 @@ func (c *Center) SetPolicy(ctx context.Context, p Policy, actor string) error {
 			return errors.New("请先确认升级代理接收或调度能力")
 		}
 	}
+	return c.persistPolicy(p, actor)
+}
+
+// 存储设置不依赖更新源或代理在线，和更新计划共用版本核对与审计。
+func (c *Center) persistPolicy(p Policy, actor string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	old := c.state.Policy
 	if p.Version != old.Version {
 		return errors.New("策略已变化，请刷新后重试")
+	}
+	// 兼容只认识 backup_keep 的旧管理端，避免编辑检查计划时丢失其余保留数。
+	if p.Storage == nil && old.Storage != nil {
+		storage := *old.Storage
+		storage.BackupKeep = p.BackupKeep
+		p.Storage = &storage
+	}
+	if p.Storage != nil {
+		p.BackupKeep = p.Storage.BackupKeep
 	}
 	p.Version++
 	p.UpdatedAt = time.Now().UTC()

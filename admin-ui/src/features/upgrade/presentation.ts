@@ -1,4 +1,4 @@
-import type { Package, Policy, Target, Task } from './types'
+import type { Package, Policy, StoragePolicy, StorageReport, Target, Task } from './types'
 import { formatDate } from '../../utils/format'
 
 export const modes: Record<string, string> = {
@@ -9,6 +9,34 @@ export const sources: Record<string, string> = {
   official: '官方更新服务器', github: 'GitHub Releases', private: '自定义私有更新服务器', offline: '纯离线模式',
 }
 export const weekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
+export const storageFields = [
+  { key: 'backup_keep', usage: 'backups', label: '升级备份', unit: '份', countUnit: '份', recommended: 3, max: 100 },
+  { key: 'package_keep', usage: 'packages', label: '历史发布包', unit: '个版本', countUnit: '个包', recommended: 3, max: 100 },
+  { key: 'image_keep', usage: 'images', label: '历史 Docker 镜像', unit: '个版本', countUnit: '个镜像', recommended: 2, max: 100 },
+  { key: 'history_keep', usage: 'history', label: '升级历史记录', unit: '条', countUnit: '条', recommended: 100, max: 10000 },
+] as const
+export function storagePolicy(p: Policy): StoragePolicy {
+  return { backup_keep: p.backup_keep ?? 0, package_keep: 0, image_keep: 0, history_keep: 0, ...p.storage }
+}
+export function storageLimit(keep: number, unit: string) {
+  return keep ? `保留最近 ${keep} ${unit}` : '不限数量'
+}
+export function cleanupCount(report?: StorageReport) {
+  if (!report?.token) return 0
+  return storageFields.reduce((count, field) => count + report[field.usage].removable, 0)
+}
+export function backupSummary(p: Policy, supported: boolean) {
+  const keep = storagePolicy(p).backup_keep
+  if (!keep) return '全部保留'
+  return supported ? `保留最近 ${keep} 份成功升级备份` : `已设 ${keep} 份，待代理支持，当前全部保留`
+}
+export function historySummary(p: Policy, mode: string) {
+  const limits = storagePolicy(p)
+  return storageFields
+    .filter(({ key }) => key !== 'backup_keep' && limits[key] && !(mode === 'native' && key === 'image_keep'))
+    .map(({ key, label, unit }) => `${label}${storageLimit(limits[key], unit)}`)
+    .join('，')
+}
 export function checkSummary(p: Policy) {
   if (p.source === 'offline') return '纯离线'
   if (!p.auto_check) return '仅手动检查'
