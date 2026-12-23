@@ -861,14 +861,20 @@ func (g *GB28181API) sipMessageConfigDownload(ctx *sip.Context) {
 	slog.Debug("sipMessageConfigDownload", "deviceID", ctx.DeviceID)
 
 	var msg ConfigDownloadResponse
-	if !decodeDeviceReply(ctx, "sipMessageConfigDownload", &msg, hex.EncodeToString) {
+	if !decodeDeviceReply(ctx, "sipMessageConfigDownload", &msg) {
 		return
 	}
 
 	version := g.getDeviceGBProtocolVersion(ctx.DeviceID)
-	if err := validateConfigDownloadResponseSingletonsWithCompatibility(ctx.Request.Body(), version.AtLeast(GBVersion20)); err != nil {
-		ctx.String(400, err.Error())
-		return
+	body := ctx.Request.Body()
+	if err := validateConfigDownloadResponseSingletonsWithCompatibility(body, version.AtLeast(GBVersion20)); err != nil {
+		normalized := g.normalizeDeviceConfigList(ctx.DeviceID, version, msg.SN, body)
+		if normalized == nil || validateConfigDownloadResponseSingletonsWithCompatibility(normalized, version.AtLeast(GBVersion20)) != nil ||
+			sip.XMLDecode(normalized, &msg) != nil {
+			ctx.String(400, err.Error())
+			return
+		}
+		body = normalized
 	}
 	msg.CmdType = strings.TrimSpace(msg.CmdType)
 	msg.DeviceID = strings.TrimSpace(msg.DeviceID)
@@ -889,7 +895,12 @@ func (g *GB28181API) sipMessageConfigDownload(ctx *sip.Context) {
 	}
 
 	resultOK := strings.EqualFold(msg.Result, "OK")
-	if err := validateBasicParamResponseStructureWithCompatibility(ctx.Request.Body(), version, true); err != nil {
+	if err := validateBasicParamResponseStructureWithCompatibility(body, version, true); err != nil {
+		ctx.String(400, err.Error())
+		return
+	}
+	body, err := deviceConfigResponseBody(body, &msg, version)
+	if err != nil {
 		ctx.String(400, err.Error())
 		return
 	}
@@ -1012,7 +1023,7 @@ func (g *GB28181API) sipMessageConfigDownload(ctx *sip.Context) {
 			return
 		}
 	}
-	extended, err := g.validateAndDecodeAppendixA4(ctx.DeviceID, msg.CmdType, ctx.Request.Body())
+	extended, err := g.validateAndDecodeAppendixA4(ctx.DeviceID, msg.CmdType, body)
 	if err != nil {
 		ctx.String(400, err.Error())
 		return
@@ -1027,7 +1038,7 @@ func (g *GB28181API) sipMessageConfigDownload(ctx *sip.Context) {
 	stateDeviceID := firstNonEmpty(msg.DeviceID, strings.TrimSpace(ctx.DeviceID))
 	decoded := decodedDeviceQuery{}
 	if resultOK {
-		decoded = g.decodeDeviceQueryResult(stateDeviceID, msg.CmdType, ctx.Request.Body(), extended)
+		decoded = g.decodeDeviceQueryResult(stateDeviceID, msg.CmdType, body, extended)
 	}
 	if err := ctx.RespondString(200, "OK"); err != nil {
 		ctx.Log.Error("respond ConfigDownload", "err", err, "sn", msg.SN, "target_id", msg.DeviceID)
@@ -1056,7 +1067,7 @@ func (g *GB28181API) sipMessageConfigDownload(ctx *sip.Context) {
 	if resultOK {
 		g.commitDecodedQueryStateForOwnerLocked(ctx.DeviceID, stateDeviceID, msg.CmdType, decoded)
 	}
-	g.resolvePendingDeviceQueryResult(ctx.DeviceID, msg.CmdType, msg.SN, msg.Result, ctx.Request.Body(), msg.DeviceID, decoded)
+	g.resolvePendingDeviceQueryResult(ctx.DeviceID, msg.CmdType, msg.SN, msg.Result, body, msg.DeviceID, decoded)
 	if resultOK {
 		g.persistDecodedQuery(ctx.DeviceID, msg.CmdType, decoded)
 	}

@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="GB18030" standalone="yes" ?>
+<Response>
+    <CmdType>Catalog</CmdType>
+    <SN>501</SN>
+    <DeviceID>34020000001320000001</DeviceID>
+    <SumNum>1</SumNum>
+    <DeviceList Num="1">
+        <Item>
+            <DeviceID>34020000001310000011</DeviceID>
+            <Name>Sample</Name>
+            <Manufacturer>Dahua</Manufacturer>
+            <Model>DH-SD6423-AD2-i</Model>
+            <Owner>0</Owner>
+            <CivilCode>340200</CivilCode>
+            <Address>Sample</Address>
+            <Parental>0</Parental>
+            <ParentID>34020000001320000001</ParentID>
+            <RegisterWay>1</RegisterWay>
+            <Secrecy>0</Secrecy>
+            <StreamNum>2</StreamNum>
+            <IPAddress>192.0.2.1</IPAddress>
+            <Status>ON</Status>
+            <Info>
+                <PTZType>1</PTZType>
+                <DownloadSpeed>1/2/4/8</DownloadSpeed>
+                <StreamNumberList>0/1</StreamNumberList>
+            </Info>
+        </Item>
+    </DeviceList>
+</Response>

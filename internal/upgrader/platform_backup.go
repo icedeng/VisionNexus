@@ -65,7 +65,23 @@ func (a *Agent) configFiles() (siteFiles, error) {
 		if a.Deployment.Mode == "quick" {
 			required = append(required, "data/zlm.ini")
 		} else {
-			required = append(required, "data/zlm-config/config.ini", "postgres-init.sh")
+			required = append(required, "data/zlm-config/config.ini")
+			if a.Deployment.HostPostgres {
+				required = append(required, hostPassfile)
+				for k, path := range a.Deployment.Mounts {
+					if strings.HasPrefix(k, a.Deployment.Service+":/run/secrets/") && strings.HasSuffix(path, ":ro") {
+						name, err := filepath.Rel(a.Root, strings.TrimSuffix(path, ":ro"))
+						if err != nil || !filepath.IsLocal(name) {
+							return nil, errors.New("密钥路径不在运行目录中")
+						}
+						if name != hostPassfile {
+							required = append(required, name)
+						}
+					}
+				}
+			} else {
+				required = append(required, "postgres-init.sh")
+			}
 		}
 	}
 	for _, name := range required {
@@ -277,16 +293,36 @@ func (a *Agent) backup(ctx context.Context, t *Task) error {
 			return errors.New("快照与预检结构不一致")
 		}
 	} else {
-		db, err := a.container(ctx, a.Deployment.Postgres, true)
-		if err != nil {
-			return err
+		var dumpArgs, readArgs []string
+		if a.Deployment.HostPostgres {
+			site, e := a.inspect(ctx)
+			if e != nil || site != t.Before {
+				return errors.New("宿主库备份前现场已变化")
+			}
+			app, e := a.container(ctx, a.Deployment.Service, true)
+			if e != nil {
+				return e
+			}
+			conn, e := a.hostConnection(app)
+			if e != nil {
+				return e
+			}
+			dumpArgs = []string{"pg_dump", "-w", "-Fc", "--no-owner", "--no-acl", "-d", conn}
+			readArgs = []string{"pg_restore", "--list"}
+		} else {
+			db, err := a.container(ctx, a.Deployment.Postgres, true)
+			if err != nil {
+				return err
+			}
+			dumpArgs = []string{"docker", "exec", db.ID, "sh", "-c", `exec pg_dump -U "${POSTGRES_USER:?}" -d "${POSTGRES_DB:?}" -Fc --no-owner --no-acl`}
+			readArgs = []string{"docker", "exec", "-i", db.ID, "pg_restore", "--list"}
 		}
 		path := filepath.Join(dir, "visionnexus.dump")
 		dump, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 		if err != nil {
 			return err
 		}
-		_, err = a.run(ctx, nil, dump, "docker", "exec", db.ID, "sh", "-c", `exec pg_dump -U "${POSTGRES_USER:?}" -d "${POSTGRES_DB:?}" -Fc --no-owner --no-acl`)
+		_, err = a.run(ctx, nil, dump, dumpArgs...)
 		if errors.Join(err, dump.Sync(), dump.Close()) != nil {
 			return errors.New("数据库备份失败")
 		}
@@ -295,7 +331,7 @@ func (a *Agent) backup(ctx context.Context, t *Task) error {
 			return err
 		}
 		defer input.Close()
-		if _, err = a.run(ctx, input, nil, "docker", "exec", "-i", db.ID, "pg_restore", "--list"); err != nil {
+		if _, err = a.run(ctx, input, nil, readArgs...); err != nil {
 			return errors.New("数据库备份回读失败")
 		}
 	}

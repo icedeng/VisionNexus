@@ -1,4 +1,4 @@
-import type { Policy, Target, Task } from './types'
+import type { Package, Policy, Target, Task } from './types'
 import { formatDate } from '../../utils/format'
 
 export const modes: Record<string, string> = {
@@ -38,6 +38,14 @@ export function active(task?: Task) {
 }
 export function needsRecovery(task?: Task) {
   return !!task && ['manual_recovery', 'rollback_failed'].includes(task.phase)
+}
+export function matchesRunningBuild(item: Pick<Task, 'version' | 'build'>, target?: Target) {
+  return !!item.version && !!item.build && item.version === target?.version && item.build === target.build
+}
+export function installedPackage(item: Package, target?: Target) {
+  if (!target || item.format !== 2 || !matchesRunningBuild(item, target)) return false
+  const artifact = ['standalone', 'production'].includes(target.mode) ? 'service' : target.mode
+  return !!item.artifact_type && item.artifact_type === artifact && item.os === target.os && item.architecture === target.architecture
 }
 export function phaseStyle(task: Task) {
   if (task.phase === 'succeeded' || task.phase === 'resolved') return 'online'

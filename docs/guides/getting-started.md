@@ -4,7 +4,7 @@
 
 ## 选择部署方式
 
-Linux 新装可选[快速部署](../deployment/docker.md#快速部署)、[独立三服务部署](../deployment/docker.md#独立三服务部署)或[生产运维部署](../deployment/docker.md#生产运维部署)。[部署脚本](../../deployments/README.md)会生成独立凭据，默认录像模式为 `none`、日志级别为 `info`。下文提供本机运行与手动配置步骤，直接复制的配置模板默认使用 `always` 和 `debug`，启用前请核对存储策略。
+Linux 新服务器默认使用[独立三服务部署](../deployment/docker.md#独立三服务部署)，需要定时备份和巡检时选择[生产运维部署](../deployment/docker.md#生产运维部署)。单机试用可显式选择[快速部署](../deployment/docker.md#快速部署)。[部署脚本](../../deployments/README.md)会生成独立凭据，默认录像模式为 `none`、日志级别为 `info`。下文提供本机运行与手动配置步骤，直接复制的配置模板默认使用 `always` 和 `debug`，启用前请核对存储策略。
 
 ## 本机运行
 

@@ -39,6 +39,9 @@ func (s testSite) inspect(ctx context.Context) (Site, error) {
 	if s.failure == "health" && strings.Contains(string(env), "TAG=v2.5.0") {
 		site.Dependencies = "changed"
 	}
+	if s.failure == "rollback-health" && s.frozen.Load() && !strings.Contains(string(env), "TAG=v2.5.0") {
+		site.Config = "changed"
+	}
 	return site, nil
 }
 func (s testSite) canRollback(ctx context.Context, t *Task) error {
@@ -90,10 +93,25 @@ func setupAgent(t *testing.T, failure string) (*Agent, Release, *string, *string
 		}
 		switch r.URL.Path {
 		case "/health":
+			if failure == "health-build" {
+				build = "different"
+			}
 			_ = json.NewEncoder(w).Encode(map[string]string{"version": version, "git_hash": build})
 		case "/web/":
+			if failure == "web-404" || failure == "web-before-switch" && frozen.Load() {
+				http.Error(w, "private response", http.StatusNotFound)
+				return
+			}
+			if failure == "web-invalid" {
+				_, _ = w.Write([]byte("private response"))
+				return
+			}
 			_, _ = w.Write([]byte("<html>"))
 		default:
+			if failure == "probe-403" {
+				http.Error(w, "private response", http.StatusForbidden)
+				return
+			}
 			body, _ := io.ReadAll(r.Body)
 			switch string(body) {
 			case "release":
@@ -170,7 +188,7 @@ func setupAgent(t *testing.T, failure string) (*Agent, Release, *string, *string
 			if strings.Contains(string(env), "TAG=v2.5.0") {
 				image = m.ImageID
 				version = m.Version
-				if failure == "start" || failure == "rollback" || failure == "drift" {
+				if failure == "start" || failure == "rollback" || failure == "rollback-health" || failure == "drift" {
 					return nil, errors.New("start failed")
 				}
 			} else {
@@ -245,8 +263,27 @@ func TestCorruptTaskBlocksInstallAndRestart(t *testing.T) {
 	}
 }
 
+func TestPreflightChecksAgentEndpoints(t *testing.T) {
+	for failure, reason := range map[string]string{
+		"web-404":      "管理端静态资源检查失败，HTTP 404",
+		"web-invalid":  "未读取到有效的 HTML 首页",
+		"health-build": "版本或构建不一致",
+		"probe-403":    "应用探测接口检查失败，HTTP 403",
+	} {
+		t.Run(failure, func(t *testing.T) {
+			a, rel, _, _ := setupAgent(t, failure)
+			for _, auto := range []bool{false, true} {
+				f, _ := a.preflight(t.Context(), rel.ID, "admin", auto)
+				if f.ID != "" || len(f.Blocked) != 1 || !strings.Contains(f.Blocked[0], reason) || strings.Contains(f.Blocked[0], "private response") {
+					t.Fatalf("auto=%v: 未正确阻止预检或泄露响应正文 %v", auto, f.Blocked)
+				}
+			}
+		})
+	}
+}
+
 func TestInstallBackupsHealthAndRollback(t *testing.T) {
-	for _, failure := range []string{"", "backup", "import", "start", "health", "rollback", "drift"} {
+	for _, failure := range []string{"", "backup", "import", "web-before-switch", "start", "health", "rollback", "rollback-health", "drift"} {
 		t.Run(failure, func(t *testing.T) {
 			a, rel, version, _ := setupAgent(t, failure)
 			lock, err := a.lock()
@@ -263,17 +300,26 @@ func TestInstallBackupsHealthAndRollback(t *testing.T) {
 			got := a.readTask()
 			want := "succeeded"
 			switch failure {
-			case "backup", "import":
+			case "backup", "import", "web-before-switch":
 				want = "failed"
 			case "start", "health":
 				want = "rolled_back"
 			case "drift":
 				want = "manual_recovery"
-			case "rollback":
+			case "rollback", "rollback-health":
 				want = "rollback_failed"
 			}
 			if got.Phase != want {
 				t.Fatalf("got %s want %s: %+v", got.Phase, want, got)
+			}
+			reason := map[string]string{
+				"web-before-switch": "管理端静态资源检查失败，HTTP 404",
+				"health":            "新版本健康检查失败，依赖服务与升级前不一致",
+				"rollback":          "执行旧版本回退失败",
+				"rollback-health":   "已执行回退，旧版本健康检查失败，配置或环境文件与预期不一致",
+			}[failure]
+			if !strings.Contains(got.Message, reason) || a.backend.(testSite).frozen.Load() {
+				t.Fatalf("未记录具体原因或未解冻: %s", got.Message)
 			}
 			env, _ := os.ReadFile(filepath.Join(a.Root, ".env"))
 			if !strings.Contains(string(env), "KEEP=unchanged") {

@@ -2,7 +2,7 @@
 
 进入「平台管理 → 版本升级」或 `#/upgrade`。使用本站管理员账号登录。首次接入升级中心需要人工更新应用和独立代理，并分别安装可信验签公钥。**安装默认关闭，只有通过升级和恢复演练、完成宿主机登记的组合才开放安装。**
 
-- [代理安装、部署登记与恢复锁](upgrade-platforms.md)包含 Linux Docker 的 quick、standalone、production，以及 Linux、Windows、macOS 原生服务。Docker Desktop、未识别的自管 Compose、外部数据库、未验证的媒体拓扑和开发环境请手动维护。
+- [代理安装、部署登记与恢复锁](upgrade-platforms.md)包含 Linux Docker 的 quick、standalone、production，以及 Linux、Windows、macOS 原生服务。Docker Desktop、未识别的自管 Compose、未登记的外部数据库、未验证的媒体拓扑和开发环境请手动维护。
 - [构建、签名及双源发布](release-center.md)适用于受控发行机。站点只读取选定的更新源。离线上传只进入本站代理，不会回传发行端。
 - [数据库与迁移](database.md#当前源码的升级注意事项)和[备份与恢复](backup-restore.md)适用于需单独安排停机的数据维护。当前仓库 `VERSION` 仍为 `v1.0.0`，首版结构为 `0.0.38`，当前程序要求 `0.0.41`。同版本无法作为普通更新覆盖。旧库需先在副本验证迁移与恢复并安排编码器密钥更新。
 

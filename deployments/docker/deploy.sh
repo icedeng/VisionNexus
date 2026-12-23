@@ -3,10 +3,14 @@ set -Eeuo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd "$here/../.." && pwd)
+# 新服务器省略模式时使用三服务。停机仍须显式指定目标模式。
+case "${1:-}" in
+  build|init|check|up|status|logs) set -- standalone "$@" ;;
+esac
 mode=${1:-}
 action=${2:-}
 fail() { printf '%s\n' "$*" >&2; exit 1; }
-usage() { fail '用法: deploy.sh quick|standalone|production init <IPv4> | build | check | up | status | logs [服务] | down'; }
+usage() { fail '用法: deploy.sh [standalone|production|quick] init <IPv4> | build | check | up | status | logs [服务]，默认 standalone。停机使用 deploy.sh <模式> down'; }
 case "$mode" in
   quick|standalone) run="$root/data/$mode"; project="visionnexus-$mode" ;;
   production) run=/srv/visionnexus; project=visionnexus-v1 ;;

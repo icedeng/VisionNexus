@@ -35,7 +35,11 @@ const cached = computed(() => {
   const { phase, from, to } = filters.value
   const tasks = [...(props.environment.history || [])]
   const current = props.task
-  if (current && !tasks.some(item => item.id === current.id)) tasks.unshift(current)
+  if (current) {
+    const index = tasks.findIndex(item => item.id === current.id)
+    if (index < 0) tasks.unshift(current)
+    else if (Date.parse(current.updated_at) >= Date.parse(tasks[index].updated_at)) tasks[index] = current
+  }
   return tasks.filter(item => (!phase || phase === item.phase) && (!from || Date.parse(item.started_at) >= Date.parse(from)) && (!to || Date.parse(item.started_at) < Date.parse(to)))
 })
 const rows = computed(() => {
@@ -67,6 +71,7 @@ async function show(task: Task) {
     if (details.value?.id === task.id) details.value = response.data
   } catch (e) { if (details.value?.id === task.id) detailError.value = errorMessage(e, '无法读取最新详情，保留上次记录。') }
 }
+defineExpose({ show })
 watch([filters, all, connected], () => load(), { immediate: true })
 watch(() => props.revision, () => load(page.value))
 </script>

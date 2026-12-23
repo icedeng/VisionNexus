@@ -3,7 +3,7 @@ import { isAxiosError } from 'axios'
 import { currentUser } from '../../services/auth'
 import { errorMessage } from '../../services/api'
 import { http } from '../../services/http'
-import { active, needsRecovery } from './presentation'
+import { active, matchesRunningBuild, needsRecovery } from './presentation'
 import type { Download, Environment, Package, Preflight, Status, Task, TaskPage } from './types'
 
 interface RequestRecord { key: string; body: { package_id: string; preflight_id: string; replaces_version?: string } }
@@ -30,11 +30,25 @@ export function useUpgrade() {
   const lookupKey = `visionnexus-upgrade:${http.defaults.baseURL}:${currentUser()}`
   const pending = shallowRef(readRequest(lookupKey))
   const resumeKey = `${lookupKey}:running`
+  // 只为本页实际看到运行中的任务提示成功。重连编号和历史缓存不能证明本页经历了升级。
+  const observed = ref('')
+  const dismissed = ref('')
+  const result = computed(() => {
+    const current = task.value
+    if (!current || current.id === dismissed.value || current.resolved_by) return
+    if (current.phase === 'failed' || current.phase === 'rolled_back') return current
+    if (current.phase === 'succeeded' && current.id === observed.value && matchesRunningBuild(current, environment.value)) return current
+  })
+  function dismissResult() {
+    if (result.value) dismissed.value = result.value.id
+  }
   // 仅记住任务编号。重连时由当前管理员会话重新读取任务详情。
   let remembered = ''
   try { remembered = sessionStorage.getItem(resumeKey) || '' } catch { /* 禁用会话存储时仍可读取代理的当前任务。 */ }
   watch(task, value => {
     const id = value && active(value) ? value.id : ''
+    if (id && environment.value?.agent_state === 'ready') observed.value = id
+    else if (value && value.id !== observed.value) observed.value = ''
     if (id === remembered) return
     remembered = id
     try {
@@ -64,18 +78,19 @@ export function useUpgrade() {
     clearPending()
     closeDialog()
   }
-  function schedule() {
+  function schedule(recheck: boolean) {
     clearTimeout(timer)
     const state = environment.value?.agent_state
     if (signal.aborted || state === 'unconfigured' || state === 'legacy' || state === 'unsupported') return
     const retrying = !!unavailable.value || state === 'unavailable' || !!pending.value
-    if (!retrying && !busy.value && !downloading.value) return
+    if (!recheck && !retrying && !busy.value && !downloading.value) return
     const delay = retrying ? Math.min(60000, 3000 * 2 ** Math.min(5, missed++)) : 3000
     timer = setTimeout(() => refresh(false), delay)
   }
   async function refresh(manual = true) {
     if (signal.aborted) return
     const request = ++seq
+    let recheck = false
     const stale = () => request !== seq || signal.aborted
     clearTimeout(timer)
     loading.value = true
@@ -108,6 +123,8 @@ export function useUpgrade() {
         const found = result.data.items?.[0]
         if (found) accept(found)
       }
+      // 环境请求早于任务查询。若两次请求之间刚好完成切换，再读取一次最新版本和安装能力。
+      recheck = active(last) && last?.id === task.value?.id && !busy.value
       if (!downloading.value) {
         const running = data.downloads?.find(item => ['downloading', 'verifying'].includes(item.phase))
         if (running) download.value = running
@@ -138,7 +155,7 @@ export function useUpgrade() {
     } finally {
       if (!stale()) {
         loading.value = false
-        if (environment.value || remembered || pending.value) schedule()
+        if (environment.value || remembered || pending.value) schedule(recheck)
       }
     }
   }
@@ -210,6 +227,6 @@ export function useUpgrade() {
     clearTimeout(timer)
     clearTimeout(expiry)
   })
-  return { environment, status, task, historyRevision, loading, unavailable, pending, busy, recovering, locked, downloading,
+  return { environment, status, task, result, dismissResult, historyRevision, loading, unavailable, pending, busy, recovering, locked, downloading,
     download, signal, refresh, chosen, checking, starting, installError, preflight, inspect, install, closeDialog }
 }

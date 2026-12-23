@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="GB18030"?>
+<Response>
+    <CmdType>DeviceInfo</CmdType>
+    <SN>502</SN>
+    <DeviceID>34020000001320000001</DeviceID>
+    <DeviceName>Sample</DeviceName>
+    <Result>OK</Result>
+    <DeviceType>SD</DeviceType>
+    <Manufacturer>Dahua</Manufacturer>
+    <Model>DH-SD6423-AD2-i</Model>
+    <Firmware>Sample</Firmware>
+    <MaxCamera>1</MaxCamera>
+    <MaxAlarm>2</MaxAlarm>
+    <Channel>1</Channel>
+    <Port>80</Port>
+    <LoginName>fixture-only</LoginName>
+    <Password><![CDATA[fixture-only]]></Password>
+</Response>

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -142,6 +143,9 @@ func (a *Agent) run(ctx context.Context, input io.Reader, output io.Writer, args
 	cmd.Dir = a.Root
 	for _, e := range os.Environ() {
 		key := strings.ToUpper(e)
+		if (args[0] == "psql" || args[0] == "pg_dump" || args[0] == "pg_restore") && strings.HasPrefix(key, "PG") {
+			continue
+		}
 		if !strings.HasPrefix(key, "VISIONNEXUS_") && !strings.HasPrefix(key, "DB_") && !strings.HasPrefix(key, "COMPOSE_") {
 			cmd.Env = append(cmd.Env, e)
 		}
@@ -191,13 +195,60 @@ func (a *Agent) probe(ctx context.Context, action string) (Probe, error) {
 		return p, errors.New("应用探测接口暂不可用")
 	}
 	defer res.Body.Close()
-	if res.StatusCode != 200 || json.NewDecoder(io.LimitReader(res.Body, 65536)).Decode(&p) != nil || p.Version == "" || p.Build == "" {
+	if res.StatusCode != http.StatusOK {
+		return p, fmt.Errorf("应用探测接口检查失败，HTTP %d", res.StatusCode)
+	}
+	if json.NewDecoder(io.LimitReader(res.Body, 65536)).Decode(&p) != nil || p.Version == "" || p.Build == "" {
 		return p, errors.New("无法核实运行构建、数据库及业务状态")
 	}
 	return p, nil
 }
 
 var localHTTP = &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+// 从代理所在网络检查应用入口，错误只返回检查项和状态，不记录响应正文。
+func checkEndpoint(ctx context.Context, url, name string, validate func(io.Reader) error) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return errors.New(name + "地址无效")
+	}
+	res, err := localHTTP.Do(req)
+	if err != nil {
+		return errors.New(name + "请求失败或超时")
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("%s检查失败，HTTP %d", name, res.StatusCode)
+	}
+	return validate(res.Body)
+}
+
+func (a *Agent) checkEndpoints(ctx context.Context, p Probe) error {
+	err := checkEndpoint(ctx, a.HealthURL, "应用健康接口", func(body io.Reader) error {
+		var health struct {
+			Version string
+			GitHash string `json:"git_hash"`
+		}
+		if json.NewDecoder(io.LimitReader(body, 65536)).Decode(&health) != nil {
+			return errors.New("应用健康接口响应格式无效")
+		}
+		if health.Version != p.Version || health.GitHash != p.Build {
+			return errors.New("应用健康接口与探测接口返回的版本或构建不一致")
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	web := strings.TrimSuffix(a.HealthURL, "/health") + "/web/"
+	return checkEndpoint(ctx, web, "管理端静态资源", func(body io.Reader) error {
+		html, err := io.ReadAll(io.LimitReader(body, 1<<20))
+		if err != nil || !bytes.Contains(html, []byte("<html")) {
+			return errors.New("管理端静态资源检查失败，未读取到有效的 HTML 首页")
+		}
+		return nil
+	})
+}
 
 func (a *Agent) preflight(ctx context.Context, id, actor string, auto bool) (ticket, Release) {
 	f := ticket{Actor: actor, Deployment: a.deploymentHash(), Preflight: Preflight{PackageID: id, Backup: filepath.Join(a.Root, "backups", "web-<任务编号>"), Blocked: []string{}}}
@@ -235,6 +286,9 @@ func (a *Agent) preflight(ctx context.Context, id, actor string, auto bool) (tic
 	}
 	if reason := p.Activity.Block(auto); reason != "" {
 		return fail(reason)
+	}
+	if err := a.checkEndpoints(ctx, p); err != nil {
+		return fail(err.Error())
 	}
 	f.Site, err = a.backend.inspect(ctx)
 	if err != nil {
@@ -280,65 +334,67 @@ func (a *Agent) verifyBeforeSwitch(ctx context.Context, t *Task, m Manifest) err
 	if t.DeploymentHash != a.deploymentHash() || p.Version != t.PreviousVersion || p.Build != t.PreviousBuild || p.Activity != t.Activity || p.Mode != a.Deployment.Mode || p.Database != site.Database || p.Schema != site.Schema || m.Block(p.Target, t.PolicyVersion > 0) != "" || p.Activity.Block(t.PolicyVersion > 0) != "" {
 		return errors.New("切换前运行环境、数据库或业务发生变化")
 	}
+	if err := a.checkEndpoints(ctx, p); err != nil {
+		return err
+	}
 	if t.PolicyVersion > 0 && !a.authorized(t, p, time.Now()) {
 		return errors.New("维护窗口不足或策略已变更，停止自动安装")
 	}
 	return nil
 }
-func (a *Agent) healthy(ctx context.Context, t *Task, old bool) bool {
-	version, build, image := t.Version, t.Build, t.TargetImage
+func (a *Agent) verifyHealth(ctx context.Context, t *Task, old bool) error {
+	version, build, image, env := t.Version, t.Build, t.TargetImage, t.TargetEnv
 	if old {
-		version, build, image = t.PreviousVersion, t.PreviousBuild, t.PreviousImage
+		version, build, image, env = t.PreviousVersion, t.PreviousBuild, t.PreviousImage, t.Before.Env
 	}
-	check := func() bool {
+	check := func() error {
 		p, err := a.probe(ctx, "read")
-		if err != nil || p.Version != version || p.Build != build || !p.Activity.Known || p.Schema != t.Schema || p.RequiredSchema != t.Schema || p.Database != t.Before.Database || p.Mode != a.Deployment.Mode || p.OS != a.Deployment.OS || p.Architecture != a.Deployment.Architecture || !old && p.Guard != t.Schema {
-			return false
+		switch {
+		case err != nil:
+			return err
+		case p.Version != version || p.Build != build:
+			return errors.New("运行版本或构建与预期不一致")
+		case !p.Activity.Known:
+			return errors.New("无法确认媒体节点和业务状态")
+		case p.Schema != t.Schema || p.RequiredSchema != t.Schema || p.Database != t.Before.Database:
+			return errors.New("数据库类型或结构与预期不一致")
+		case p.Mode != a.Deployment.Mode || p.OS != a.Deployment.OS || p.Architecture != a.Deployment.Architecture:
+			return errors.New("应用平台与代理登记不一致")
+		case !old && p.Guard != t.Schema:
+			return errors.New("新版本数据库结构保护未生效")
 		}
-		req, err := http.NewRequestWithContext(ctx, "GET", a.HealthURL, nil)
-		if err != nil {
-			return false
-		}
-		res, err := localHTTP.Do(req)
-		if err != nil {
-			return false
-		}
-		defer res.Body.Close()
-		var health struct {
-			Version string
-			GitHash string `json:"git_hash"`
-		}
-		if res.StatusCode != 200 || json.NewDecoder(io.LimitReader(res.Body, 65536)).Decode(&health) != nil || health.Version != version || health.GitHash != build {
-			return false
-		}
-		req, err = http.NewRequestWithContext(ctx, "GET", strings.TrimSuffix(a.HealthURL, "/health")+"/web/", nil)
-		if err != nil {
-			return false
-		}
-		res, err = localHTTP.Do(req)
-		if err != nil {
-			return false
-		}
-		defer res.Body.Close()
-		html, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
-		if err != nil || res.StatusCode != 200 || !bytes.Contains(html, []byte("<html")) {
-			return false
-		}
-		return true
+		return a.checkEndpoints(ctx, p)
 	}
-	for !check() {
+	var lastErr error
+	for {
+		err := check()
+		if err == nil {
+			break
+		}
+		// 截止时间可能打断最后一次请求，保留上次完整检查的具体原因。
+		if lastErr == nil || ctx.Err() == nil {
+			lastErr = err
+		}
 		select {
 		case <-ctx.Done():
-			return false
+			return lastErr
 		case <-time.After(2 * time.Second):
 		}
 	}
 	after, err := a.backend.inspect(ctx)
-	env := t.TargetEnv
-	if old {
-		env = t.Before.Env
+	switch {
+	case err != nil:
+		return fmt.Errorf("部署检查失败，%w", err)
+	case after.Image != image:
+		return errors.New("运行镜像或版本目录与预期不一致")
+	case after.Schema != t.Schema || after.Database != t.Before.Database:
+		return errors.New("部署的数据库类型或结构与预期不一致")
+	case after.Config != t.Before.Config || after.Env != env:
+		return errors.New("配置或环境文件与预期不一致")
+	case after.Dependencies != t.Before.Dependencies:
+		return errors.New("依赖服务与升级前不一致")
 	}
-	return err == nil && after.Image == image && after.Schema == t.Schema && after.Config == t.Before.Config && after.Dependencies == t.Before.Dependencies && after.Env == env && after.Database == t.Before.Database
+	return nil
 }
 func (a *Agent) restore(t *Task, message string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
@@ -350,8 +406,12 @@ func (a *Agent) restore(t *Task, message string) {
 	if a.save(t, "rolling_back", message+"，正在恢复旧版本") != nil {
 		return
 	}
-	if a.backend.rollback(ctx, t) != nil || !a.healthy(ctx, t, true) {
-		_ = a.save(t, "rollback_failed", "回滚或旧版本健康验证失败，请人工恢复")
+	if a.backend.rollback(ctx, t) != nil {
+		_ = a.save(t, "rollback_failed", "执行旧版本回退失败，请人工恢复")
+		return
+	}
+	if err := a.verifyHealth(ctx, t, true); err != nil {
+		_ = a.save(t, "rollback_failed", "已执行回退，旧版本健康检查失败，"+err.Error()+"，请人工核实")
 		return
 	}
 	_ = a.save(t, "rolled_back", message+"，旧版本和依赖已验证")
@@ -396,15 +456,18 @@ func (a *Agent) Resolve(actor, reason string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	probe, e := a.probe(ctx, "read")
+	probe, err := a.probe(ctx, "read")
+	if err != nil {
+		return err
+	}
 	site, err := a.backend.inspect(ctx)
-	if err != nil || e != nil || probe.Schema == "" || probe.Schema != site.Schema || probe.Schema != probe.RequiredSchema || !probe.Activity.Known {
+	if err != nil || probe.Schema == "" || probe.Schema != site.Schema || probe.Schema != probe.RequiredSchema || !probe.Activity.Known {
 		return errors.New("恢复后数据库和服务状态未确认")
 	}
 	// 人工恢复可能使用第三个经批准的构建，按当前现场重新验证服务和前端。
 	actual := &Task{PreviousVersion: probe.Version, PreviousImage: site.Image, TaskAudit: TaskAudit{PreviousBuild: probe.Build, Before: site, Schema: site.Schema}}
-	if !a.healthy(ctx, actual, true) {
-		return errors.New("恢复后构建、前端或依赖健康检查未通过")
+	if err := a.verifyHealth(ctx, actual, true); err != nil {
+		return fmt.Errorf("恢复后健康检查失败，%w", err)
 	}
 	t.ResolvedBy = actor
 	t.Reason = reason
@@ -462,13 +525,16 @@ func (a *Agent) install(t *Task, rel Release, lock *os.File) {
 				return err
 			}
 		}
-		return a.backend.backup(ctx, t)
+		if err := a.backend.backup(ctx, t); err != nil {
+			return errors.New("备份或可读性验证失败")
+		}
+		return nil
 	}
 	if err := backup(); err != nil {
 		if t.PolicyVersion > 0 {
-			_ = a.save(t, "skipped", "备份或可读性验证失败，已跳过本次安装")
+			_ = a.save(t, "skipped", err.Error()+"，已跳过本次安装")
 		} else {
-			fail("备份或可读性验证失败")
+			fail(err.Error())
 		}
 		return
 	}
@@ -501,8 +567,8 @@ func (a *Agent) install(t *Task, rel Release, lock *os.File) {
 	}
 	verify, stop := context.WithTimeout(ctx, 90*time.Second)
 	defer stop()
-	if !a.healthy(verify, t, false) {
-		fail("新版本健康检查失败")
+	if err := a.verifyHealth(verify, t, false); err != nil {
+		fail("新版本健康检查失败，" + err.Error())
 		return
 	}
 	step("succeeded", "新版本健康检查通过")
