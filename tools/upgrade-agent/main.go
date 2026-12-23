@@ -144,6 +144,8 @@ func main() {
 // 复用管理端的策略校验与审计，只允许为全新配置目录建立首份策略。
 func initChannelPolicy(root, channel string) error {
 	p := upgrader.DefaultPolicy()
+	p.Storage = &upgrader.StoragePolicy{BackupKeep: 3, PackageKeep: 3, ImageKeep: 2, HistoryKeep: 100}
+	p.BackupKeep = p.Storage.BackupKeep
 	p.Source, p.Channel = "official", channel
 	if err := p.Validate(); err != nil {
 		return err

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""VisionNexus 全新 Linux 服务器离线安装。仅使用包内镜像，不覆盖已有站点。"""
+"""VisionNexus 全新 Linux 服务器安装。仅使用已校验的本地镜像，不覆盖已有站点。"""
 import argparse
 import fcntl
 import hashlib
@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import runpy
 import shutil
 import socket
 import subprocess
@@ -60,7 +61,7 @@ def check_ports():
                     raise RuntimeError(f'{proto} {n} 无法绑定，请检查端口占用') from exc
 
 
-def preflight(ip, resume):
+def preflight(ip, resume, mode, check):
     require(sys.platform == 'linux' and os.geteuid() == 0, '请在目标 Linux 主机使用 sudo 执行')
     require(not (ip.is_loopback or ip.is_multicast or ip.is_reserved or ip.is_link_local or ip.packed[0] == 0),
             '需要设备和媒体服务可达的宿主机 IPv4')
@@ -77,6 +78,13 @@ def preflight(ip, resume):
     require('--wait-timeout' in read('docker', 'compose', 'up', '--help'), '请安装支持 --wait-timeout 的 Compose 插件')
     info = json.loads(read('docker', 'info', '--format', '{{json .}}'))
     meta = json.loads((BASE / 'installer.json').read_bytes())
+    if mode != 'postgres':
+        require('optional_mysql' in meta, '此离线包只包含 PostgreSQL，请使用在线安装器选择其他数据库')
+        del meta['images']['postgres'], meta['files']['images/postgres.tar']
+        if mode == 'mysql':
+            meta['images']['mysql'] = 'visionnexus-v1-mysql:installer-' + meta['architecture']
+            meta['files']['images/mysql.tar'] = meta['optional_mysql']
+        meta['database'] = mode
     require(info['OSType'] == 'linux' and ARCH.get(info['Architecture']) == meta['architecture'] == ARCH.get(platform.machine()),
             '安装包与 Linux 主机或 Docker 引擎架构不匹配')
     for path in (Path('/srv') if Path('/srv').exists() else Path('/'), Path(info['DockerRootDir'])):
@@ -84,16 +92,20 @@ def preflight(ip, resume):
         require(capacity.free >= 4 * 1024**3 and capacity.used / capacity.total < 0.8,
                 f'{path} 需至少 4 GiB 可用空间且占用低于 80%，请另行规划录像存储')
     for name, expected in meta['files'].items():
+        if check and 'optional_mysql' in meta and name.startswith('images/'):
+            continue
         path = BASE / name
         require(path.is_file() and path.resolve() == path and digest(path) == expected, f'文件缺失或校验失败 {name}')
     require((BASE / 'VERSION').read_text().strip() == meta['version'] and meta['channel'] in ('beta', 'stable'), '版本或通道无效')
     require('ED25519' in read('openssl', 'pkey', '-pubin', '-in', BASE / 'release-public.pem', '-text', '-noout').upper(),
             '缺少有效的 Ed25519 验签公钥')
     identity = f"{digest(BASE / 'installer.json')} {ip}"
+    if mode != 'postgres':
+        identity += ' ' + mode
     if resume:
         require(ROOT.is_dir() and ROOT.stat().st_uid == 0 and ROOT.stat().st_mode & 0o777 == 0o700,
                 '续装目录需由 root 独占')
-        require(MARKER.is_file() and not MARKER.is_symlink() and MARKER.read_text() == identity,
+        require(MARKER.is_file() and not MARKER.is_symlink() and MARKER.read_text() == identity + external_identity(meta),
                 '仅允许使用原包和原地址继续未完成的安装')
         require((ROOT / '.mode').read_text().strip() == 'production' and not (ROOT / 'upgrader/current.json').exists(),
                 '站点状态已变化，请人工核对')
@@ -110,17 +122,25 @@ def preflight(ip, resume):
         for ref in meta['images'].values():
             require(not read('docker', 'image', 'ls', '-q', ref), f'已存在镜像标签 {ref}，请先核对，禁止覆盖')
         check_ports()
-    print(f"检查通过，Linux {meta['architecture']}，应用 {meta['version']}，更新通道 {meta['channel']}", flush=True)
     return meta, identity
 
 
-def prepare(ip, meta, identity):
+def external_identity(meta):
+    if not meta.get('database', '').startswith('external-'):
+        return ''
+    return ' ' + ' '.join(digest(ROOT / name) for name in ('database.json', 'db-password', 'docker-compose.yml'))
+
+
+def prepare(ip, meta, identity, db, spec, helper):
     run(DEPLOY, 'production', 'init', str(ip))
+    if helper:
+        helper['configure'](ROOT, meta['database'], db, spec)
     env = ROOT / '.env'
     lines = env.read_text().splitlines()
     for component, ref in meta['images'].items():
         key = 'VISIONNEXUS_' + component.upper() + '_IMAGE_TAG='
-        lines[lines.index(key + meta['version'])] = key + ref.split(':')[1]
+        initial = 'installer' if component == 'mysql' else meta['version']
+        lines[lines.index(key + initial)] = key + ref.split(':')[1]
     env.write_text('\n'.join(lines) + f'\nVISIONNEXUS_UPDATE_OFFICIAL={SOURCE}\n')
     run(BASE / 'deployments/scripts/prepare-host.sh', BASE / 'release-public.pem')
     run(AGENT, '-root', ROOT, '-init-channel', meta['channel'])
@@ -128,7 +148,7 @@ def prepare(ip, meta, identity):
         run('docker', 'load', '-i', BASE / 'images' / (component + '.tar'))
         actual = read('docker', 'image', 'inspect', '--format', '{{.Os}}/{{.Architecture}}', ref)
         require(actual == 'linux/' + meta['architecture'], f'{ref} 导入平台不匹配')
-    MARKER.write_text(identity)
+    MARKER.write_text(identity + external_identity(meta))
 
 
 def wait_for(check, seconds):
@@ -166,14 +186,14 @@ def request(path, token=None):
 def health(meta):
     # 首次写入 RTC 端口可能让 ZLM 在应用就绪后再重启一次。
     states = read('docker', 'inspect', '--format', '{{.State.Health.Status}}',
-                  'visionnexus-v1-visionnexus-1', 'visionnexus-v1-zlm-1', 'visionnexus-v1-postgres-1')
-    require(states.splitlines() == ['healthy'] * 3, '三服务尚未全部健康，请核对容器状态')
+                  'visionnexus-v1-visionnexus-1', *(f'visionnexus-v1-{k}-1' for k in meta['images'] if k != 'service'))
+    require(states.splitlines() == ['healthy'] * len(meta['images']), '容器尚未全部健康，请核对容器状态')
     health_info = json.loads(request('/health'))
     require(health_info.get('version') == meta['version'] and health_info.get('git_hash') == meta['build'],
             '应用版本或构建与签名清单不符')
     require(b'<html' in request('/web/'), '未读取到有效管理端首页')
     probe = json.loads(request('/app/upgrade/probe', (ROOT / 'upgrader/socket/probe.token').read_text()))
-    for key, expected in dict(version=meta['version'], build=meta['build'], mode='production', database='postgres',
+    for key, expected in dict(version=meta['version'], build=meta['build'], mode='production', database=meta.get('database', 'postgres').split('-')[-1],
                               os='linux', architecture=meta['architecture'], schema=meta['schema_to'],
                               required_schema=meta['schema_to']).items():
         require(probe.get(key) == expected, f'应用探测 {key} 与预期不符')
@@ -181,34 +201,57 @@ def health(meta):
 
 
 def install(args):
-    meta, identity = preflight(args.ip, args.resume)
+    mode = args.database
+    meta, identity = preflight(args.ip, args.resume, mode, args.check)
+    helper = db = spec = None
+    if args.db_config and (not mode.startswith('external-') or args.resume):
+        raise ValueError('仅外部数据库首次配置可传 --db-config')
+    if mode != 'postgres' and not args.resume:
+        helper = runpy.run_path(str(BASE / 'deployments/scripts/installer-db.py'))
+        if mode.startswith('external-'):
+            engine = mode.split('-')[1]
+            db = helper['connection'](engine, args.db_config)
+            helper['check_empty'](engine, db)
+        spec = helper['compose'](DEPLOY.parent / 'docker-compose.yml', mode, db)
+    print(f"检查通过，Linux {meta['architecture']}，应用 {meta['version']}，数据库 {mode}，更新通道 {meta['channel']}", flush=True)
     if args.check:
         return
     if not args.resume:
-        prepare(args.ip, meta, identity)
+        prepare(args.ip, meta, identity, db, spec, helper)
     run('systemctl', 'enable', '--now', SERVICE)
     wait_for(agent_status, 40)
     run(DEPLOY, 'production', 'check')
+    if mode.startswith('external-') and not read('docker', 'ps', '-aq', '--filter', 'name=^/visionnexus-v1-visionnexus-1$'):
+        # 续装时若应用尚未创建，仍须在第一次启动前重新核实目标为空库。
+        if args.resume:
+            helper = runpy.run_path(str(BASE / 'deployments/scripts/installer-db.py'))
+            db = json.loads((ROOT / 'database.json').read_bytes())
+            db['password'] = (ROOT / 'db-password').read_text()
+        helper['check_empty'](mode.split('-')[1], db)
     run(DEPLOY, 'production', 'up')
     print('正在等待应用、媒体节点、数据库及管理端全部就绪…', flush=True)
     wait_for(lambda: health(meta), 120)
     wait_for(lambda: run(ROOT / 'maintenance.sh', 'monitor'), 30)
     # 只探测。升级和恢复演练、登记确认由现场运维完成。
-    discovery = read(AGENT, '-root', ROOT, '-discover')
+    discovery = read(AGENT, '-root', ROOT, '-discover') if mode == 'postgres' else ''
     run(ROOT / 'maintenance.sh', 'backup')
     run('systemctl', 'enable', '--now', *TIMERS)
     for unit in (SERVICE, *TIMERS):
         run('systemctl', 'is-active', '--quiet', unit)
     MARKER.unlink()
-    print(discovery.splitlines()[-1], '（未自动登记）')
+    if discovery:
+        print(discovery.splitlines()[-1], '（未自动登记）')
     print(f'安装完成，请从可信管理网访问 http://{args.ip}:15123/web/ ，账号 admin。')
     print('初始口令见 /srv/visionnexus/.env 中的 VISIONNEXUS_ADMIN_PASSWORD，首次登录后请修改。')
-    print(f"已配置成都 OSS {meta['channel']} 通道，自动操作关闭。完成升级及恢复演练并登记后可在线安装。")
+    print(f"已配置成都 OSS {meta['channel']} 通道，自动操作关闭。")
+    print('完成升级及恢复演练并登记后可在线安装。' if discovery else '当前数据库组合支持检查更新，升级需人工维护。')
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('ip', type=ipaddress.IPv4Address, help='设备与媒体服务可达的本机 IPv4')
+    parser.add_argument('--database', choices=['postgres', 'mysql', 'sqlite', 'external-postgres', 'external-mysql'], default='postgres')
+    parser.add_argument('--db-config', type=Path)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--check', action='store_true', help='仅检查安装条件')
     mode.add_argument('--resume', action='store_true', help='仅继续已完成镜像导入的中断安装')

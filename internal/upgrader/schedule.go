@@ -19,6 +19,8 @@ func (p Policy) schedule() string {
 func (p Policy) installPolicy() Policy {
 	p.CheckSchedule, p.CheckWeekday, p.IntervalMinutes = "", 0, 0
 	p.CheckOnLogin, p.CheckOnStartup = false, false
+	p.Storage = nil
+	p.BackupKeep = 0 // 保留数由升级成功后的应用探测提供，不改变旧代理的安装授权摘要。
 	return p
 }
 

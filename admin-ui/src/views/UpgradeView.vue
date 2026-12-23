@@ -7,9 +7,10 @@ import { http } from '../services/http'
 import PolicyEditor from '../features/upgrade/PolicyEditor.vue'
 import ReleaseDetails from '../features/upgrade/ReleaseDetails.vue'
 import ReleaseTransfer from '../features/upgrade/ReleaseTransfer.vue'
+import StorageSettings from '../features/upgrade/StorageSettings.vue'
 import TaskHistory from '../features/upgrade/TaskHistory.vue'
 import TaskProgress from '../features/upgrade/TaskProgress.vue'
-import { artifacts, checkSummary, installedPackage, modes, phaseText, platform, sources, sourceText, stamp } from '../features/upgrade/presentation'
+import { artifacts, backupSummary, checkSummary, historySummary, installedPackage, modes, phaseText, platform, sources, sourceText, stamp } from '../features/upgrade/presentation'
 import { useUpgradeNoticeStore } from '../stores/upgrade-notice'
 import { useUpgrade } from '../features/upgrade/useUpgrade'
 import type { Artifact, Download, Package } from '../features/upgrade/types'
@@ -39,7 +40,9 @@ const latestError = computed(() => checkError.value || env.value?.check_error)
 const history = shallowRef<InstanceType<typeof TaskHistory>>()
 const succeeded = computed(() => result.value?.phase === 'succeeded')
 const releases = computed(() => status.value?.releases?.filter(item => !installedPackage(item, env.value)) || [])
-const ready = computed(() => !locked.value && !disconnected.value && !downloading.value && !transferring.value && !sourceBusy.value)
+const canConfigure = computed(() => !locked.value && !unavailable.value && !downloading.value && !transferring.value && !sourceBusy.value)
+const ready = computed(() => canConfigure.value && !disconnected.value)
+const retention = computed(() => env.value?.capabilities.storage && historySummary(env.value.policy, env.value.mode))
 const reason = (action: string) => env.value?.blocked_reasons[action]?.join('；')
 const blocked = (item: Package) => item.blocked_reason || (item.format !== 2 ? '缺少可信结构证明，需人工维护' : '') || (!caps.value?.install ? reason('install') || '当前部署需人工维护' : '')
 const toggle = (enabled: boolean) => enabled ? '已开启' : '已关闭'
@@ -143,7 +146,7 @@ function reloadPage() { window.location.reload() }
           <div v-for="item in releases" :key="item.id" class="release-row">
             <div>
               <div class="button-row"><strong>{{ item.version }}</strong> · {{ sourceText(item.source) }} · {{ artifacts[item.artifact_type || ''] || '应用镜像' }} · {{ platform(item) }}
-                <span class="status" :class="blocked(item) ? 'warning' : 'online'">{{ blocked(item) ? '需维护' : '可预检' }}</span>
+                <span class="status" :class="blocked(item) ? 'warning' : 'online'">{{ blocked(item) ? '需维护' : '可升级' }}</span>
               </div>
               <p v-if="item.version === env.version && item.build" class="card-sub">发布包构建　{{ item.build }}</p>
               <p class="card-sub">{{ blocked(item) || item.impact }}</p>
@@ -156,6 +159,7 @@ function reloadPage() { window.location.reload() }
           </div>
         </section>
       </template>
+      <StorageSettings :environment="env" :disabled="!canConfigure || checking || pausing" :revision="historyRevision" @changed="refresh()" />
       <section class="card card-pad">
         <div class="card-head"><h2 class="card-title">更新策略</h2>
           <div class="button-row">
@@ -189,7 +193,8 @@ function reloadPage() { window.location.reload() }
           <dt>服务影响</dt><dd>{{ preflight.impact || (env.mode === 'quick' ? '应用与媒体服务一起中断' : '应用服务短暂中断') }}</dd>
           <dt>当前业务</dt><dd v-if="preflight.activity?.known">预览 {{ preflight.activity.previews }} 路，推拉流 {{ preflight.activity.streams }} 路，语音 {{ preflight.activity.voice }} 路，录像 {{ preflight.activity.recordings }} 路，取证 {{ preflight.activity.evidence }} 项，下载 {{ preflight.activity.downloads }} 项</dd><dd v-else>待确认</dd>
           <dt>备份位置</dt><dd>{{ preflight.backup }} · 安装前生成</dd>
-          <dt>备份保留</dt><dd>按升级任务保存，代理不按天数或版本数自动清理。</dd>
+          <dt>备份保留</dt><dd>{{ backupSummary(policy, caps.storage || caps.backup_retention) }}<template v-if="(policy.storage?.backup_keep ?? policy.backup_keep) && (caps.storage || caps.backup_retention)">。升级成功后清理超出数量的旧备份，失败和回滚任务除外。</template></dd>
+          <template v-if="retention"><dt>成功后清理</dt><dd>{{ retention }}。离线包、当前版本和回滚所需资源受保护。</dd></template>
           <dt>恢复范围</dt><dd>兼容时恢复旧应用，不自动恢复业务数据库。</dd>
           <template v-if="preflight.preflight_id"><dt>确认有效期</dt><dd>{{ stamp(preflight.expires_at) }}</dd></template>
         </dl>

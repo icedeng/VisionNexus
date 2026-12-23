@@ -12,7 +12,7 @@
 
 ## 选择部署方式
 
-**全新 Linux 服务器**可直接按[一键安装与首次登录](docs/deployment/install.md)使用 AMD64 或 ARM64 完整安装包。安装器检查环境，启动生产三服务和升级代理，配置成都 OSS 更新源并完成首次备份。已有站点请勿重复首装。
+**全新 Linux 服务器**按[在线安装与首次登录](docs/deployment/install.md)操作。小型安装器识别 AMD64 或 ARM64，从成都 OSS 按需下载组件。可安装 PostgreSQL、MySQL，使用 SQLite，或接入已有 PostgreSQL / MySQL 实例的专用空库。也提供 PostgreSQL 离线包。已有站点请勿重复首装。
 
 新服务器默认按[独立三服务](deployments/README.md)部署，应用、ZLM 和 PostgreSQL 分别运行。需要巡检、备份和日志轮转时使用同样基于三服务的生产运维模式。
 

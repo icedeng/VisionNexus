@@ -65,6 +65,34 @@ done
 
 交付 `.tar.gz` 与 `.sha256`，并通过独立可信渠道提供整包 SHA-256 摘要。原应用签名只覆盖应用，完整首装包使用单独的整包摘要校验。首装包不进入在线升级索引，请按[新服务器安装指南](install.md)在空白主机验证。升级代理的安装不等于完成站点验收登记。
 
+## 发布在线安装器
+
+在线入口从同版本、同通道的 AMD64 和 ARM64 两份已验收离线包中提取镜像、模板、验签公钥和代理，复用已签名索引中的应用手动包。首装脚本、数据库选择、巡检与备份逻辑来自当前审核过的源码。先独立核实离线包的 SHA-256 与可信归档记录一致。需要 Python 3.11+、Go 和支持多架构镜像存储及 `docker image save --platform` 的 Docker。发布前准备可选的 MySQL 镜像。以下以这次首装使用的 Docker 官方 MySQL 8.4 多架构摘要为例，后续版本先核验来源、许可与实际版本，按发行记录更新摘要。保留原始导出文件用于补传。
+
+```bash
+mkdir -p build/installers/components
+mysql_image=mysql:8.4@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea
+for arch in amd64 arm64; do
+  ref="visionnexus-v1-mysql:installer-$arch"
+  dest="build/installers/components/mysql-$arch.tar"
+  test ! -e "$dest" || exit 1
+  docker pull --platform "linux/$arch" "$mysql_image" || exit 1
+  docker tag "$mysql_image" "$ref" || exit 1
+  docker image save --platform "linux/$arch" -o "$dest" "$ref" || exit 1
+done
+```
+
+指定原发行归档目录、版本、通道和可信公钥。以下用 Bash 数组保存参数。第一条制包命令只生成本地入口和摘要，核对输出的组件尺寸、摘要及版本后再显式发布。`--bundles` 可改用独立首装包目录，里面需有双架构离线归档、配套校验和以及 `components/`。
+
+```bash
+args=(--version "${VERSION_TO_PUBLISH:?}" --channel "${RELEASE_CHANNEL:?}" --root "${RELEASE_DIR:?}" --key "${PUBLIC_KEY:?}")
+python3 scripts/publish-installer.py "${args[@]}"
+# 确认发布范围后执行
+python3 scripts/publish-installer.py "${args[@]}" --publish
+```
+
+本地入口在 `build/installers/online/<版本>/`。发布使用项目私有 `.local-only/release/ossutil.ini` 和成都 OSS，仅写 `VisionNexus/install/`。按内容摘要复用镜像和首装工具，先校验已有对象、上传缺失依赖，再通过外网 HTTPS 匿名逐一核对长度和 SHA-256，最后发布 `install/<版本>/install.py.sha256` 和 `install/<版本>/install.py` 并回读。不会改动升级索引、GitHub 或桶权限。入口同名异内容时停止，禁止覆盖。发布后将真实入口及独立核实的 SHA-256 更新到[安装指南](install.md)。保留所有被已发布入口引用的组件和对应版本 `releases/` 下的手动应用包。
+
 ## 续签现有通道
 
 没有新版本且仍要分发原产物时，先核实原目录对应当前通道最近一次完整发布。使用原签名密钥、新序号和仓库外的全新输出目录。工具会核对旧索引签名和时序、复制并核对每个产物的大小和摘要，只更新索引序号和时间。原目录保留。即使旧索引已过期也能在签名机续签，客户端仍拒绝过期索引。

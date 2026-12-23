@@ -119,7 +119,7 @@ func setupAgent(t *testing.T, failure string) (*Agent, Release, *string, *string
 			case "freeze":
 				frozen.Store(true)
 			}
-			_ = json.NewEncoder(w).Encode(Probe{PolicyVersion: policy.Version, PolicyHash: hashValue(policy), Target: Target{Version: version, Build: build, OS: "linux", Architecture: "amd64", Mode: "standalone", Schema: "0.0.41", RequiredSchema: "0.0.41", Database: "postgres"}, Guard: guard, Activity: Activity{Known: true, Recordings: map[bool]int{true: 1}[failure == "recording"]}})
+			_ = json.NewEncoder(w).Encode(Probe{BackupKeep: 1, PolicyVersion: policy.Version, PolicyHash: hashValue(policy), Target: Target{Version: version, Build: build, OS: "linux", Architecture: "amd64", Mode: "standalone", Schema: "0.0.41", RequiredSchema: "0.0.41", Database: "postgres"}, Guard: guard, Activity: Activity{Known: true, Recordings: map[bool]int{true: 1}[failure == "recording"]}})
 		}
 	}))
 	t.Cleanup(health.Close)
@@ -286,6 +286,7 @@ func TestInstallBackupsHealthAndRollback(t *testing.T) {
 	for _, failure := range []string{"", "backup", "import", "web-before-switch", "start", "health", "rollback", "rollback-health", "drift"} {
 		t.Run(failure, func(t *testing.T) {
 			a, rel, version, _ := setupAgent(t, failure)
+			previous := savedBackup(t, a, "succeeded", 1)
 			lock, err := a.lock()
 			if err != nil {
 				t.Fatal(err)
@@ -308,6 +309,10 @@ func TestInstallBackupsHealthAndRollback(t *testing.T) {
 				want = "manual_recovery"
 			case "rollback", "rollback-health":
 				want = "rollback_failed"
+			}
+			_, statErr := os.Stat(filepath.Join(a.Root, "backups", previous.Backup))
+			if want == "succeeded" && !errors.Is(statErr, os.ErrNotExist) || want != "succeeded" && statErr != nil {
+				t.Fatalf("备份清理未按升级结果执行: %s %v", want, statErr)
 			}
 			if got.Phase != want {
 				t.Fatalf("got %s want %s: %+v", got.Phase, want, got)

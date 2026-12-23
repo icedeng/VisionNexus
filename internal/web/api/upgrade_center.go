@@ -161,6 +161,41 @@ func (uc *Usecase) registerUpgradeCenter(r gin.IRouter, admin gin.HandlerFunc, p
 		}
 		proxy("/tasks/")(c)
 	})
+	// @Summary 查看本站升级存储用量和清理预览
+	// @Tags System
+	// @Security BearerAuth
+	// @Success 200 {object} upgrader.StorageReport
+	// @Failure 409 {object} SwaggerErrorResponse
+	// @Router /app/upgrade/storage [get]
+	r.GET("/app/upgrade/storage", admin, proxy("/storage"))
+	// @Summary 按已保存的策略确认清理
+	// @Tags System
+	// @Security BearerAuth
+	// @Accept json
+	// @Param body body upgrader.CleanupInput true "本次预览凭据"
+	// @Success 200 {object} upgrader.CleanupResult
+	// @Failure 409 {object} SwaggerErrorResponse
+	// @Router /app/upgrade/storage/cleanup [post]
+	r.POST("/app/upgrade/storage/cleanup", admin, proxy("/storage/cleanup"))
+	// @Summary 保存升级存储保留数量
+	// @Tags System
+	// @Security BearerAuth
+	// @Accept json
+	// @Param body body upgrader.StoragePolicyInput true "当前策略版本与各类资源保留数"
+	// @Success 200 {object} upgrader.Policy
+	// @Failure 409 {object} SwaggerErrorResponse
+	// @Router /app/upgrade/storage/policy [put]
+	r.PUT("/app/upgrade/storage/policy", admin, func(c *gin.Context) {
+		var in upgrader.StoragePolicyInput
+		if !bind(c, &in) {
+			return
+		}
+		if err := center.SetStoragePolicy(c.Request.Context(), in, c.GetString("upgradeActor")); err != nil {
+			reject(c, err)
+			return
+		}
+		c.JSON(200, center.Policy())
+	})
 	// @Summary 读取更新策略
 	// @Tags System
 	// @Security BearerAuth

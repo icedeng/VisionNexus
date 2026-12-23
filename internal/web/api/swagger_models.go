@@ -587,16 +587,18 @@ type UpgradeRelease struct {
 
 // UpgradeStatus 对应升级代理的 /status 响应。
 type UpgradeStatus struct {
-	AgentVersion   string           `json:"agent_version"`
-	Verified       bool             `json:"verified"`
-	Mode           string           `json:"mode"`
-	OS             string           `json:"os"`
-	Architecture   string           `json:"architecture"`
-	Available      bool             `json:"available"`
-	Source         string           `json:"source"`
-	MaxUploadBytes int64            `json:"max_upload_bytes" format:"int64"`
-	Releases       []UpgradeRelease `json:"releases"`
-	Task           *upgrader.Task   `json:"task"`
+	Storage         bool             `json:"storage,omitempty"`
+	BackupRetention bool             `json:"backup_retention,omitempty"`
+	AgentVersion    string           `json:"agent_version"`
+	Verified        bool             `json:"verified"`
+	Mode            string           `json:"mode"`
+	OS              string           `json:"os"`
+	Architecture    string           `json:"architecture"`
+	Available       bool             `json:"available"`
+	Source          string           `json:"source"`
+	MaxUploadBytes  int64            `json:"max_upload_bytes" format:"int64"`
+	Releases        []UpgradeRelease `json:"releases"`
+	Task            *upgrader.Task   `json:"task"`
 }
 
 // UpgradeInstallInput 指定已经完成签名校验的发布包。

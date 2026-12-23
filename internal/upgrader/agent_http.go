@@ -112,16 +112,18 @@ func (a *Agent) pruneCache(now time.Time) {
 }
 
 type Status struct {
-	Available      bool          `json:"available"`
-	AgentVersion   string        `json:"agent_version"`
-	Source         string        `json:"source"`
-	Mode           string        `json:"mode"`
-	OS             string        `json:"os"`
-	Architecture   string        `json:"architecture"`
-	Verified       bool          `json:"verified"`
-	MaxUploadBytes int64         `json:"max_upload_bytes" format:"int64"`
-	Releases       []CatalogItem `json:"releases"`
-	Task           *Task         `json:"task"`
+	Available       bool          `json:"available"`
+	Storage         bool          `json:"storage,omitempty"`
+	BackupRetention bool          `json:"backup_retention,omitempty"`
+	AgentVersion    string        `json:"agent_version"`
+	Source          string        `json:"source"`
+	Mode            string        `json:"mode"`
+	OS              string        `json:"os"`
+	Architecture    string        `json:"architecture"`
+	Verified        bool          `json:"verified"`
+	MaxUploadBytes  int64         `json:"max_upload_bytes" format:"int64"`
+	Releases        []CatalogItem `json:"releases"`
+	Task            *Task         `json:"task"`
 }
 type TaskPage struct {
 	Items []Task `json:"items"`
@@ -235,9 +237,13 @@ func (a *Agent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	actor := r.Header.Get("X-Upgrade-Actor")
 	key := r.Header.Get("Idempotency-Key")
 	path := r.URL.Path
+	if (r.Method == "GET" && path == "/storage") || (r.Method == "POST" && path == "/storage/cleanup") {
+		reply(a.storageRequest(r, actor))
+		return
+	}
 	if r.Method == "GET" && path == "/status" {
 		d := a.Deployment
-		reply(200, Status{Available: true, AgentVersion: AgentVersion, Mode: d.Mode, Architecture: d.Architecture, OS: d.OS, Verified: d.Verified, MaxUploadBytes: MaxUpload, Source: "本平台签名发布库", Releases: a.catalog(), Task: a.readTask()})
+		reply(200, Status{Available: true, Storage: true, BackupRetention: true, AgentVersion: AgentVersion, Mode: d.Mode, Architecture: d.Architecture, OS: d.OS, Verified: d.Verified, MaxUploadBytes: MaxUpload, Source: "本平台签名发布库", Releases: a.catalog(), Task: a.readTask()})
 		return
 	}
 	if r.Method == "GET" && (path == "/tasks" || strings.HasPrefix(path, "/tasks/")) {
@@ -259,6 +265,9 @@ func (a *Agent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		to, _ := time.Parse(time.RFC3339, q.Get("to"))
 		res := TaskPage{Items: []Task{}}
 		for _, t := range tasks {
+			if t.HistoryPruned && key == "" {
+				continue
+			}
 			if key != "" && (actor == "" || t.Actor != actor || t.KeyHash != Digest([]byte(key))) {
 				continue
 			}

@@ -1631,6 +1631,8 @@ definitions:
         type: string
       available:
         type: boolean
+      backup_retention:
+        type: boolean
       max_upload_bytes:
         format: int64
         type: integer
@@ -1644,6 +1646,8 @@ definitions:
         type: array
       source:
         type: string
+      storage:
+        type: boolean
       task:
         $ref: '#/definitions/upgrader.Task'
       verified:
@@ -3329,6 +3333,22 @@ definitions:
       voice:
         type: integer
     type: object
+  upgrader.CleanupInput:
+    properties:
+      token:
+        type: string
+    type: object
+  upgrader.CleanupResult:
+    properties:
+      actor:
+        type: string
+      message:
+        type: string
+      removed:
+        type: integer
+      time:
+        type: string
+    type: object
   upgrader.Download:
     properties:
       bytes:
@@ -3461,6 +3481,11 @@ definitions:
         type: boolean
       auto_install:
         type: boolean
+      backup_keep:
+        description: 保留最近的成功升级备份份数，0 表示全部保留
+        maximum: 100
+        minimum: 0
+        type: integer
       channel:
         type: string
       check_on_login:
@@ -3486,6 +3511,8 @@ definitions:
         type: string
       start:
         type: string
+      storage:
+        $ref: '#/definitions/upgrader.StoragePolicy'
       updated_at:
         type: string
       version:
@@ -3547,6 +3574,62 @@ definitions:
       schema:
         type: string
     type: object
+  upgrader.StoragePolicy:
+    properties:
+      backup_keep:
+        maximum: 100
+        minimum: 0
+        type: integer
+      history_keep:
+        maximum: 10000
+        minimum: 0
+        type: integer
+      image_keep:
+        maximum: 100
+        minimum: 0
+        type: integer
+      package_keep:
+        maximum: 100
+        minimum: 0
+        type: integer
+    type: object
+  upgrader.StoragePolicyInput:
+    properties:
+      storage:
+        $ref: '#/definitions/upgrader.StoragePolicy'
+      version:
+        type: integer
+    type: object
+  upgrader.StorageReport:
+    properties:
+      backups:
+        $ref: '#/definitions/upgrader.StorageUsage'
+      history:
+        $ref: '#/definitions/upgrader.StorageUsage'
+      images:
+        $ref: '#/definitions/upgrader.StorageUsage'
+      last_cleanup:
+        $ref: '#/definitions/upgrader.CleanupResult'
+      packages:
+        $ref: '#/definitions/upgrader.StorageUsage'
+      token:
+        type: string
+      warning:
+        type: string
+    type: object
+  upgrader.StorageUsage:
+    properties:
+      bytes:
+        format: int64
+        type: integer
+      count:
+        type: integer
+      removable:
+        type: integer
+      removable_bytes:
+        format: int64
+        type: integer
+    type: object
   upgrader.Task:
     properties:
       activity:
@@ -3554,6 +3637,8 @@ definitions:
       actor:
         type: string
       backup:
+        type: string
+      backup_pruned_at:
         type: string
       before:
         $ref: '#/definitions/upgrader.Site'
@@ -3565,6 +3650,8 @@ definitions:
         items:
           $ref: '#/definitions/upgrader.TaskEvent'
         type: array
+      history_pruned:
+        type: boolean
       id:
         type: string
       key_hash:
@@ -4062,6 +4149,72 @@ paths:
       security:
       - BearerAuth: []
       summary: 读取签名发布库和最近升级任务
+      tags:
+      - System
+  /app/upgrade/storage:
+    get:
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/upgrader.StorageReport'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 查看本站升级存储用量和清理预览
+      tags:
+      - System
+  /app/upgrade/storage/cleanup:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 本次预览凭据
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/upgrader.CleanupInput'
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/upgrader.CleanupResult'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 按已保存的策略确认清理
+      tags:
+      - System
+  /app/upgrade/storage/policy:
+    put:
+      consumes:
+      - application/json
+      parameters:
+      - description: 当前策略版本与各类资源保留数
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/upgrader.StoragePolicyInput'
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/upgrader.Policy'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 保存升级存储保留数量
       tags:
       - System
   /app/upgrade/tasks:

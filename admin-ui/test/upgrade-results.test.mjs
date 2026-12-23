@@ -111,3 +111,35 @@ test('只隐藏与当前版本、构建、平台和部署类型一致的格式 2
     assert.equal(presentation.installedPackage({ ...item, ...change }, target), false)
   }
 })
+
+test('升级备份默认全部保留，旧代理不把预存的数量显示为已生效', () => {
+  assert.equal(presentation.backupSummary({}, true), '全部保留')
+  assert.equal(presentation.backupSummary({ backup_keep: 0 }, false), '全部保留')
+  assert.match(presentation.backupSummary({ backup_keep: 3 }, false), /已设 3 份.*当前全部保留/)
+  assert.equal(presentation.backupSummary({ backup_keep: 3 }, true), '保留最近 3 份成功升级备份')
+})
+
+test('旧站沿用备份份数，其余不限制，编辑独立副本且新策略优先于旧字段', () => {
+  assert.deepEqual(presentation.storagePolicy({ backup_keep: 4 }), {
+    backup_keep: 4, package_keep: 0, image_keep: 0, history_keep: 0,
+  })
+  const storage = { backup_keep: 3, package_keep: 3, image_keep: 2, history_keep: 100 }
+  const p = { backup_keep: 1, storage }
+  const draft = presentation.storagePolicy(p)
+  assert.deepEqual(draft, storage)
+  draft.backup_keep = 0
+  assert.equal(presentation.backupSummary(p, true), '保留最近 3 份成功升级备份')
+  assert.equal(presentation.storageLimit(draft.backup_keep, '份'), '不限数量')
+  assert.equal(presentation.storageLimit(draft.image_keep, '个版本'), '保留最近 2 个版本')
+  assert.equal(presentation.historySummary({}, 'standalone'), '')
+  assert.match(presentation.historySummary(p, 'standalone'), /历史发布包保留最近 3 个版本.*镜像保留最近 2 个版本.*历史记录保留最近 100 条/)
+  assert.doesNotMatch(presentation.historySummary(p, 'native'), /镜像|备份/)
+})
+
+test('手动清理只合计代理返回的可清理项，没有预览凭据时不能提交', () => {
+  const report = { backups: { count: 7, removable: 2 }, packages: { count: 5, removable: 1 },
+    images: { count: 3, removable: 0 }, history: { count: 105, removable: 5 } }
+  assert.equal(presentation.cleanupCount(), 0)
+  assert.equal(presentation.cleanupCount(report), 0)
+  assert.equal(presentation.cleanupCount({ ...report, token: 'preview' }), 8)
+})

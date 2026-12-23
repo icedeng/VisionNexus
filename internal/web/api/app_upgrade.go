@@ -83,6 +83,9 @@ func (uc *Usecase) registerAppUpgrade(r gin.IRouter) {
 					return
 				}
 			}
+			if strings.HasPrefix(path, "/storage") {
+				_ = http.NewResponseController(c.Writer).SetWriteDeadline(time.Now().Add(2 * time.Minute))
+			}
 			if path == "/packages" || path == "/preflight" || path == "/installations" {
 				rc := http.NewResponseController(c.Writer)
 				_ = rc.SetWriteDeadline(time.Now().Add(20 * time.Minute))

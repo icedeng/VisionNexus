@@ -19,7 +19,7 @@
 
 ## 部署与运维
 
-- [全新 Linux 服务器一键安装与首次登录](deployment/install.md) · [制作完整首装包](deployment/release-center.md#制作完整首装包)
+- [全新 Linux 服务器一键安装与首次登录](deployment/install.md) · [制作完整首装包](deployment/release-center.md#制作完整首装包) · [发布在线安装器](deployment/release-center.md#发布在线安装器)
 - [快速部署](deployment/docker.md#快速部署) · [独立三服务部署](deployment/docker.md#独立三服务部署) · [生产运维部署](deployment/docker.md#生产运维部署)
 - [数据库配置与迁移](deployment/database.md) · [PostgreSQL 索引维护](deployment/postgresql.md) · [多节点录像存储](deployment/multi-zlm-recording.md)
 - [既有应用接口兼容与升级数据处理](deployment/data-compatibility-ha.md)

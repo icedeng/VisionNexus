@@ -31,10 +31,11 @@ type execution interface {
 }
 
 type Agent struct {
-	Deployment Deployment
-	backend    execution
-	token      string
-	tickets    map[string]ticket
+	Deployment     Deployment
+	backend        execution
+	token          string
+	tickets        map[string]ticket
+	storagePreview storageTicket
 
 	Root, StateDir, LockPath string
 	PublicKey                ed25519.PublicKey
@@ -479,6 +480,21 @@ func (a *Agent) install(t *Task, rel Release, lock *os.File) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
 	changed := false
+	// 清理独立于切换结果，仅在成功落盘、解除业务冻结后，仍持有发布锁时执行。
+	var retention Probe
+	defer func() {
+		if retention.PolicyVersion > 0 && t.Phase == "succeeded" {
+			var err error
+			if retention.Storage != nil && *retention.Storage != (StoragePolicy{}) {
+				err = a.autoCleanup(t.ID, retention)
+			} else if retention.Storage == nil && retention.BackupKeep > 0 {
+				err = a.pruneBackups(t.ID, retention.BackupKeep)
+			}
+			if err != nil {
+				slog.Warn("升级已成功，存储清理未完成", "task", t.ID, "error", err)
+			}
+		}
+	}()
 	fail := func(msg string) {
 		if changed {
 			a.restore(t, msg)
@@ -545,7 +561,12 @@ func (a *Agent) install(t *Task, rel Release, lock *os.File) {
 		fail("准备产物失败，" + err.Error())
 		return
 	}
-	defer func() { _, _ = a.probe(context.Background(), "release") }()
+	defer func() {
+		p, err := a.probe(context.Background(), "release")
+		if err == nil && p.Version == t.Version && p.Build == t.Build && p.PolicyVersion > 0 {
+			retention = p
+		}
+	}()
 	if err := a.verifyBeforeSwitch(ctx, t, m); err != nil {
 		if t.PolicyVersion > 0 {
 			_ = a.save(t, "skipped", err.Error())
