@@ -1,7 +1,7 @@
 {
   "name": "visionnexus-admin-ui",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.0.1-beta.5",
   "packageManager": "pnpm@11.11.0",
   "type": "module",
   "scripts": {

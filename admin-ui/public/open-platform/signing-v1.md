@@ -49,6 +49,12 @@ java examples/open-platform/java/VisionNexusClient.java --vector
 
 去掉 `--vector` 后从服务端环境 `VISIONNEXUS_API_BASE`（开放 origin；当前 HTTP 部署还需 `VISIONNEXUS_ALLOW_HTTP=true`）、`VISIONNEXUS_AUDIENCE`、`VISIONNEXUS_AK`、`VISIONNEXUS_SK` 读取，调用设备列表。示例不记录凭据或签名。生产接入按错误分类重试，只对安全读取/已知幂等操作重试。
 
+## 旧 Owl 请求签名
+
+管理员开启「兼容旧 Owl 请求签名」后，已迁移的调用方可沿用原 `owl_ak_`、SK 和 Audience 调用 `/openapi/v1/`。将上述十行签名串的首行和 Authorization 的方案名同时设为 `OWL-HMAC-SHA256`，其余九行规则保持一致。使用 `X-Owl-Audience`、`X-Owl-Timestamp`、`X-Owl-Nonce` 和 `X-Owl-Content-SHA256`，校时响应头为 `X-Owl-Server-Time`。
+
+同一请求不能混用两套签名头或 AK 前缀。新旧 AK 按相同后缀关联同一凭据，共用 nonce、幂等记录、权限及配额。撤销凭据后两种签名同时失效。新版签名始终可用，开关不改变回调、媒体票据和管理员登录。
+
 ## 回调签名
 
 回调签名使用独立 callback SK，通过 key_id 选择密钥。除 Content-Type: application/json 外，头包括：

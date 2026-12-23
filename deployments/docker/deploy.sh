@@ -17,7 +17,7 @@ case "$mode" in
   *) usage ;;
 esac
 version=$(cat "$root/VERSION")
-[[ $version =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || fail 'VERSION 必须为 v主版本.次版本.修订号'
+[[ $version =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)*)?$ && ${#version} -le 128 ]] || fail 'VERSION 必须为有效的版本标签，例如 v1.0.0 或 v1.0.1-beta.4'
 
 build_images() {
   local arch=${VISIONNEXUS_TARGET_ARCH:-$(uname -m)}

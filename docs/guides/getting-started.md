@@ -1,5 +1,7 @@
 # 构建、首次运行与升级
 
+在全新 Linux 服务器上使用完整安装包，请先看[一键安装与首次登录](../deployment/install.md)。
+
 以下命令从仓库根目录执行，适用于新环境。已有安装请先看[升级与数据保护](#升级与数据保护)。Go 版本见 [go.mod](../../go.mod)，Node.js 可参照[发布工作流](../../.github/workflows/build-release.yml)，pnpm 版本见 [package.json](../../admin-ui/package.json)。
 
 ## 选择部署方式

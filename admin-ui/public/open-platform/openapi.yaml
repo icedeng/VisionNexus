@@ -2505,6 +2505,20 @@
           }
         }
       },
+      "SignaturePolicy": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "allow_owl_signature": {
+            "type": "boolean",
+            "description": "是否全站兼容旧 Owl 请求签名。默认关闭，新版请求签名始终可用。",
+            "example": false
+          }
+        },
+        "required": [
+          "allow_owl_signature"
+        ]
+      },
       "PlatformStatus": {
         "type": "object",
         "additionalProperties": false,
@@ -2518,6 +2532,11 @@
             "type": "boolean",
             "description": "当前部署是否显式允许 HTTP 接入及 HTTP 回调。",
             "example": true
+          },
+          "allow_owl_signature": {
+            "type": "boolean",
+            "description": "是否全站兼容旧 Owl 请求签名。默认关闭，新版请求签名始终可用。",
+            "example": false
           },
           "public_url": {
             "type": "string",
@@ -3793,7 +3812,7 @@
         "type": "http"
       },
       "ApplicationSignature": {
-        "description": "VISIONNEXUS-HMAC-SHA256 Credential=<AK>,Signature=<hex>；另带Audience/timestamp/nonce/body hash，十行规范详见signing-v1.md",
+        "description": "VISIONNEXUS-HMAC-SHA256 Credential=<AK>,Signature=<hex>；另带Audience/timestamp/nonce/body hash。启用旧 Owl 兼容时可整套使用 OWL-HMAC-SHA256 和 X-Owl-*，规则详见 signing-v1.md",
         "in": "header",
         "name": "Authorization",
         "type": "apiKey"
@@ -10184,6 +10203,83 @@
         "x-scope": "严格管理员 Bearer JWT；三方 AK/SK 无权调用"
       }
     },
+    "/admin/open-platform/signature-policy": {
+      "put": {
+        "operationId": "put_admin_open_platform_signature_policy",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/EnvelopeBase"
+                    },
+                    {
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/SignaturePolicy"
+                        }
+                      },
+                      "required": [
+                        "data"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "example": {
+                  "code": "OK",
+                  "message": "success",
+                  "request_id": "request-001",
+                  "data": {
+                    "allow_owl_signature": true
+                  }
+                }
+              }
+            },
+            "description": "返回已保存的签名设置。"
+          },
+          "400": {
+            "$ref": "#/components/responses/HTTP400"
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401"
+          },
+          "413": {
+            "$ref": "#/components/responses/HTTP413"
+          },
+          "503": {
+            "$ref": "#/components/responses/HTTP503"
+          }
+        },
+        "security": [
+          {
+            "AdminJWT": []
+          }
+        ],
+        "summary": "设置旧 Owl 请求签名兼容",
+        "tags": [
+          "管理"
+        ],
+        "description": "仅管理员可修改。保存后全站即时生效，保留新版签名和现有凭据的授权范围。开关不影响回调签名。",
+        "x-scope": "严格管理员 Bearer JWT；三方 AK/SK 无权调用",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignaturePolicy"
+              },
+              "example": {
+                "allow_owl_signature": true
+              }
+            }
+          }
+        }
+      }
+    },
     "/admin/open-platform/status": {
       "get": {
         "operationId": "get_admin_open_platform_status",
@@ -10217,6 +10313,7 @@
                   "data": {
                     "enabled": true,
                     "allow_http": true,
+                    "allow_owl_signature": false,
                     "public_url": "<当前部署开放地址>",
                     "audience": "<当前部署 Audience>",
                     "scopes": [

@@ -3,12 +3,48 @@ package openplatform
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
+
+	"github.com/icedeng/VisionNexus/internal/conf"
 )
+
+type signaturePolicy struct {
+	AllowOwlSignature bool `toml:"allow_owl_signature"`
+}
+
+func (s *Service) signaturePolicyPath() string {
+	return filepath.Join(s.Config.DataDir, "open-platform-signature.toml")
+}
+
+func (s *Service) loadSignaturePolicy() {
+	var policy signaturePolicy
+	if err := conf.SetupConfig(&policy, s.signaturePolicyPath()); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			slog.Warn("开放平台签名配置读取失败，已关闭旧 Owl 请求签名兼容")
+		}
+		return
+	}
+	s.allowOwlSignature.Store(policy.AllowOwlSignature)
+}
+
+func (s *Service) AllowsOwlSignature() bool { return s.allowOwlSignature.Load() }
+
+func (s *Service) SetOwlSignature(allow bool) error {
+	s.signatureMu.Lock()
+	defer s.signatureMu.Unlock()
+	if err := conf.WriteConfig(signaturePolicy{AllowOwlSignature: allow}, s.signaturePolicyPath()); err != nil {
+		return Fail(503, "SIGNATURE_POLICY_WRITE_FAILED", "签名设置保存失败，请检查配置目录权限")
+	}
+	s.allowOwlSignature.Store(allow)
+	return nil
+}
 
 type Config struct {
 	Enabled           bool

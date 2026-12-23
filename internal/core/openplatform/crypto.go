@@ -113,8 +113,19 @@ func ValidPath(path string) bool {
 	}
 	return true
 }
+
+type SignatureScheme string
+
+const (
+	VisionNexusHMAC SignatureScheme = "VISIONNEXUS-HMAC-SHA256"
+	OwlHMAC         SignatureScheme = "OWL-HMAC-SHA256"
+)
+
+func (s SignatureScheme) Canonical(audience, method, path, query, contentType, timestamp, nonce, idempotency, digest string) string {
+	return strings.Join([]string{string(s), audience, method, path, query, contentType, timestamp, nonce, idempotency, digest}, "\n")
+}
 func Canonical(audience, method, path, query, contentType, timestamp, nonce, idempotency, digest string) string {
-	return strings.Join([]string{"VISIONNEXUS-HMAC-SHA256", audience, method, path, query, contentType, timestamp, nonce, idempotency, digest}, "\n")
+	return VisionNexusHMAC.Canonical(audience, method, path, query, contentType, timestamp, nonce, idempotency, digest)
 }
 func Sign(key []byte, canonical string) string {
 	m := hmac.New(sha256.New, key)
@@ -129,24 +140,31 @@ func Verify(key []byte, canonical, signature string) bool {
 	expected, _ := hex.DecodeString(Sign(key, canonical))
 	return hmac.Equal(expected, b)
 }
-func ParseAuthorization(raw string) (string, string, error) {
-	rest, ok := strings.CutPrefix(raw, "VISIONNEXUS-HMAC-SHA256 ")
-	if !ok {
-		return "", "", ErrAuth
+func ParseAuthorization(raw string, allowOwl bool) (SignatureScheme, string, string, error) {
+	name, rest, ok := strings.Cut(raw, " ")
+	scheme := SignatureScheme(name)
+	if !ok || scheme != VisionNexusHMAC && !(allowOwl && scheme == OwlHMAC) {
+		return "", "", "", ErrAuth
 	}
 	parts := strings.Split(rest, ",")
 	if len(parts) != 2 {
-		return "", "", ErrAuth
+		return "", "", "", ErrAuth
 	}
-	ak, ok := strings.CutPrefix(strings.TrimSpace(parts[0]), "Credential=")
-	if !ok || !strings.HasPrefix(ak, "visionnexus_ak_") || len(ak) > 80 {
-		return "", "", ErrAuth
+	prefix := "visionnexus_ak_"
+	if scheme == OwlHMAC {
+		prefix = "owl_ak_"
+	}
+	suffix, ok := strings.CutPrefix(strings.TrimSpace(parts[0]), "Credential="+prefix)
+	// 迁移工具保留 AK 后缀。两种协议共用同一条凭据和防重放记录。
+	ak := "visionnexus_ak_" + suffix
+	if !ok || suffix == "" || len(ak) > 80 {
+		return "", "", "", ErrAuth
 	}
 	signature, ok := strings.CutPrefix(strings.TrimSpace(parts[1]), "Signature=")
 	if !ok || len(signature) != 64 {
-		return "", "", ErrAuth
+		return "", "", "", ErrAuth
 	}
-	return ak, signature, nil
+	return scheme, ak, signature, nil
 }
 func ValidateSecret(raw string) ([]byte, error) {
 	b, e := base64.RawURLEncoding.DecodeString(raw)

@@ -4,6 +4,12 @@
 
 ## 未发布
 
+## v1.0.1-beta.5 · 2026-12-23 · beta
+
+- 开放平台支持可配置的旧 Owl HMAC 请求签名兼容，管理员可在平台管理中即时启停，旧凭据沿用同一权限和防重放记录。
+- 升级中心完善官方 beta 通道自动检查、下载、安装及失败回退，补充 Linux 完整安装包和宿主升级代理配置。
+- 部标终端支持信令与媒体监听配置，完善安装、部署和公网接入文档。
+
 - [结构 `0.0.41`](docs/deployment/database.md#当前源码的升级注意事项)新增 ONVIF 后台订阅、国标报警预录计划与实际时长。后台订阅、预录和抓拍自动清理默认关闭。
 - [平台录像](docs/deployment/multi-zlm-recording.md)分开显示策略和节点实际录制状态。Lalmax 按节点提供的接口检查能力。[抓拍](docs/guides/channel-captures.md)增加按天数或容量清理及磁盘告警。
 - [部标终端](docs/guides/transport-access.md)增加轨迹回放、报警投递、视频墙、UDP 媒体、随预览录制、终端录像检索与回放、TCP 对讲。独立初始化 `jt_positions` 并纳入跨库迁移。
