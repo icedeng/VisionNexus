@@ -48,7 +48,7 @@ func TestZLMSetupPortChange(t *testing.T) {
 						t.Error(err)
 						return
 					}
-					for key, want := range map[string]string{"rtc.externIP": "192.0.2.20,127.0.0.1", "rtp_proxy.port_range": tc.remaining, "protocol.enable_mp4": "0", "protocol.mp4_as_player": "1", "rtp.lowLatency": "1", "general.mergeWriteMS": "100", "general.unready_frame_cache": "50", "hook.on_flow_report": ""} {
+					for key, want := range map[string]string{"rtc.externIP": "192.0.2.20,127.0.0.1", "rtp_proxy.port_range": tc.remaining, "protocol.enable_mp4": "0", "protocol.mp4_as_player": "1", "rtp.lowLatency": "1", "general.mergeWriteMS": "100", "general.unready_frame_cache": "50", "hook.on_flow_report": "http://localhost/webhook/on_flow_report", "general.flowThreshold": "0"} {
 						if payload[key] != want {
 							t.Errorf("%s=%v, want %s", key, payload[key], want)
 						}

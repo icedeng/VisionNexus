@@ -191,7 +191,16 @@ func TestTerminalMediaLoopback(t *testing.T) {
 					t.Fatal(pkt, err)
 				}
 			}
-			cancel()
+			live := svc.LiveStreams()
+			if mode == "talk" || mode == "replay" {
+				if len(live) != 0 {
+					t.Fatal("对讲和回放不属于实时推流", live)
+				}
+				cancel()
+			} else if len(live) != 1 || live[0].SIM != v.sim || live[0].Channel != 1 || live[0].Transport != "UDP" ||
+				svc.StopLiveStream("stale") || !svc.StopLiveStream(live[0].SessionID) || len(svc.LiveStreams()) != 0 {
+				t.Fatal("部标实时推流识别或停流失败", live)
+			}
 			stop, err := readMessage(reader)
 			if err != nil || stop.kind != req.kind+1 || (mode == "talk" && stop.body[1] != 4) {
 				t.Fatal(stop, err)

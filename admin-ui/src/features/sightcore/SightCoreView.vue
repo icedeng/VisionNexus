@@ -229,6 +229,7 @@ useLeaveGuard(() => Boolean(secret.value), '一次性凭据关闭后无法再次
 
     <form v-if="tab === 'connection'" class="sc-panel sc-form" @submit.prevent="saveConnection">
       <h2>服务连接 <small>版本 {{ connection.revision }}</small></h2><label><input v-model="connectForm.enabled" type="checkbox">启用连接</label>
+      <p class="sc-note">启用并保存后，设备详情、通道详情和实时监控会显示 AI 分析入口。停用并保存后，这些入口将隐藏。</p>
       <label>服务地址<input v-model="connectForm.base_url" class="sc-control" required placeholder="https://sightcore.example.com"></label>
       <label>服务令牌（{{ connection.service_token_configured ? '已配置，留空保持' : '未配置' }}）<input v-model="connectForm.service_token" class="sc-control" type="password" autocomplete="new-password"></label>
       <p v-if="connection.single_platform" class="sc-note">已识别 SightCore 单平台服务。更换服务令牌时请保留原地址。Worker、系统设置和凭据由 SightCore 独立控制台管理。</p>

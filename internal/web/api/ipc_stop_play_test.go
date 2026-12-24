@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"testing"
@@ -118,5 +119,9 @@ func TestStopPlayUsesPersistedGBTypeAndLetsProtocolOwnMediaCleanup(t *testing.T)
 	}
 	if driver.closeStreamCalls != 0 {
 		t.Fatalf("close_streams calls = %d, want 0 for persisted GB channel type", driver.closeStreamCalls)
+	}
+	protocol.stop = func(context.Context, *ipc.Device, *ipc.Channel) error { return errors.New("stop failed") }
+	if _, err := api.stopPlay(ctx, nil); err == nil {
+		t.Fatal("协议停流失败不能返回成功")
 	}
 }

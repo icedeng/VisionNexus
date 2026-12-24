@@ -53,7 +53,7 @@ type EditDeviceInput struct {
 	// Ext          DeviceExt `json:"ext"`           // 设备属性
 }
 
-const DefaultGBStreamMode = 1 // 协议待协商时预选 TCP 被动
+const DefaultGBStreamMode = 0 // 新建国标设备默认使用 UDP
 
 // AddDeviceInput 用于手动添加国标或 ONVIF 设备。
 type AddDeviceInput struct {

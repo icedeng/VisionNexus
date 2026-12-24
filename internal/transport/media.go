@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/g711"
+	"github.com/google/uuid"
 )
 
 type packet struct {
@@ -58,6 +59,7 @@ func readPacket(r io.Reader) (packet, error) {
 }
 
 type preview struct {
+	live     *LiveStream
 	session  *session
 	channel  byte
 	seq      uint16
@@ -71,6 +73,46 @@ type preview struct {
 	peerPort int
 	talk     chan voicePeer
 }
+
+// 部标媒体直接进入本服务，仅展示已收到媒体包的实时视频，不含回放和对讲。
+type LiveStream struct {
+	SessionID string `json:"session_id"`
+	SIM       string `json:"sim"`
+	Name      string `json:"name"`
+	Channel   int    `json:"channel"`
+	Recording bool   `json:"recording"`
+	Transport string `json:"transport"`
+}
+
+func (p *preview) streaming() bool {
+	return p.live != nil && (p.started || p.peerPort != 0) && p.ctx.Err() == nil
+}
+
+func (s *Service) LiveStreams() []LiveStream {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	items := make([]LiveStream, 0, len(s.previews))
+	for _, p := range s.previews {
+		if p.streaming() {
+			items = append(items, *p.live)
+		}
+	}
+	return items
+}
+
+// 仅取消列表中对应的会话，沿用 PlayMedia 的停流指令和录像收尾流程。
+func (s *Service) StopLiveStream(sessionID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, p := range s.previews {
+		if p.streaming() && p.live.SessionID == sessionID {
+			p.cancel()
+			return true
+		}
+	}
+	return false
+}
+
 type frame struct {
 	kind byte
 	data []byte
@@ -268,6 +310,7 @@ var ErrMediaEnded = errors.New("终端拒绝点播、已断开或预览到期")
 
 type MediaOptions struct {
 	MediaRange
+	Record  bool `json:"record"`
 	Stream  int  `json:"stream"`
 	Audio   bool `json:"audio"`
 	UDP     bool `json:"udp"`
@@ -334,6 +377,12 @@ func (s *Service) PlayMedia(ctx context.Context, id string, in MediaOptions, mic
 	}
 	p := &preview{session: v, channel: byte(ch), ctx: ctx, cancel: cancel, audio: audio, frames: make(chan frame, 16)}
 	p.command = command
+	if command == 0x9101 && mic == nil {
+		p.live = &LiveStream{SessionID: uuid.NewString(), SIM: id, Name: row.Name, Channel: ch, Recording: in.Record, Transport: "TCP"}
+		if in.UDP {
+			p.live.Transport = "UDP"
+		}
+	}
 	ip := s.cfg.MediaIP
 	req := append([]byte{byte(len(ip))}, ip...)
 	tcp, udp := uint16(s.cfg.MediaPort), uint16(0)

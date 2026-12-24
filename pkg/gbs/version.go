@@ -507,15 +507,20 @@ func adaptRTPMode(deviceID string, version GBProtocolVersion, disabled bool, mod
 	*mode = next
 }
 
-// 手动预建且从未注册的设备可以预选 TCP。无版本头的实际注册仍按协商档案处理。
-func deviceRTPProfile(device *ipc.Device) (GBProtocolVersion, bool) {
+// DeviceProtocolVersion 返回设备当前生效的国标版本，尚未注册且未指定版本时留空。
+func DeviceProtocolVersion(device *ipc.Device) GBProtocolVersion {
 	version, source := resolveGBProtocolVersion(device.Ext, "")
 	if source == "default" && device.Ext.GBEffectiveVersion == "" && !device.IsOnline &&
 		device.Address == "" && device.Ext.GBRegistrationClosed == nil {
-		version = ""
+		return ""
 	}
+	return version
+}
+
+// 手动预建且从未注册的设备可以预选 TCP。无版本头的实际注册仍按协商档案处理。
+func deviceRTPProfile(device *ipc.Device) (GBProtocolVersion, bool) {
 	_, disabled := gbDisabledCapabilitySet(device.Ext.GBDisabledCapabilities)["rtp_over_tcp"]
-	return version, disabled
+	return DeviceProtocolVersion(device), disabled
 }
 
 // NeedsRTPModeRepair 供启动恢复筛选旧记录，写入时仍需基于锁定后的档案重新判断。

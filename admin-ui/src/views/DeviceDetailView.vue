@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { recordingLabel } from "../utils/recordings";
 import CopyIdentifier from '../components/CopyIdentifier.vue'
-import { sightCoreChannel } from "../features/sightcore/navigation";
+import { sightCoreChannel, useSightCoreEnabled } from "../features/sightcore/navigation";
 import ListPagination from "../components/ListPagination.vue";
 import { useListPosition } from "../utils/listPosition";
 import { pageSizeFromQuery } from "../utils/pagination";
@@ -49,6 +49,7 @@ import StopStreamDialog from "../components/StopStreamDialog.vue";
 const route = useRoute();
 const router = useRouter();
 const ui = useUiStore();
+const sightCoreEnabled = useSightCoreEnabled();
 type DetailTab = "overview" | "channels" | "operations" | "diagnostics" | "events";
 type HistoryKind = "heartbeat" | "register";
 type SubscriptionEvent = "catalog" | "alarm" | "mobile_position" | "ptz_position";
@@ -947,17 +948,24 @@ watch(() => route.params.id, () => {
               <div v-if="channelError" class="inline-resource-error" role="alert"><span>{{ channelError }}</span><button type="button" class="btn btn-sm" @click="changeChannelPage(channelPage)">重试</button></div>
               <div v-else-if="channelLoading || loading" class="compact-empty" role="status"><LoaderCircle class="animate-spin" /><span>正在加载通道…</span></div>
               <div v-else class="table-wrap">
-                <table class="data-table device-channel-table" :class="{ 'gb-channel-actions': isGb }">
+                <table class="data-table device-channel-table" :class="{ 'gb-channel-actions': isGb, 'with-analysis': sightCoreEnabled }">
                   <caption class="sr-only">设备通道资源，支持在全部通道中按名称、编码和在线状态筛选</caption>
-                  <thead><tr><th scope="col">通道名称</th><th scope="col">通道编码</th><th scope="col">在线状态</th><th scope="col" title="媒体节点实际收到的直播流；点击刷新状态更新">推流状态</th><th scope="col">云台能力</th><th scope="col">AI 分析</th><th scope="col" class="resource-actions-cell">操作</th></tr></thead>
+                  <thead><tr><th scope="col">通道名称</th><th scope="col">通道编码</th><th scope="col">在线状态</th><th scope="col" class="stream-state" title="媒体节点实际收到的直播流；点击刷新状态更新">推流状态</th><th scope="col">云台能力</th><th v-if="sightCoreEnabled" scope="col">AI 分析</th><th scope="col" class="resource-actions-cell">操作</th></tr></thead>
                   <tbody>
                     <tr v-for="channel in relatedChannels" :key="channel.id" :id="`resource-${channel.id}`">
                       <td data-label="通道名称"><RouterLink class="resource-name-link" :to="`/channels/${encodeURIComponent(channel.id)}`" @click="rememberChannel(channel.id)">{{ channel.name || "未命名通道" }}</RouterLink></td>
                       <td data-label="通道编码" class="mono"><CopyIdentifier :value="channel.channel_id || channel.id" /></td>
                       <td data-label="在线状态"><span class="status" :class="channel.is_online ? 'online' : 'offline'">{{ channel.is_online ? "在线" : "离线" }}</span></td>
-                      <td data-label="推流状态"><span class="status" :class="{ online: channel.stream_status === 'streaming' }" :title="channel.stream_status === 'streaming' ? '媒体节点已收到直播流' : channel.stream_status === 'idle' ? '媒体节点当前没有此通道的直播流' : '暂时无法获取媒体节点状态，请刷新重试'">{{ channel.stream_status === 'streaming' ? '推流中' : channel.stream_status === 'idle' ? '未推流' : '未知' }}</span><small class="block">{{ recordingLabel(channel) }}</small></td>
+                      <td data-label="推流状态" class="stream-state">
+                        <span class="inline-flex items-center gap-2 whitespace-nowrap">
+                          <span class="status" :class="{ online: channel.stream_status === 'streaming' }" :title="channel.stream_status === 'streaming' ? '媒体节点已收到直播流' : channel.stream_status === 'idle' ? '媒体节点当前没有此通道的直播流' : '暂时无法获取媒体节点状态，请刷新重试'">{{ channel.stream_status === 'streaming' ? '推流中' : channel.stream_status === 'idle' ? '未推流' : '未知' }}</span>
+                          <small v-if="channel.stream_status === 'streaming'" class="section-note" :title="recordingLabel(channel)">
+                            {{ channel.recording_status === 'recording' ? '正在录制' : channel.recording_status === 'idle' ? '未录制' : '录制未知' }}
+                          </small>
+                        </span>
+                      </td>
                       <td data-label="云台能力">{{ channel.ptz_capable ? "声明支持" : "未确认" }}</td>
-                      <td data-label="AI 分析"><RouterLink class="resource-name-link" :to="sightCoreChannel(channel.id)" :aria-label="`管理${channel.name || channel.id}的分析任务`">管理分析</RouterLink></td>
+                      <td v-if="sightCoreEnabled" data-label="AI 分析"><RouterLink class="resource-name-link" :to="sightCoreChannel(channel.id)" :aria-label="`管理${channel.name || channel.id}的分析任务`">管理分析</RouterLink></td>
                       <td data-label="操作" class="resource-actions-cell"><div class="resource-inline-actions">
                         <button
                           v-if="isGb && (!channel.type || channel.type === 'GB28181') && channel.stream_status === 'streaming'"
@@ -1166,6 +1174,15 @@ watch(() => route.params.id, () => {
 </template>
 
 <style scoped>
+@media (min-width: 641px) {
+  .device-channel-table.with-analysis { min-width: 960px; }
+  th.stream-state { width: 152px; }
+}
+
+@media (max-width: 640px) {
+  td.stream-state { grid-column: 1 / -1; flex-wrap: nowrap; }
+}
+
 .detail-capability-matrix {
   display: grid;
   gap: 7px;

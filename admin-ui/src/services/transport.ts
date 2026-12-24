@@ -1,6 +1,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { http } from './http'
 import { errorMessage } from './api'
+import type { ActiveStream } from '../types/api'
 export interface Registration {
   sim: string
   serial: string
@@ -39,6 +40,33 @@ interface Directory {
   enabled: boolean
 }
 export const terminalURL = '/admin/transport/terminals'
+
+const streamsURL = '/admin/transport/live-streams'
+interface TerminalStream {
+  session_id: string
+  sim: string
+  name: string
+  channel: number
+  recording: boolean
+  transport: string
+}
+
+export async function terminalStreams(): Promise<ActiveStream[] | undefined> {
+  const response = await http.get<{ items: TerminalStream[] }>(streamsURL, {
+    validateStatus: status => status === 200 || status === 401,
+  })
+  if (response.status === 401) return undefined
+  return response.data.items.map(row => ({
+    id: `jt-${row.sim}-${row.channel}`, did: `jt-${row.sim}`, device_id: row.sim, device_name: row.name,
+    channel_id: String(row.channel), name: `通道 ${row.channel}`, type: 'JT/T 1078',
+    transport_session_id: row.session_id, stream: row.transport, stream_status: 'streaming',
+    recording_status: row.recording ? 'recording' : 'idle',
+  }))
+}
+
+export function stopTerminalStream(session: string) {
+  return http.post(`${streamsURL}/${encodeURIComponent(session)}/stop`)
+}
 
 export function terminalVersion(t: Terminal) {
   return t.sim.length === 20 ? '2019' : '2013'

@@ -1,12 +1,27 @@
 package ipc
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"strings"
+)
 
 // 仅在请求省略模式时使用默认值，显式传入的 UDP（0）必须保留。
 func (in *AddDeviceInput) UnmarshalJSON(data []byte) error {
 	type input AddDeviceInput
+	fields := struct {
+		*input
+		Mode *int `json:"stream_mode"`
+	}{input: (*input)(in)}
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
 	in.StreamMode = DefaultGBStreamMode
-	return json.Unmarshal(data, (*input)(in))
+	if fields.Mode != nil {
+		in.StreamMode = *fields.Mode
+	} else if strings.EqualFold(in.Type, TypeOnvif) {
+		in.StreamMode = 1 // 保持 ONVIF 原有的缺省值
+	}
+	return nil
 }
 
 // 保留请求中出现的字段，等持久层锁定当前记录后再合并，避免全量回写覆盖其他配置。

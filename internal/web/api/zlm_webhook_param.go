@@ -184,6 +184,14 @@ func newDefaultOutputOK() DefaultOutput {
 	return DefaultOutput{Code: 0, Msg: "success"}
 }
 
+type onFlowReportInput struct {
+	MediaServerID string `json:"mediaServerId"`
+	Vhost         string `json:"vhost"`
+	App           string `json:"app"`
+	Stream        string `json:"stream"`
+	Player        bool   `json:"player"`
+}
+
 type onStreamNoneReaderOutput struct {
 	Code  int  `json:"code" example:"0"`      // 返回码
 	Close bool `json:"close" example:"false"` // 是否关闭流
