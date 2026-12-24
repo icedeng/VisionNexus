@@ -38,6 +38,13 @@ wire:
 	go generate ./...
 	go mod tidy
 
+## local/up: 更新本机 Docker Desktop 测试站点的应用并验证 HTTP 和 SIP UDP
+## local/check: 只读检查本机应用和宿主机 SIP UDP 转发
+## local/recover: 检查本机应用，SIP UDP 连续失败时最多延迟重启一次
+.PHONY: local/up local/check local/recover
+local/up local/check local/recover:
+	python3 scripts/local-app.py $(@F)
+
 ## expva/http: 监听本机请求指标，需启用诊断并设置 VISIONNEXUS_ADMIN_TOKEN
 ## expva/db: 监听本机数据库状态，需设置 VISIONNEXUS_ADMIN_TOKEN
 HTTP_PORT ?= 15123
