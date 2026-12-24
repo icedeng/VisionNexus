@@ -49,6 +49,8 @@
 
 ## 开发入口
 
+[移动端方案（待评审）](adr/mobile-duty.md)说明手机值守的选型、首期范围、播放验证和多人使用条件。
+
 [升级中心设计方案（待评审）](adr/upgrade-center.md)包含[首页、手动更新与安装进度示意](adr/upgrade-center.md#2-升级中心界面与交互)，并说明各部署方式的安装策略、数据兼容和回滚边界。
 
 [产品范围](../PRODUCT.md) · [界面规范](../DESIGN.md) · [前端开发](../admin-ui/README.md) · [代码目录](features.md#代码目录) · [版本记录](../CHANGELOG.md)

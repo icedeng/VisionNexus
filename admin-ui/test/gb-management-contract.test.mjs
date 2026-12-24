@@ -45,7 +45,7 @@ test("国标能力页展示上级级联的逐平台状态与版本协商结果",
   assert.match(capabilityView, /item\.negotiated_version \|\| item\.configured_version/);
   assert.match(capabilityView, /cascadeStateLabel/);
   assert.match(capabilityView, /last_error/);
-  assert.match(capabilityView, /to="\/sip-settings#upstreams"/);
+  assert.match(capabilityView, /to="\/gb28181-cascade"/);
 });
 
 test("国标运行摘要区分加载、成功与失败状态并提供克制刷新反馈", () => {
@@ -101,7 +101,8 @@ test("SIP 页内菜单保留当前路由并按锚点选中，避免覆盖哈希�
 test("SIP 菜单各锚点唯一且与内容顺序一致", () => {
   const sections = [...sipSettingsView.matchAll(/\{ id: "([^"]+)", label:/g)].map((match) => match[1]);
   const targets = [...sipSettingsView.matchAll(/id="([^"]+)" class="[^"]*sip-section-target/g)].map((match) => match[1]);
-  assert.equal(sections.length, 8);
+  assert.equal(sections.length, 7);
+  assert.doesNotMatch(sipSettingsView, /upstreams|cascadeStatuses|upstream_passwords/);
   assert.deepEqual(targets, sections);
   for (const section of sections) {
     assert.equal(sipSettingsView.split(`id="${section}"`).length - 1, 1);

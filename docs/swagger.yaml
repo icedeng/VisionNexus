@@ -1370,6 +1370,8 @@ definitions:
     type: object
   api.SwaggerSIPUpstream:
     properties:
+      access_gateway_id:
+        type: string
       alarm_dispatch_enabled:
         example: false
         type: boolean
@@ -1441,6 +1443,9 @@ definitions:
         type: string
       tls_cert:
         example: configs/certs/cascade-client.crt
+        type: string
+      tls_crl:
+        example: configs/certs/upstream.crl
         type: string
       tls_key:
         example: configs/certs/cascade-client.key
@@ -1633,6 +1638,8 @@ definitions:
         type: boolean
       backup_retention:
         type: boolean
+      managed_zlm_flow:
+        type: boolean
       max_upload_bytes:
         format: int64
         type: integer
@@ -1704,6 +1711,58 @@ definitions:
       standalone_count:
         type: integer
       total:
+        type: integer
+    type: object
+  api.cascadeConfigInput:
+    properties:
+      action:
+        enum:
+        - create
+        - update
+        - enable
+        - disable
+        - delete
+        type: string
+      clear_password:
+        type: boolean
+      clear_signal_digest_seed:
+        type: boolean
+      platform:
+        allOf:
+        - $ref: '#/definitions/conf.SIPUpstream'
+        description: 新增和编辑时提交完整单个平台配置，密码和摘要密钥留空时保留。
+      revision:
+        description: 新增时省略，其他操作使用列表中目标平台的版本。
+        type: string
+    required:
+    - action
+    type: object
+  api.cascadeConfigItem:
+    properties:
+      platform:
+        $ref: '#/definitions/conf.SIPUpstream'
+      revision:
+        type: string
+      secrets:
+        $ref: '#/definitions/api.SIPPeerSecretStatus'
+    type: object
+  api.cascadeConfigOutput:
+    properties:
+      enable_tls:
+        type: boolean
+      items:
+        items:
+          $ref: '#/definitions/api.cascadeConfigItem'
+        type: array
+      local_domain:
+        type: string
+      local_host:
+        type: string
+      local_id:
+        type: string
+      port:
+        type: integer
+      tls_port:
         type: integer
     type: object
   api.channelStreamStatus:
@@ -2503,6 +2562,130 @@ definitions:
       next_run_at:
         type: string
       updated_at:
+        type: string
+    type: object
+  conf.SIPMonitorUserIdentity:
+    properties:
+      allowed_categories:
+        items:
+          type: string
+        type: array
+      allowed_organizations:
+        items:
+          type: string
+        type: array
+      allowed_ranks:
+        items:
+          type: string
+        type: array
+      allowed_user_ids:
+        items:
+          type: string
+        type: array
+      enabled:
+        type: boolean
+      local_category:
+        type: string
+      local_gateway_id:
+        type: string
+      local_organization:
+        type: string
+      local_rank:
+        type: string
+      local_user_id:
+        type: string
+      max_hops:
+        type: integer
+      remote_gateway_id:
+        type: string
+      required:
+        type: boolean
+      trusted_gateway_ids:
+        items:
+          type: string
+        type: array
+    type: object
+  conf.SIPUpstream:
+    properties:
+      access_gateway_id:
+        type: string
+      alarm_dispatch_enabled:
+        type: boolean
+      channel_id_map:
+        additionalProperties:
+          type: string
+        type: object
+      domain:
+        type: string
+      enabled:
+        type: boolean
+      expires:
+        type: integer
+      host:
+        type: string
+      keepalive_interval:
+        example: 1m0s
+        type: string
+      local_domain:
+        type: string
+      local_host:
+        type: string
+      local_id:
+        type: string
+      local_port:
+        type: integer
+      media_allowed_cidrs:
+        items:
+          type: string
+        type: array
+      monitor_user_identity:
+        $ref: '#/definitions/conf.SIPMonitorUserIdentity'
+      name:
+        type: string
+      password:
+        type: string
+      port:
+        type: integer
+      register_certificate_auth:
+        $ref: '#/definitions/conf.SIPUpstreamRegisterCertificateAuth'
+      server_id:
+        type: string
+      shared_channels:
+        items:
+          type: string
+        type: array
+      signal_digest_seed:
+        type: string
+      tls_ca:
+        type: string
+      tls_cert:
+        type: string
+      tls_crl:
+        type: string
+      tls_key:
+        type: string
+      tls_server_name:
+        type: string
+      transport:
+        type: string
+      version:
+        type: string
+    type: object
+  conf.SIPUpstreamRegisterCertificateAuth:
+    properties:
+      crl:
+        type: string
+      enabled:
+        type: boolean
+      local_cert:
+        type: string
+      local_key:
+        type: string
+      required:
+        type: boolean
+      server_ca:
+        type: string
+      server_cert:
         type: string
     type: object
   gbs.CascadePlatformStatus:
@@ -3765,7 +3948,7 @@ info:
     2. 失败时通常返回 `{ "msg": "错误原因" }`
     3. GB28181 查询类接口通常会同时返回结构化结果与原始 XML
   title: VisionNexus API
-  version: 1.0.0
+  version: 1.0.1-beta.7.1
 paths:
   /app/metrics/api:
     get:
@@ -5887,6 +6070,46 @@ paths:
       security:
       - BearerAuth: []
       summary: 获取系统配置摘要
+      tags:
+      - Config
+  /configs/info/cascade:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.cascadeConfigOutput'
+      security:
+      - BearerAuth: []
+      summary: 查询所有上级平台配置及本机注册默认值
+      tags:
+      - Config
+    put:
+      consumes:
+      - application/json
+      parameters:
+      - description: 上级平台操作
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/api.cascadeConfigInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.cascadeConfigOutput'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.SwaggerErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 新增、编辑、启停或删除单个上级平台
       tags:
       - Config
   /configs/info/media:

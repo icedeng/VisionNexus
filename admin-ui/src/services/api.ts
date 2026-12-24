@@ -3,7 +3,7 @@ import type { ActiveStream, PTZProbeOutput, PTZBatchProbeOutput } from '../types
 import type {
   DatabaseStatus, EventPolicy, EventAction, EventStatus, CaptureRecord, CaptureSchedule, CaptureSchedulePage, SnapshotConfig, ApiChannel, ApiDevice, ApiEvent, ApiMetrics, ApiPage, ApiRecording, RecordingPage, ApiErrorBody, DeviceHistoryRecord, MediaInspectionResource, MediaInspectionResult,
   ApiChannel as Channel, DeviceExt, GbMetrics, GBHistoryDownloadState, GBHistoryStartOutput, GBOperationOutput, GBSnapshotState, GBSubscriptionState, GBUpgradeOutput, GBUpgradeState, HealthInfo, MediaServer, MonthlyStats,
-  CascadePlatformStatus, PlayResult, SipAccessInfo, SipConfig, SipSecretStatus, TimelineRange,
+  CascadeChange, CascadeConfig, CascadePlatformStatus, PlayResult, SipAccessInfo, SipConfig, SipSecretStatus, TimelineRange,
   ResourceStats, SnapshotRefreshOutput, AnnexGAlarmAudit, AnnexGDefenceAudit, AnnexGDefenceState, AnnexGAuditPage,
 } from '../types/api'
 
@@ -199,6 +199,8 @@ export const api = {
   configInfo: () => http.get<{ sip?: SipConfig; sip_secrets?: SipSecretStatus; access_info?: SipAccessInfo; snapshot?: SnapshotConfig; media?: { stream_none_reader_delay_seconds: number } }>('/configs/info'),
   updateMedia: (seconds: number) => http.put('/configs/info/media', { stream_none_reader_delay_seconds: seconds }),
   updateSip: (body: SipConfig) => http.put('/configs/info/sip', body),
+  cascadeConfig: () => http.get<CascadeConfig>('/configs/info/cascade'),
+  updateCascade: (change: CascadeChange) => http.put<CascadeConfig>('/configs/info/cascade', change),
   cascadeStatuses: () => http.get<{ items?: CascadePlatformStatus[] }>('/gb28181/cascade/status'),
   annexGAlarms: (params?: ListParams) => http.get<AnnexGAuditPage<AnnexGAlarmAudit>>('/gb28181/annex-g/alarms', { params }),
   annexGDefences: (params?: ListParams) => http.get<AnnexGAuditPage<AnnexGDefenceState>>('/gb28181/annex-g/defences', { params }),

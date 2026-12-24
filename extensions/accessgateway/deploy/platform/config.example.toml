@@ -1,5 +1,7 @@
 # 增量：合入现有 config.toml，禁止覆盖已有 SIP/数据库/媒体节点配置。
 [AccessGateway]
+# 同机公网网关的所属平台 Web 根地址。仅配置跳转时不需要启用本站的接入管理。
+# LocalGatewayConsoleURL = "https://admin.example.com/web/"
 Enabled = true
 PlatformID = "visionnexus-a"
 CredentialDir = "access-gateway/credentials"

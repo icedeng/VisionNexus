@@ -7,22 +7,16 @@ const source = readFileSync(
   "utf8",
 );
 
-test("上级平台 Date + Note seed 按原始字节绑定并提交", () => {
-  assert.match(source, /signal_digest_seed:\s*item\.clear_signal_digest_seed/);
-  assert.match(source, /v-model="item\.signal_digest_seed"/);
-  assert.doesNotMatch(source, /signal_digest_seed:\s*item\.signal_digest_seed\?\.trim\(/);
-  assert.doesNotMatch(source, /v-model\.trim="item\.signal_digest_seed"/);
-});
+const editor = readFileSync(new URL("../src/features/cascade/PlatformEditor.vue", import.meta.url), "utf8");
 
-test("脱敏后的上级密钥默认保留且只能显式清除", () => {
-  assert.match(source, /sipSecrets\.value\s*=\s*data\.sip_secrets\s*\|\|\s*\{\}/);
-  assert.match(source, /password:\s*item\.clear_password\s*\|\|\s*item\.password_input\s*===\s*""\s*\?\s*undefined/);
-  assert.doesNotMatch(source, /password:\s*item\.password_input\s*\|\|\s*item\.password/);
-  assert.match(source, /secret_clears:\s*\{/);
-  assert.match(source, /upstream_passwords:/);
-  assert.match(source, /upstream_signal_digest_seeds:/);
-  assert.match(source, /v-model="item\.clear_password"/);
-  assert.match(source, /v-model="item\.clear_signal_digest_seed"/);
+test("级联平台密钥不裁剪，只能由用户明确要求清除", () => {
+  assert.match(editor, /v-model="item\.signal_digest_seed"/);
+  assert.match(editor, /v-model="item\.password_input"/);
+  assert.match(editor, /v-model="item\.clear_password"/);
+  assert.match(editor, /v-model="item\.clear_signal_digest_seed"/);
+  assert.match(editor, /clear_password: draft\.clear_password/);
+  assert.match(editor, /clear_signal_digest_seed: draft\.clear_signal_digest_seed/);
+  assert.doesNotMatch(source, /upstream_passwords:|upstream_signal_digest_seeds:/);
 });
 
 test("全局信令摘要 seed 留空保留并支持显式清除", () => {

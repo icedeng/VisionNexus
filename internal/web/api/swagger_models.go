@@ -165,6 +165,7 @@ type SwaggerSIPAlarmReceiver struct {
 }
 
 type SwaggerSIPUpstream struct {
+	AccessGatewayID         string                                    `json:"access_gateway_id,omitempty"`
 	Name                    string                                    `json:"name" example:"provincial"`
 	Enabled                 bool                                      `json:"enabled" example:"true"`
 	ServerID                string                                    `json:"server_id" example:"34020000002000000001"`
@@ -173,6 +174,7 @@ type SwaggerSIPUpstream struct {
 	Port                    int                                       `json:"port" example:"5060"`
 	Transport               string                                    `json:"transport" example:"tls"`
 	TLSCA                   string                                    `json:"tls_ca" example:"configs/certs/upstream-ca.crt"`
+	TLSCRL                  string                                    `json:"tls_crl" example:"configs/certs/upstream.crl"`
 	TLSCert                 string                                    `json:"tls_cert" example:"configs/certs/cascade-client.crt"`
 	TLSKey                  string                                    `json:"tls_key" example:"configs/certs/cascade-client.key"`
 	TLSServerName           string                                    `json:"tls_server_name" example:"sip.example.com"`
@@ -587,6 +589,7 @@ type UpgradeRelease struct {
 
 // UpgradeStatus 对应升级代理的 /status 响应。
 type UpgradeStatus struct {
+	ManagedZLMFlow  bool             `json:"managed_zlm_flow,omitempty"`
 	Storage         bool             `json:"storage,omitempty"`
 	BackupRetention bool             `json:"backup_retention,omitempty"`
 	AgentVersion    string           `json:"agent_version"`

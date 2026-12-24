@@ -19,7 +19,7 @@ import (
 )
 
 // @title VisionNexus API
-// @version 1.0.0
+// @version 1.0.1-beta.7.1
 // @description VisionNexus 的 HTTP API 文档，包含设备、通道、GB28181、PTZ、录像与系统接口。
 // @description
 // @description 鉴权方式：

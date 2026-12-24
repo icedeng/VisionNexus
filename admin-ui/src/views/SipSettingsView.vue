@@ -1,8 +1,6 @@
 <script setup lang="ts">
 import { useLeaveGuard } from '../utils/leaveGuard'
-import GatewaySelector from "../features/access-gateway/components/GatewaySelector.vue";
-import MigrationPanel from "../features/access-gateway/components/MigrationPanel.vue";
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import { computed, nextTick, onMounted, reactive, ref, watch } from "vue";
 import { RouterLink, useRoute } from "vue-router";
 import {
   Copy,
@@ -10,7 +8,6 @@ import {
   Info,
   KeyRound,
   LoaderCircle,
-  Network,
   Plus,
   RadioTower,
   RefreshCcw,
@@ -22,35 +19,14 @@ import {
 } from "@lucide/vue";
 import { api, errorMessage } from "../services/api";
 import type {
-  CascadePlatformStatus,
   SipAlarmReceiver,
   SipAnnexGSystem,
   SipConfig,
   SipPeerSecretStatus,
   SipSecretStatus,
-  SipUpstream,
 } from "../types/api";
 import { useUiStore } from "../stores/ui";
-import { formatDate } from "../utils/format";
 import { copyText } from "../utils/clipboard";
-
-type EditableUpstream = SipUpstream & {
-  keepalive_seconds: number;
-  password_input: string;
-  password_configured: boolean;
-  clear_password: boolean;
-  signal_digest_seed_configured: boolean;
-  clear_signal_digest_seed: boolean;
-  shared_channels_input: string;
-  channel_id_map_input: string;
-  media_allowed_cidrs_input: string;
-  monitor_user_identity: NonNullable<SipUpstream["monitor_user_identity"]>;
-  trusted_gateway_ids_input: string;
-  allowed_user_ids_input: string;
-  allowed_organizations_input: string;
-  allowed_categories_input: string;
-  allowed_ranks_input: string;
-};
 
 type EditableAlarmReceiver = SipAlarmReceiver & {
   source_ids_input: string;
@@ -75,7 +51,6 @@ const settingSections = [
   { id: "direct-download", label: "2014 下载", icon: SquareStack },
   { id: "annex-g", label: "附录 G", icon: KeyRound },
   { id: "alarm-receivers", label: "本域接警终端", icon: ShieldAlert },
-  { id: "upstreams", label: "上级平台", icon: Network },
 ];
 // RouterLink 默认只按路由判断选中状态，页内导航需要额外区分锚点。
 const activeSection = computed(() => (
@@ -109,12 +84,8 @@ async function saveMedia() {
   }
 }
 const loadError = ref("");
-const statusLoading = ref(false);
-const statusError = ref("");
-const cascadeStatuses = ref<CascadePlatformStatus[]>([]);
 const sipSecrets = ref<SipSecretStatus>({});
 const alarmReceivers = ref<EditableAlarmReceiver[]>([]);
-const upstreams = ref<EditableUpstream[]>([]);
 const annexGSystems = ref<EditableAnnexGSystem[]>([]);
 const passwordInput = ref("");
 const currentPassword = ref("");
@@ -321,10 +292,10 @@ const directDownloadConfigValid = computed(() => {
 });
 const dirty = ref(false);
 const sipFields = [form, registerCertificateAuth, signalDigest, directDownload, passwordInput, signalDigestSeedInput, clearSignalDigestSeed,
-  deviceCertificatesInput, directDeviceAllowlistInput, directAllowedCIDRsInput, alarmReceivers, upstreams];
+  deviceCertificatesInput, directDeviceAllowlistInput, directAllowedCIDRsInput, alarmReceivers];
 watch(sipFields, () => { dirty.value = true; }, { deep: true, flush: "sync" });
 useLeaveGuard(() => dirty.value || mediaDirty.value);
-const scopes: Record<string, string> = { base: "监听需重启", security: "证书需重启", media: "独立保存", "annex-g": "只读", "direct-download": "即时生效", "alarm-receivers": "即时生效", upstreams: "即时生效" };
+const scopes: Record<string, string> = { base: "监听需重启", security: "证书需重启", media: "独立保存", "annex-g": "只读", "direct-download": "即时生效", "alarm-receivers": "即时生效" };
 const issues = computed(() => {
   const errors: { section: string; id: string; message: string }[] = [];
   if (loading.value || loadError.value) return errors;
@@ -345,15 +316,6 @@ function locate() {
 function sectionErrors(id: string) {
   return id === "media" ? Number(invalidIdle.value) : issues.value.filter(item => item.section === id).length;
 }
-let statusTimer: number | undefined;
-let statusSequence = 0;
-
-function durationSeconds(value?: number) {
-  const duration = Number(value || 0);
-  if (!duration) return 60;
-  return duration > 3_600 ? Math.max(1, Math.round(duration / 1_000_000_000)) : duration;
-}
-
 function durationInputSeconds(value: number | string | undefined, fallback: number) {
   if (typeof value === "string") {
     const match = value.trim().match(/^([\d.]+)(ns|us|µs|ms|s|m|h)$/);
@@ -458,177 +420,11 @@ async function copyAnnexGConfig() {
   }
 }
 
-function editableUpstream(
-  item: Partial<SipUpstream> = {},
-  secretStatus: SipPeerSecretStatus = {},
-): EditableUpstream {
-  return {
-    name: item.name || "",
-    access_gateway_id: item.access_gateway_id || "",
-    enabled: item.enabled ?? true,
-    server_id: item.server_id || "",
-    domain: item.domain || "",
-    host: item.host || "",
-    port: item.port ?? 0,
-    transport: item.transport || "udp",
-    tls_ca: item.tls_ca || "",
-    tls_crl: item.tls_crl || "",
-    tls_cert: item.tls_cert || "",
-    tls_key: item.tls_key || "",
-    tls_server_name: item.tls_server_name || "",
-    local_id: item.local_id || "",
-    local_domain: item.local_domain || "",
-    local_host: item.local_host || "",
-    local_port: item.local_port || 0,
-    password: "",
-    password_input: "",
-    password_configured: Boolean(secretStatus.password_configured),
-    clear_password: false,
-    register_certificate_auth: item.register_certificate_auth ? { ...item.register_certificate_auth } : undefined,
-    signal_digest_seed: item.signal_digest_seed || "",
-    signal_digest_seed_configured: Boolean(secretStatus.signal_digest_seed_configured),
-    clear_signal_digest_seed: false,
-    monitor_user_identity: {
-      enabled: item.monitor_user_identity?.enabled ?? false,
-      required: item.monitor_user_identity?.required ?? false,
-      local_gateway_id: item.monitor_user_identity?.local_gateway_id || "",
-      remote_gateway_id: item.monitor_user_identity?.remote_gateway_id || "",
-      local_user_id: item.monitor_user_identity?.local_user_id || "",
-      local_organization: item.monitor_user_identity?.local_organization || "",
-      local_category: item.monitor_user_identity?.local_category || "",
-      local_rank: item.monitor_user_identity?.local_rank || "",
-      trusted_gateway_ids: item.monitor_user_identity?.trusted_gateway_ids || [],
-      allowed_user_ids: item.monitor_user_identity?.allowed_user_ids || [],
-      allowed_organizations: item.monitor_user_identity?.allowed_organizations || [],
-      allowed_categories: item.monitor_user_identity?.allowed_categories || [],
-      allowed_ranks: item.monitor_user_identity?.allowed_ranks || [],
-      max_hops: item.monitor_user_identity?.max_hops || 8,
-    },
-    trusted_gateway_ids_input: listInput(item.monitor_user_identity?.trusted_gateway_ids),
-    allowed_user_ids_input: listInput(item.monitor_user_identity?.allowed_user_ids),
-    allowed_organizations_input: listInput(item.monitor_user_identity?.allowed_organizations),
-    allowed_categories_input: listInput(item.monitor_user_identity?.allowed_categories),
-    allowed_ranks_input: listInput(item.monitor_user_identity?.allowed_ranks),
-    version: item.version || "1.0",
-    expires: item.expires || 3600,
-    keepalive_interval: item.keepalive_interval || 0,
-    keepalive_seconds: durationSeconds(item.keepalive_interval),
-    alarm_dispatch_enabled: item.alarm_dispatch_enabled ?? false,
-    shared_channels: item.shared_channels || [],
-    channel_id_map: item.channel_id_map || {},
-    shared_channels_input: (item.shared_channels || []).join("\n"),
-    channel_id_map_input: Object.keys(item.channel_id_map || {}).length
-      ? JSON.stringify(item.channel_id_map, null, 2)
-      : "",
-    media_allowed_cidrs: item.media_allowed_cidrs || [],
-    media_allowed_cidrs_input: (item.media_allowed_cidrs || []).join("\n"),
-  };
-}
-
-function upstreamPayload(item: EditableUpstream): SipUpstream {
-  const sharedChannels = item.shared_channels_input
-    .split(/[\s,]+/)
-    .map((value) => value.trim())
-    .filter(Boolean);
-  let channelIDMap: Record<string, string> = {};
-  if (item.channel_id_map_input.trim()) {
-    const parsed = JSON.parse(item.channel_id_map_input) as unknown;
-    if (!parsed || Array.isArray(parsed) || typeof parsed !== "object") {
-      throw new Error(`${item.name || "上级平台"}的编码映射必须是 JSON 对象`);
-    }
-    channelIDMap = Object.fromEntries(
-      Object.entries(parsed as Record<string, unknown>).map(([key, value]) => [key.trim(), String(value).trim()])
-    );
-  }
-  return {
-    name: item.name.trim(),
-    access_gateway_id: item.access_gateway_id?.trim() || undefined,
-    enabled: item.enabled,
-    server_id: item.server_id.trim(),
-    domain: item.domain?.trim(),
-    host: item.host.trim(),
-    port: item.port,
-    transport: item.transport || "udp",
-    tls_ca: item.tls_ca?.trim(),
-    tls_crl: item.tls_crl?.trim(),
-    tls_cert: item.tls_cert?.trim(),
-    tls_key: item.tls_key?.trim(),
-    tls_server_name: item.tls_server_name?.trim(),
-    local_id: item.local_id?.trim(),
-    local_domain: item.local_domain?.trim(),
-    local_host: item.local_host?.trim(),
-    local_port: item.local_port || undefined,
-    password: item.clear_password || item.password_input === "" ? undefined : item.password_input,
-    register_certificate_auth: item.register_certificate_auth ? { ...item.register_certificate_auth } : undefined,
-    signal_digest_seed: item.clear_signal_digest_seed || item.signal_digest_seed === ""
-      ? undefined
-      : item.signal_digest_seed,
-    monitor_user_identity: {
-      enabled: Boolean(item.monitor_user_identity.enabled),
-      required: Boolean(item.monitor_user_identity.required),
-      local_gateway_id: item.monitor_user_identity.local_gateway_id?.trim(),
-      remote_gateway_id: item.monitor_user_identity.remote_gateway_id?.trim(),
-      local_user_id: item.monitor_user_identity.local_user_id?.trim(),
-      local_organization: item.monitor_user_identity.local_organization?.trim(),
-      local_category: item.monitor_user_identity.local_category?.trim(),
-      local_rank: item.monitor_user_identity.local_rank?.trim(),
-      trusted_gateway_ids: parseListInput(item.trusted_gateway_ids_input),
-      allowed_user_ids: parseListInput(item.allowed_user_ids_input),
-      allowed_organizations: parseListInput(item.allowed_organizations_input),
-      allowed_categories: parseListInput(item.allowed_categories_input),
-      allowed_ranks: parseListInput(item.allowed_ranks_input),
-      max_hops: item.monitor_user_identity.max_hops || 8,
-    },
-    version: item.version,
-    expires: item.expires,
-    keepalive_interval: Math.round(item.keepalive_seconds * 1_000_000_000),
-    alarm_dispatch_enabled: Boolean(item.alarm_dispatch_enabled),
-    shared_channels: sharedChannels,
-    channel_id_map: channelIDMap,
-    media_allowed_cidrs: item.media_allowed_cidrs_input
-      .split(/[\s,]+/)
-      .map((value) => value.trim())
-      .filter(Boolean),
-  };
-}
-
-function addUpstream() {
-  upstreams.value.push(editableUpstream({
-    name: `upstream-${upstreams.value.length + 1}`,
-    local_id: form.id,
-    local_domain: form.domain,
-    local_host: form.host,
-  }));
-}
-
-function removeUpstream(index: number) {
-  upstreams.value.splice(index, 1);
-}
-
-function statusFor(name: string) {
-  return cascadeStatuses.value.find((item) => item.name === name);
-}
-
-async function loadCascadeStatuses() {
-  const sequence = ++statusSequence;
-  statusLoading.value = true;
-  statusError.value = "";
-  try {
-    const { data } = await api.cascadeStatuses();
-    if (sequence === statusSequence) cascadeStatuses.value = data.items || [];
-  } catch (cause) {
-    if (sequence === statusSequence) statusError.value = errorMessage(cause, "级联状态加载失败");
-  } finally {
-    if (sequence === statusSequence) statusLoading.value = false;
-  }
-}
-
 async function focusRouteSection() {
   if (!route.hash) return;
   await nextTick();
   requestAnimationFrame(() => {
-    const index = upstreams.value.findIndex(item => item.name === route.query.upstream);
-    const target = document.getElementById(route.hash === "#upstreams" && index >= 0 ? `upstream-${index}` : route.hash.slice(1));
+    const target = document.getElementById(route.hash.slice(1));
     if (!target) return;
     if (!target.hasAttribute("tabindex")) target.setAttribute("tabindex", "-1");
     target.scrollIntoView({ block: "start" });
@@ -718,12 +514,8 @@ async function load() {
     );
     currentPassword.value = sip.password || "";
     alarmReceivers.value = (sip.alarm_receivers || []).map(editableAlarmReceiver);
-    upstreams.value = (sip.upstreams || []).map((item) =>
-      editableUpstream(item, sipSecrets.value.upstreams?.[item.name]),
-    );
     passwordInput.value = "";
     dirty.value = false;
-    await loadCascadeStatuses();
   } catch (cause) {
     loadError.value = errorMessage(cause, "SIP 配置加载失败");
   } finally {
@@ -790,27 +582,12 @@ async function save() {
         allowed_address_cidrs: parseListInput(directAllowedCIDRsInput.value),
       },
       alarm_receivers: alarmReceivers.value.map(alarmReceiverPayload),
-      upstreams: upstreams.value.map(upstreamPayload),
       secret_clears: {
         signal_digest_seed: clearSignalDigestSeed.value,
-        upstream_passwords: upstreams.value.filter((item) => item.clear_password).map((item) => item.name),
-        upstream_signal_digest_seeds: upstreams.value
-          .filter((item) => item.clear_signal_digest_seed)
-          .map((item) => item.name),
       },
     };
     await api.updateSip(body);
     if (passwordInput.value) currentPassword.value = passwordInput.value;
-    upstreams.value.forEach((item) => {
-      if (item.clear_password) item.password_configured = false;
-      else if (item.password_input !== "") item.password_configured = true;
-      if (item.clear_signal_digest_seed) item.signal_digest_seed_configured = false;
-      else if (item.signal_digest_seed !== "") item.signal_digest_seed_configured = true;
-      item.password_input = "";
-      item.signal_digest_seed = "";
-      item.clear_password = false;
-      item.clear_signal_digest_seed = false;
-    });
     passwordInput.value = "";
     signalDigestSeedInput.value = "";
     clearSignalDigestSeed.value = false;
@@ -826,7 +603,6 @@ async function save() {
     });
     dirty.value = false;
     ui.toast("SIP 配置已保存；可热更新项已生效");
-    await loadCascadeStatuses();
   } catch (cause) {
     ui.toast(errorMessage(cause, "SIP 配置保存失败"));
   } finally {
@@ -834,17 +610,7 @@ async function save() {
   }
 }
 
-onMounted(() => {
-  void load();
-  statusTimer = window.setInterval(() => {
-    if (!document.hidden && !statusLoading.value && !loading.value && !saving.value) void loadCascadeStatuses();
-  }, 10_000);
-});
-
-onUnmounted(() => {
-  statusSequence++;
-  if (statusTimer !== undefined) window.clearInterval(statusTimer);
-});
+onMounted(load);
 </script>
 
 <template>
@@ -1117,129 +883,9 @@ onUnmounted(() => {
           </div>
         </fieldset>
 
-        <div id="upstreams" class="sip-section-heading sip-section-target">
-          <Network aria-hidden="true" />
-          <div class="sip-section-copy">
-            <h2 class="sip-section-title">上级平台级联</h2>
-            <p class="sip-section-description">本平台作为下级，通过 UDP、TCP 或经证书校验的 TLS 向上级平台注册、续期并发送 Keepalive。</p>
-          </div>
-          <button class="btn btn-sm" type="button" @click="addUpstream"><Plus />添加上级平台</button>
-        </div>
-
-        <div v-if="!upstreams.length" class="read-only mt-4">尚未配置上级平台。添加后可选择 2011、2014、2016 或 2022 档案。</div>
-        <fieldset v-for="(item, index) in upstreams" :id="`upstream-${index}`" :key="`${item.name}-${index}`" class="cascade-card mt-4">
-          <legend class="sr-only">上级平台 {{ index + 1 }}</legend>
-          <div class="cascade-card-head">
-            <label class="toggle-row cascade-enabled">
-              <span><strong>{{ item.name || `上级平台 ${index + 1}` }}</strong><small>{{ item.server_id || "尚未填写平台编码" }}</small></span>
-              <span class="switch"><input v-model="item.enabled" type="checkbox" /><span class="slider" /></span>
-            </label>
-            <span
-              v-if="statusFor(item.name)"
-              class="status"
-              :class="statusFor(item.name)?.registered ? 'online' : 'offline'"
-            >{{ statusFor(item.name)?.state }}</span>
-            <button class="btn btn-sm btn-danger" type="button" :aria-label="`删除上级平台 ${item.name}`" @click="removeUpstream(index)"><Trash2 />删除</button>
-          </div>
-
-          <div class="form-grid mt-4">
-            <label class="form-group"><span class="form-label">配置名称</span><input v-model.trim="item.name" class="input plain w-full" :required="item.enabled" /></label>
-            <label class="form-group"><span class="form-label">协议档案</span><select v-model="item.version" class="input plain w-full"><option value="1.0">2011（1.0）</option><option value="1.1">2014（1.1）</option><option value="2.0">2016（2.0）</option><option value="3.0">2022（3.0）</option></select></label>
-            <label class="form-group full"><span class="form-label">上级平台 ID</span><input v-model.trim="item.server_id" class="input plain w-full mono" pattern="[0-9]{20}" maxlength="20" :required="item.enabled" /></label>
-            <label class="form-group"><span class="form-label">上级地址</span><input v-model.trim="item.host" class="input plain w-full mono" :required="item.enabled" /></label>
-            <label class="form-group"><span class="form-label">上级端口</span><input v-model.number="item.port" class="input plain w-full" type="number" min="0" max="65535" placeholder="0 表示 UDP/TCP 5060、TLS 5061" :required="item.enabled" /></label>
-            <label class="form-group"><span class="form-label">信令传输</span><select v-model="item.transport" class="input plain w-full"><option value="udp">UDP</option><option value="tcp">TCP</option><option value="tls">TLS</option></select></label>
-            <div class="form-group"><span class="form-label">平台接入入口</span><GatewaySelector v-model="item.access_gateway_id" label="平台接入入口" /><span class="form-help">公网网关支持 UDP/TCP；更换已有入口须先在接入网关中创建平台迁移计划。</span></div>
-            <div v-if="statusFor(item.name)?.subject_id && statusFor(item.name)?.binding_revision" class="form-group full"><span class="form-label">已认证平台入口迁移</span><MigrationPanel :source="statusFor(item.name)?.ingress_gateway_id || null" :subjects="[{type:'platform',id:statusFor(item.name)!.subject_id!,binding_revision:statusFor(item.name)!.binding_revision!}]" label="创建平台迁移计划" /></div>
-            <label class="form-group"><span class="form-label">上级 SIP 域</span><input v-model.trim="item.domain" class="input plain w-full mono" placeholder="默认取上级 ID 前 10 位" /></label>
-            <template v-if="item.transport === 'tls'">
-              <label class="form-group"><span class="form-label">TLS CA 文件</span><input v-model.trim="item.tls_ca" class="input plain w-full mono" placeholder="留空使用系统 CA" /></label>
-              <label class="form-group"><span class="form-label">TLS CRL 文件</span><input v-model.trim="item.tls_crl" class="input plain w-full mono" :aria-invalid="Boolean(item.tls_crl && !item.tls_ca)" placeholder="可选；配置时必须同时填写 CA" /><span v-if="item.tls_crl && !item.tls_ca" class="field-error" role="alert">配置 CRL 时必须同时配置 TLS CA。</span></label>
-              <label class="form-group"><span class="form-label">TLS 服务端名称</span><input v-model.trim="item.tls_server_name" class="input plain w-full mono" placeholder="默认使用上级地址" /></label>
-              <label class="form-group"><span class="form-label">TLS 客户端证书</span><input v-model.trim="item.tls_cert" class="input plain w-full mono" placeholder="双向认证时填写" /></label>
-              <label class="form-group"><span class="form-label">TLS 客户端私钥</span><input v-model.trim="item.tls_key" class="input plain w-full mono" placeholder="与客户端证书同时填写" /></label>
-            </template>
-            <label class="form-group"><span class="form-label">本平台 ID</span><input v-model.trim="item.local_id" class="input plain w-full mono" pattern="[0-9]{20}" maxlength="20" placeholder="默认使用 SIP 服务 ID" /></label>
-            <label class="form-group"><span class="form-label">本平台 SIP 域</span><input v-model.trim="item.local_domain" class="input plain w-full mono" placeholder="默认使用本平台域" /></label>
-            <label class="form-group"><span class="form-label">Contact 地址</span><input v-model.trim="item.local_host" class="input plain w-full mono" placeholder="默认使用对外宣告地址" /></label>
-            <label class="form-group"><span class="form-label">Contact 端口</span><input v-model.number="item.local_port" class="input plain w-full" type="number" min="0" max="65535" placeholder="0 表示使用对应监听端口" /></label>
-            <label class="form-group">
-              <span class="form-label">新注册密码</span>
-              <input v-model="item.password_input" class="input plain w-full" type="password" autocomplete="new-password" :disabled="item.clear_password" :placeholder="item.password_configured ? '已配置；留空保留当前密码' : '尚未配置'" />
-            </label>
-            <label class="toggle-row">
-              <span><strong>清除注册密码</strong><small>{{ item.password_configured ? "保存后显式清除现有密码" : "当前未配置密码" }}</small></span>
-              <span class="switch"><input v-model="item.clear_password" type="checkbox" :disabled="!item.password_configured" /><span class="slider" /></span>
-            </label>
-            <label class="form-group"><span class="form-label">注册有效期（秒）</span><input v-model.number="item.expires" class="input plain w-full" type="number" min="60" max="86400" :required="item.enabled" /></label>
-            <label class="form-group"><span class="form-label">心跳间隔（秒）</span><input v-model.number="item.keepalive_seconds" class="input plain w-full" type="number" min="5" max="3600" :required="item.enabled" /></label>
-            <label class="form-group full">
-              <span class="form-label">Date + Note 独立 seed</span>
-              <input v-model="item.signal_digest_seed" class="input plain w-full mono" type="password" autocomplete="new-password" :disabled="item.clear_signal_digest_seed" :placeholder="item.signal_digest_seed_configured ? '已配置；留空保留当前 seed' : '留空依次使用上级密码和全局 seed'" />
-              <span class="form-help">按原始字节参与摘要；首尾空格不会被自动删除。读取配置时只返回“已配置”状态，不返回原值。</span>
-            </label>
-            <label class="toggle-row full">
-              <span><strong>清除独立 seed</strong><small>{{ item.signal_digest_seed_configured ? "保存后回退到上级密码或全局 seed" : "当前未配置独立 seed" }}</small></span>
-              <span class="switch"><input v-model="item.clear_signal_digest_seed" type="checkbox" :disabled="!item.signal_digest_seed_configured" /><span class="slider" /></span>
-            </label>
-            <label class="toggle-row full">
-              <span><strong>Monitor-User-Identity 跨域身份</strong><small>生成、逐级追加并验证安全路由网关和用户属性；默认关闭</small></span>
-              <span class="switch"><input v-model="item.monitor_user_identity.enabled" type="checkbox" /><span class="slider" /></span>
-            </label>
-            <template v-if="item.monitor_user_identity.enabled || item.monitor_user_identity.required">
-              <label class="toggle-row full">
-                <span><strong>强制身份与属性授权</strong><small>拒绝缺失/非法身份头；必须至少填写一项允许用户或属性</small></span>
-                <span class="switch"><input v-model="item.monitor_user_identity.required" type="checkbox" /><span class="slider" /></span>
-              </label>
-              <label class="form-group"><span class="form-label">本地安全路由网关 ID</span><input v-model.trim="item.monitor_user_identity.local_gateway_id" class="input plain w-full mono" pattern="[0-9]{10}211[0-9]{7}" maxlength="20" required /></label>
-              <label class="form-group"><span class="form-label">直接上级安全路由网关 ID</span><input v-model.trim="item.monitor_user_identity.remote_gateway_id" class="input plain w-full mono" pattern="[0-9]{10}211[0-9]{7}" maxlength="20" required /></label>
-              <label class="form-group"><span class="form-label">本域用户 ID</span><input v-model.trim="item.monitor_user_identity.local_user_id" class="input plain w-full mono" pattern="[0-9]{20}" maxlength="20" required /></label>
-              <label class="form-group"><span class="form-label">最大网关跳数</span><input v-model.number="item.monitor_user_identity.max_hops" class="input plain w-full" type="number" min="2" max="32" required /></label>
-              <label class="form-group"><span class="form-label">本域用户机构</span><input v-model.trim="item.monitor_user_identity.local_organization" class="input plain w-full" required /><span class="form-help">属性值不得包含连字符。</span></label>
-              <label class="form-group"><span class="form-label">本域用户类别</span><input v-model.trim="item.monitor_user_identity.local_category" class="input plain w-full" required /></label>
-              <label class="form-group"><span class="form-label">本域用户职级</span><input v-model.trim="item.monitor_user_identity.local_rank" class="input plain w-full" required /></label>
-              <label class="form-group full"><span class="form-label">可信中间网关 ID</span><textarea v-model="item.trusted_gateway_ids_input" class="input plain w-full cascade-textarea mono" placeholder="每行一个类型码 211 的网关 ID；不含直接上级和本地网关" /></label>
-              <label class="form-group full"><span class="form-label">允许用户 ID</span><textarea v-model="item.allowed_user_ids_input" class="input plain w-full cascade-textarea mono" placeholder="每行一个类型码 300-499 的用户 ID；空表示不按用户 ID 限制" /></label>
-              <label class="form-group"><span class="form-label">允许机构</span><textarea v-model="item.allowed_organizations_input" class="input plain w-full cascade-textarea" placeholder="每行一个机构属性" /></label>
-              <label class="form-group"><span class="form-label">允许用户类别</span><textarea v-model="item.allowed_categories_input" class="input plain w-full cascade-textarea" placeholder="每行一个类别属性" /></label>
-              <label class="form-group full"><span class="form-label">允许用户职级</span><textarea v-model="item.allowed_ranks_input" class="input plain w-full cascade-textarea" placeholder="每行一个职级属性" /></label>
-            </template>
-            <label class="toggle-row full">
-              <span><strong>9.4 报警 MESSAGE 分发</strong><small>将显式共享通道的报警转发给该上级并等待业务应答；默认关闭</small></span>
-              <span class="switch"><input v-model="item.alarm_dispatch_enabled" type="checkbox" /><span class="slider" /></span>
-            </label>
-            <label class="form-group full">
-              <span class="form-label">共享通道国标 ID</span>
-              <textarea v-model="item.shared_channels_input" class="input plain w-full cascade-textarea mono" placeholder="每行一个 20 位通道编码；空列表表示不向该上级共享通道" />
-            </label>
-            <label class="form-group full">
-              <span class="form-label">上级可见编码映射（JSON）</span>
-              <textarea v-model="item.channel_id_map_input" class="input plain w-full cascade-textarea mono" placeholder="JSON 对象：本地通道编码映射为上级可见编码" />
-              <span class="form-help">键必须已列入共享通道；映射后的编码必须唯一且为 20 位数字。</span>
-            </label>
-            <label class="form-group full">
-              <span class="form-label">附加媒体地址白名单</span>
-              <textarea v-model="item.media_allowed_cidrs_input" class="input plain w-full cascade-textarea mono" placeholder="每行一个媒体 IP 或 CIDR；上级信令 IP 默认允许" />
-              <span class="form-help">用于上级平台信令与媒体分离部署，未列入白名单的 SDP 目标地址会被拒绝。</span>
-            </label>
-          </div>
-
-          <div v-if="statusFor(item.name)" class="cascade-runtime mt-4">
-            <span>地址：<strong>{{ statusFor(item.name)?.address }}</strong></span>
-            <span>版本：<strong>{{ statusFor(item.name)?.configured_version }} → {{ statusFor(item.name)?.negotiated_version || "待协商" }}</strong></span>
-            <span>注册：<strong>{{ formatDate(statusFor(item.name)?.last_register_at) }}</strong></span>
-            <span>心跳：<strong>{{ formatDate(statusFor(item.name)?.last_keepalive_at) }}</strong></span>
-            <span>过期：<strong>{{ formatDate(statusFor(item.name)?.expires_at) }}</strong></span>
-          </div>
-          <div v-if="statusFor(item.name)?.last_error" class="warning-box mt-4" role="alert"><ShieldAlert /><span>{{ statusFor(item.name)?.last_error }}</span></div>
-        </fieldset>
-
-        <div v-if="statusError" class="warning-box mt-4" role="alert"><ShieldAlert /><span>{{ statusError }}</span><button class="btn btn-sm ml-auto" type="button" @click="loadCascadeStatuses">重试</button></div>
-        <div v-else-if="statusLoading" class="read-only mt-4"><LoaderCircle class="animate-spin" />正在刷新级联状态…</div>
-
         <div class="settings-savebar">
           <button v-if="issues.length" type="button" class="form-problem" @click="locate">{{ issues.length }} 项错误 · {{ issues[0]?.message }}，点击定位</button>
-          <span>{{ dirty ? 'SIP 有未保存修改。' : '' }}下载、摘要、接警和上级平台可热更新。监听、证书需重启，附录 G 只读，断流时间独立保存。</span>
+          <span>{{ dirty ? 'SIP 有未保存修改。' : '' }}下载、摘要和接警可热更新。监听、证书需重启，附录 G 只读，断流时间独立保存。</span>
           <button class="btn btn-primary" :disabled="saving || loading || Boolean(loadError) || issues.length > 0">
             <LoaderCircle v-if="saving" class="animate-spin" /><Save v-else />{{ saving ? "正在保存…" : "保存配置" }}
           </button>
@@ -1250,7 +896,7 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-/* 用连续标题栏标明八个配置分区，避免与字段标签和内部配置组混淆。 */
+/* 用连续标题栏标明各配置分区，避免与字段标签和内部配置组混淆。 */
 .sip-section-heading {
   display: flex;
   align-items: center;
@@ -1334,19 +980,6 @@ onUnmounted(() => {
   margin: 0;
   padding: 0;
   border: 0;
-}
-
-.cascade-runtime {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 0.5rem 1rem;
-  color: var(--muted);
-  font-size: 0.82rem;
-}
-
-.cascade-runtime strong {
-  color: var(--ink);
-  font-weight: 600;
 }
 
 .cascade-textarea {

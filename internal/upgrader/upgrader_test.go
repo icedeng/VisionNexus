@@ -321,7 +321,7 @@ func TestInstallBackupsHealthAndRollback(t *testing.T) {
 				"web-before-switch": "管理端静态资源检查失败，HTTP 404",
 				"health":            "新版本健康检查失败，依赖服务与升级前不一致",
 				"rollback":          "执行旧版本回退失败",
-				"rollback-health":   "已执行回退，旧版本健康检查失败，配置或环境文件与预期不一致",
+				"rollback-health":   "已执行回退，旧版本健康检查失败，配置文件与预期不一致",
 			}[failure]
 			if !strings.Contains(got.Message, reason) || a.backend.(testSite).frozen.Load() {
 				t.Fatalf("未记录具体原因或未解冻: %s", got.Message)

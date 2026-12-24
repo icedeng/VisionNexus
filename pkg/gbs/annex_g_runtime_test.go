@@ -1018,6 +1018,13 @@ func TestAnnexGTLSCRLRejectsRevokedServerCertificate(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "revoked") {
 		t.Fatalf("revoked Annex G TLS server certificate result = %v", err)
 	}
+	upstream, err := cascadeTLSClientConfig(conf.SIPUpstream{TLSCA: caPath, TLSCRL: crlPath}, "annex-g.example")
+	if err != nil || upstream.VerifyConnection == nil {
+		t.Fatal("级联 TLS 撤销列表未生效", err)
+	}
+	if err := upstream.VerifyConnection(tls.ConnectionState{PeerCertificates: []*x509.Certificate{serverCertificate}}); err == nil || !strings.Contains(err.Error(), "revoked") {
+		t.Fatal("级联 TLS 未拒绝已撤销的上级证书", err)
+	}
 	allowedTemplate := *serverTemplate
 	allowedTemplate.SerialNumber = big.NewInt(502)
 	allowedCertificate := createRegisterCertificate(t, &allowedTemplate, caCertificate, &serverKey.PublicKey, caKey)

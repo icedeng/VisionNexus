@@ -112,6 +112,7 @@ func (a *Agent) pruneCache(now time.Time) {
 }
 
 type Status struct {
+	ManagedZLMFlow  bool          `json:"managed_zlm_flow,omitempty"`
 	Available       bool          `json:"available"`
 	Storage         bool          `json:"storage,omitempty"`
 	BackupRetention bool          `json:"backup_retention,omitempty"`
@@ -243,7 +244,7 @@ func (a *Agent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == "GET" && path == "/status" {
 		d := a.Deployment
-		reply(200, Status{Available: true, Storage: true, BackupRetention: true, AgentVersion: AgentVersion, Mode: d.Mode, Architecture: d.Architecture, OS: d.OS, Verified: d.Verified, MaxUploadBytes: MaxUpload, Source: "本平台签名发布库", Releases: a.catalog(), Task: a.readTask()})
+		reply(200, Status{Available: true, ManagedZLMFlow: d.Mode == "production" || d.Mode == "standalone", Storage: true, BackupRetention: true, AgentVersion: AgentVersion, Mode: d.Mode, Architecture: d.Architecture, OS: d.OS, Verified: d.Verified, MaxUploadBytes: MaxUpload, Source: "本平台签名发布库", Releases: a.catalog(), Task: a.readTask()})
 		return
 	}
 	if r.Method == "GET" && (path == "/tasks" || strings.HasPrefix(path, "/tasks/")) {

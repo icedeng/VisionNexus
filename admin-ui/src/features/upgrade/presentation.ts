@@ -61,6 +61,9 @@ export const phaseText: Record<string, string> = {
   rollback_failed: '回滚失败', manual_recovery: '未执行回退', failed: '安装前失败', skipped: '已跳过', resolved: '人工恢复已核实',
 }
 export const steps = ['validating', 'backing_up', 'importing', 'installing', 'checking']
+export function failedStep(phase: string, next?: string) {
+  return steps.includes(phase) && ['failed', 'rolling_back', 'manual_recovery', 'rollback_failed'].includes(next || '')
+}
 export function active(task?: Task) {
   return !!task && ['queued', ...steps, 'rolling_back'].includes(task.phase)
 }

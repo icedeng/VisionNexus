@@ -9,7 +9,7 @@ import ModalDialog from '../../../components/ModalDialog.vue'
 import { errorMessage } from '../../../services/api'
 import { gatewayAPI } from '../api'
 import type { DesiredConfig, Gateway, Operation } from '../types'
-const props = defineProps<{ gateway?: Gateway }>()
+const props = defineProps<{ gateway?: Gateway; platformId?: string }>()
 const emit = defineEmits<{ close: []; saved: [Gateway | Operation] }>()
 const router = useRouter()
 const open = ref(false)
@@ -26,7 +26,7 @@ const filesInputKey = ref(0)
 const uploadedCredential = ref('')
 const probe = shallowRef<Awaited<ReturnType<typeof gatewayAPI.probe>>>()
 const draft: DesiredConfig = props.gateway?.desired_config ? structuredClone(props.gateway.desired_config) : {
-  name: '', group: '', description: '', url: '', platform_id: '', credential_id: null, default_media_server_id: null, proxy_ref: null,
+  name: '', group: '', description: '', url: '', platform_id: props.platformId || '', credential_id: null, default_media_server_id: null, proxy_ref: null,
   required_capabilities: ['sip_udp', 'sip_tcp', 'rtp_udp'], public_ip: '', sip_port: 15060, media_port_start: 30000, media_port_end: 30199,
   max_media_sessions: 64, max_transfer_sessions: 8, max_to_a_bps: '100000000', max_to_device_bps: '100000000',
   heartbeat_interval_ms: 15000, heartbeat_timeout_ms: 45000, lease_ttl_ms: 60000, media_connect_timeout_ms: 10000, media_first_packet_timeout_ms: 30000,
@@ -87,7 +87,7 @@ function file(event: Event) { return (event.target as HTMLInputElement).files?.[
           <label class="form-group">网关 ID <span class="required-note">必填</span><input v-model.trim="id" class="input" required :disabled="!!gateway" maxlength="64" placeholder="例如 gateway-01" /><small>须与 B 端配置中的网关 ID 一致，创建后不可修改。</small></label>
           <label class="form-group">网关名称 <span class="required-note">必填</span><input v-model.trim="config.name" class="input" required maxlength="80" placeholder="输入便于识别的名称" /></label>
           <label class="form-group">分组<input v-model.trim="config.group" class="input" maxlength="64" placeholder="例如区域或项目名称（可选）" /></label>
-          <label class="form-group">A 平台身份 <span class="required-note">必填</span><input v-model.trim="config.platform_id" class="input" required placeholder="与 A 端平台身份配置一致" /></label>
+          <label class="form-group">管理平台 ID <span class="required-note">必填</span><input v-model.trim="config.platform_id" class="input" required :readonly="!!platformId" placeholder="与本平台的身份配置一致" /><small>公网网关授权的平台 ID 必须与此处一致。</small></label>
           <label class="form-group full">WSS 地址 <span class="required-note">必填</span><input v-model.trim="config.url" class="input" type="url" required pattern="wss://.+" placeholder="wss://gateway.example.com/gateway/v1/control" /><small>B 端的公网控制连接地址，使用 WSS 安全连接。</small></label>
         </div></fieldset>
         <fieldset :disabled="busy" class="editor-section"><legend>公网接入</legend><div class="form-grid">

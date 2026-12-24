@@ -1,222 +1,306 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
-import { RouterLink } from "vue-router";
-import {
-  Activity,
-  AlertTriangle,
-  ArrowRight,
-  CheckCircle2,
-  CircleDashed,
-  LoaderCircle,
-  Network,
-  RefreshCcw,
-  Settings2,
-  ShieldCheck,
-} from "@lucide/vue";
-import { api, errorMessage } from "../services/api";
-import type { CascadePlatformStatus } from "../types/api";
-import { formatDate } from "../utils/format";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { RouterLink, useRoute } from 'vue-router'
+import { AlertTriangle, ChevronDown, LoaderCircle, Network, Plus, RefreshCcw, Search, Trash2 } from '@lucide/vue'
+import { api, errorMessage } from '../services/api'
+import { useUiStore } from '../stores/ui'
+import type { CascadeChange, CascadeConfig, CascadeConfigItem, CascadePlatformStatus } from '../types/api'
+import { formatDate } from '../utils/format'
+import PlatformEditor from '../features/cascade/PlatformEditor.vue'
+import { displayName, errorStates, isVersionDowngrade, normalizeVersion, statusLabel, statusTone, versionLabel, versions } from '../features/cascade/platform'
 
-type StatusFilter = "all" | "registered" | "pending" | "error";
-
-const loading = ref(false);
-const loadError = ref("");
-const hasLoaded = ref(false);
-const platforms = ref<CascadePlatformStatus[]>([]);
-const statusFilter = ref<StatusFilter>("all");
-const versionFilter = ref("all");
-
-const versions = ["1.0", "1.1", "2.0", "3.0"] as const;
-const errorStates = new Set(["error", "failed", "expired", "stopped"]);
-const versionRanks: Record<string, number> = { "1.0": 1, "1.1": 2, "2.0": 3, "3.0": 4 };
-
-function normalizeVersion(value?: string) {
-  const normalized = String(value || "").trim().toLowerCase();
-  return ({
-    "2011": "1.0",
-    "2014": "1.1",
-    "2011-supplement-2014": "1.1",
-    "2016": "2.0",
-    "2022": "3.0",
-  } as Record<string, string>)[normalized] || normalized;
+const ui = useUiStore()
+const route = useRoute()
+const config = ref<CascadeConfig>()
+const statuses = ref<CascadePlatformStatus[]>([])
+const loading = ref(false)
+const refreshing = ref(false)
+const saving = ref(false)
+const loadError = ref('')
+const statusError = ref('')
+const saveError = ref('')
+const lastRefresh = ref('')
+const editor = ref<{ entry?: CascadeConfigItem; showChannels: boolean }>()
+const expanded = ref('')
+const keyword = ref('')
+const filters = ['全部', '已注册', '待注册', '需关注', '已停用'] as const
+const statusFilter = ref<typeof filters[number]>('全部')
+const versionFilter = ref('')
+const busy = computed(() => loading.value || saving.value)
+const byName = computed(() => new Map(statuses.value.map(status => [status.name, status])))
+function runtime(entry: CascadeConfigItem) {
+  const platform = entry.platform
+  const status = byName.value.get(displayName(platform))
+  return platform.enabled && status?.server_id === platform.server_id.trim() ? status : undefined
 }
-
-function versionLabel(value?: string) {
-  const normalized = normalizeVersion(value);
-  return ({
-    "1.0": "2011（1.0）",
-    "1.1": "2014（1.1）",
-    "2.0": "2016（2.0）",
-    "3.0": "2022（3.0）",
-  } as Record<string, string>)[normalized] || value || "版本未知";
+function timestamp(value?: string) {
+  return value?.startsWith('0001-') ? '—' : formatDate(value)
 }
-
-function versionRank(value?: string) {
-  return versionRanks[normalizeVersion(value)] || 0;
-}
-
-function isVersionDowngrade(item: CascadePlatformStatus) {
-  if (!item.negotiated_version || !item.configured_version) return false;
-  const negotiated = versionRank(item.negotiated_version);
-  const configured = versionRank(item.configured_version);
-  return negotiated > 0 && configured > 0 && negotiated < configured;
-}
-
-function statusLabel(item: CascadePlatformStatus) {
-  if (item.registered) return "已注册";
-  const state = String(item.state || "").trim().toLowerCase();
-  return ({
-    starting: "正在启动",
-    retrying: "等待重试",
-    stopping: "正在停止",
-    stopped: "已停止",
-    expired: "注册已过期",
-    error: "异常",
-    failed: "注册失败",
-    connecting: "连接中",
-    registering: "注册中",
-  } as Record<string, string>)[state] || (state ? item.state : "未注册");
-}
-
-function statusTone(item: CascadePlatformStatus) {
-  if (item.registered) return "online";
-  const state = String(item.state || "").toLowerCase();
-  return errorStates.has(state) || state === "stopped" ? "offline" : "pending";
-}
-
-function statusIcon(item: CascadePlatformStatus) {
-  if (item.registered) return CheckCircle2;
-  const state = String(item.state || "").toLowerCase();
-  return errorStates.has(state) || state === "stopped" ? AlertTriangle : CircleDashed;
-}
-
-const filteredPlatforms = computed(() => platforms.value.filter((item) => {
-  const matchesStatus = statusFilter.value === "all"
-    || (statusFilter.value === "registered" && item.registered)
-    || (statusFilter.value === "error" && errorStates.has(String(item.state || "").toLowerCase()))
-    || (statusFilter.value === "pending" && !item.registered && !errorStates.has(String(item.state || "").toLowerCase()))
-  const negotiated = normalizeVersion(item.negotiated_version || item.configured_version);
-  return matchesStatus && (versionFilter.value === "all" || negotiated === versionFilter.value);
-}));
-
-const summary = computed(() => ({
-  total: platforms.value.length,
-  registered: platforms.value.filter((item) => item.registered).length,
-  attention: platforms.value.filter((item) => !item.registered).length,
-  versions: new Set(platforms.value.map((item) => normalizeVersion(item.negotiated_version || item.configured_version)).filter(Boolean)).size,
-}));
-
-async function load() {
-  loading.value = true;
-  loadError.value = "";
-  try {
-    const { data } = await api.cascadeStatuses();
-    platforms.value = data.items || [];
-    hasLoaded.value = true;
-  } catch (cause) {
-    loadError.value = errorMessage(cause, "级联平台状态加载失败");
-  } finally {
-    loading.value = false;
+const rows = computed(() => (config.value?.items || []).map(entry => {
+  const platform = entry.platform
+  const status = runtime(entry)
+  const name = displayName(platform)
+  const transport = (platform.transport || 'udp').toUpperCase()
+  const port = platform.port || (transport === 'TLS' ? 5061 : 5060)
+  const version = normalizeVersion(platform.version || '1.0')
+  const downgrade = status && isVersionDowngrade(status)
+  const problem = status && (errorStates.has(status.state) || status.state === 'retrying' || !!status.last_error || downgrade)
+  const label = !platform.enabled ? '已停用' : status ? statusLabel(status) : '状态未知'
+  return { entry, platform, name, status, transport, port, version, downgrade, problem, label }
+}))
+function matches(row: typeof rows.value[number], filter: typeof filters[number]) {
+  switch (filter) {
+    case '已停用': return !row.platform.enabled
+    case '已注册': return row.status?.registered
+    case '待注册': return row.platform.enabled && !row.status?.registered && !row.problem && !!row.status
+    case '需关注': return row.problem || (row.platform.enabled && !row.status)
+    default: return true
   }
 }
+const counts = computed(() => filters.map(key => rows.value.filter(row => matches(row, key)).length))
+const results = computed(() => {
+  const key = keyword.value.trim().toLowerCase()
+  return rows.value.filter(row => matches(row, statusFilter.value)
+    && (!versionFilter.value || row.version === versionFilter.value || normalizeVersion(row.status?.negotiated_version) === versionFilter.value)
+    && [row.name, row.platform.server_id, row.platform.host].some(value => value.toLowerCase().includes(key)))
+})
+function resetFilters() {
+  keyword.value = ''
+  statusFilter.value = '全部'
+  versionFilter.value = ''
+}
+async function reveal(revision: string) {
+  resetFilters()
+  expanded.value = revision
+  await nextTick()
+  const row = document.getElementById(`platform-${revision}`)
+  row?.scrollIntoView({ block: 'nearest' })
+  row?.focus({ preventScroll: true })
+}
+function locate() {
+  if (!route.query.upstream || !config.value) return
+  const row = rows.value.find(item => item.name === route.query.upstream)
+  if (row) void reveal(row.entry.revision)
+  else ui.toast('未找到指定的上级平台，请核对平台名称')
+}
+watch(() => route.query.upstream, () => { editor.value = undefined; locate() })
 
-onMounted(load);
+let seq = 0
+async function refreshStatuses() {
+  const request = ++seq
+  refreshing.value = true
+  try {
+    const { data } = await api.cascadeStatuses()
+    if (request !== seq) return
+    statuses.value = data.items || []
+    lastRefresh.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
+    statusError.value = ''
+  } catch (cause) {
+    if (request === seq) statusError.value = errorMessage(cause, '级联状态暂不可用')
+  } finally {
+    if (request === seq) refreshing.value = false
+  }
+}
+async function load() {
+  loading.value = true
+  loadError.value = saveError.value = ''
+  void refreshStatuses()
+  try {
+    const { data } = await api.cascadeConfig()
+    config.value = data
+  } catch (cause) {
+    loadError.value = errorMessage(cause, '平台配置加载失败')
+  } finally {
+    loading.value = false
+  }
+}
+let timer: number
+onMounted(() => {
+  void load().then(locate)
+  timer = window.setInterval(() => {
+    if (!document.hidden && !busy.value && !refreshing.value && config.value?.items.some(entry => entry.platform.enabled)) void refreshStatuses()
+  }, 10_000)
+})
+onUnmounted(() => { seq++; window.clearInterval(timer) })
+function edit(entry?: CascadeConfigItem, showChannels = false) {
+  saveError.value = ''
+  editor.value = { entry, showChannels }
+}
+function closeEditor() {
+  editor.value = undefined
+  saveError.value = ''
+}
+async function save(change: CascadeChange) {
+  if (busy.value) return
+  saving.value = true
+  saveError.value = ''
+  try {
+    const { data } = await api.updateCascade(change)
+    config.value = data
+    statuses.value = []
+    lastRefresh.value = ''
+    closeEditor()
+    expanded.value = ''
+    void refreshStatuses()
+    if ('platform' in change) {
+      const saved = data.items.find(entry => entry.platform.name === change.platform.name)
+      if (saved) void reveal(saved.revision)
+      ui.toast(change.platform.enabled ? '配置已保存，请查看注册状态' : '平台已保存并停用')
+    } else {
+      ui.toast({ enable: '已启用，请查看注册状态', disable: '平台已停用', delete: '平台已删除' }[change.action])
+    }
+  } catch (cause) {
+    saveError.value = errorMessage(cause, '平台操作失败，请检查配置后重试')
+  } finally {
+    saving.value = false
+  }
+}
+function operate(entry: CascadeConfigItem, action: 'enable' | 'disable' | 'delete') {
+  const name = displayName(entry.platform)
+  if (action === 'disable' && !window.confirm(`停用「${name}」将停止注册并中断该平台的级联会话，配置会保留。确定停用？`)) return
+  if (action === 'delete' && !window.confirm(`删除「${name}」将移除该平台的配置、凭据和共享关系，已建立的级联会话也会停止。确定删除？`)) return
+  void save({ action, revision: entry.revision })
+}
 </script>
 
 <template>
   <main class="page-content cascade-page">
-    <header class="page-head">
-      <div>
-        <h1 class="page-title">级联平台</h1>
-        <p class="page-desc">集中查看上下级平台的四版本协商、注册生命周期和媒体级联运行状态（待真实验收）。</p>
-      </div>
-      <div class="head-actions">
-        <RouterLink class="btn" to="/sip-settings#upstreams"><Settings2 />配置上级平台</RouterLink>
-        <button class="btn btn-primary" type="button" :disabled="loading" @click="load"><RefreshCcw :class="{ 'animate-spin': loading }" />刷新状态</button>
-      </div>
-    </header>
-
-    <div v-if="loadError && hasLoaded" class="warning-box mb-4" role="alert"><AlertTriangle /><span>{{ loadError }}；当前继续显示最近一次成功结果。</span><button class="btn btn-sm ml-auto" type="button" @click="load">重试</button></div>
-
-    <section class="cascade-summary" aria-label="级联运行摘要" :aria-busy="loading">
-      <div><span>启用平台</span><strong>{{ hasLoaded ? summary.total : loading ? "…" : "—" }}</strong><small>{{ hasLoaded ? "运行中的上级档案" : loading ? "正在读取状态" : "状态暂不可用" }}</small></div>
-      <div><span>注册成功</span><strong>{{ hasLoaded ? summary.registered : loading ? "…" : "—" }}</strong><small>{{ hasLoaded ? summary.total ? `${Math.round(summary.registered / summary.total * 100)}% 正常` : "等待启用" : loading ? "正在读取状态" : "状态暂不可用" }}</small></div>
-      <div><span>需要关注</span><strong>{{ hasLoaded ? summary.attention : loading ? "…" : "—" }}</strong><small>{{ hasLoaded ? summary.attention ? "检查网络或凭据" : "暂无异常平台" : loading ? "正在读取状态" : "状态暂不可用" }}</small></div>
-      <div><span>协商版本</span><strong>{{ hasLoaded ? summary.versions : loading ? "…" : "—" }}</strong><small>{{ hasLoaded ? "1.0 / 1.1 / 2.0 / 3.0" : loading ? "正在读取状态" : "状态暂不可用" }}</small></div>
-    </section>
-
-    <section class="card cascade-panel">
-      <div class="card-head">
-        <div><h2 class="card-title">平台注册矩阵</h2><p class="card-sub">状态来自运行时级联 worker；协商版本低于配置时会明确标记。</p></div>
-        <Network />
-      </div>
-      <div class="cascade-toolbar">
-        <div class="segmented" role="group" aria-label="按注册状态筛选">
-          <button type="button" :class="{ active: statusFilter === 'all' }" :aria-pressed="statusFilter === 'all'" @click="statusFilter = 'all'">全部 <span>{{ summary.total }}</span></button>
-          <button type="button" :class="{ active: statusFilter === 'registered' }" :aria-pressed="statusFilter === 'registered'" @click="statusFilter = 'registered'">已注册 <span>{{ summary.registered }}</span></button>
-          <button type="button" :class="{ active: statusFilter === 'pending' }" :aria-pressed="statusFilter === 'pending'" @click="statusFilter = 'pending'">待处理</button>
-          <button type="button" :class="{ active: statusFilter === 'error' }" :aria-pressed="statusFilter === 'error'" @click="statusFilter = 'error'">异常</button>
+    <PlatformEditor v-if="editor && config" :config="config" :entry="editor.entry" :show-channels="editor.showChannels"
+      :status="editor.entry && runtime(editor.entry)" :saving="saving" :error="saveError" @cancel="closeEditor" @save="save" />
+    <template v-else>
+      <header class="page-head">
+        <div>
+          <h1 class="page-title">级联平台</h1>
+          <p class="page-desc">管理向上级平台的注册、协议协商和通道共享。</p>
         </div>
-        <select v-model="versionFilter" class="select" aria-label="按协议版本筛选">
-          <option value="all">全部版本</option>
-          <option v-for="version in versions" :key="version" :value="version">{{ versionLabel(version) }}</option>
-        </select>
-      </div>
-
-      <div v-if="loading && !hasLoaded" class="cascade-empty" aria-live="polite"><LoaderCircle class="animate-spin" /><span>正在读取上级平台注册状态…</span></div>
-      <div v-else-if="loadError && !hasLoaded" class="cascade-empty" role="alert"><AlertTriangle /><span><strong>级联状态暂不可用</strong><small>{{ loadError }}</small></span><button class="btn btn-sm" type="button" @click="load">重试</button></div>
-      <div v-else-if="!platforms.length" class="cascade-empty"><Network /><span><strong>尚未启用上级平台</strong><small>在 SIP 设置中启用上级平台后，这里会显示注册、版本和最近错误。</small></span><RouterLink class="btn btn-sm" to="/sip-settings#upstreams">去配置</RouterLink></div>
-      <div v-else-if="!filteredPlatforms.length" class="cascade-empty"><CircleDashed /><span><strong>没有匹配的平台</strong><small>调整状态或版本筛选后重试。</small></span></div>
-      <div v-else class="cascade-platform-list">
-        <article v-for="item in filteredPlatforms" :key="`${item.name}-${item.server_id}`" class="cascade-platform-row">
-          <div class="cascade-platform-main">
-            <span class="cascade-platform-icon" :class="statusTone(item)"><component :is="statusIcon(item)" /></span>
-            <div><strong>{{ item.name || item.server_id || "未命名平台" }}</strong><small class="mono">{{ item.server_id || "—" }}</small></div>
+        <div class="head-actions">
+          <button class="btn" type="button" :disabled="busy || refreshing" @click="load"><RefreshCcw :class="{ 'animate-spin': loading || refreshing }" />刷新状态</button>
+          <button class="btn btn-primary" type="button" :disabled="!config || busy || !!loadError" @click="edit()"><Plus />添加上级平台</button>
+        </div>
+      </header>
+      <div v-if="loadError || saveError" role="alert" class="warning-box mb-4"><AlertTriangle />{{ loadError || saveError }}<button class="btn btn-sm ml-auto" :disabled="busy" @click="load">重新加载</button></div>
+      <div v-if="statusError" role="alert" class="warning-box mb-4"><AlertTriangle />{{ statusError }}。{{ lastRefresh ? `显示 ${lastRefresh} 的状态快照。` : '暂时无法确认注册结果。' }}<button class="btn btn-sm ml-auto" :disabled="refreshing" @click="refreshStatuses">重试</button></div>
+      <section v-if="config || loading" class="card platforms" aria-label="上级平台列表" :aria-busy="busy">
+        <div v-if="!config" class="empty" role="status"><LoaderCircle class="animate-spin" />正在加载平台配置…</div>
+        <div v-else-if="!rows.length" class="empty">
+          <Network aria-hidden="true" /><h2>尚未添加上级平台</h2>
+          <p>点击“添加上级平台”，填写上级提供的国标编号和地址，再选择要共享的通道。</p>
+        </div>
+        <template v-else>
+          <div class="filters">
+            <div class="segments" role="group" aria-label="按注册状态筛选">
+              <button v-for="(filter, index) in filters" :key="filter" type="button" :aria-pressed="statusFilter === filter" @click="statusFilter = filter">{{ filter }} <span>{{ counts[index] }}</span></button>
+            </div>
+            <div class="queries">
+              <label class="search"><Search aria-hidden="true" /><input v-model="keyword" type="search" class="input" aria-label="搜索平台名称、编号或地址" placeholder="名称、编号或地址" /></label>
+              <select v-model="versionFilter" class="select" aria-label="按配置或协商版本筛选"><option value="">全部版本</option><option v-for="v in versions" :key="v" :value="v">{{ versionLabel(v) }}</option></select>
+            </div>
           </div>
-          <dl class="cascade-platform-facts">
-            <div><dt>地址</dt><dd class="mono">{{ item.address || "—" }}</dd></div>
-            <div><dt>协议版本</dt><dd><span class="protocol-tag blue">{{ versionLabel(item.negotiated_version || item.configured_version) }}</span><small v-if="isVersionDowngrade(item)" class="version-warning">低于配置</small></dd></div>
-            <div><dt>注册状态</dt><dd><span class="status" :class="statusTone(item)">{{ statusLabel(item) }}</span></dd></div>
-            <div><dt>有效期</dt><dd>{{ formatDate(item.expires_at) }}</dd></div>
-          </dl>
-          <div class="cascade-platform-last"><span>最近注册 {{ formatDate(item.last_register_at) }}</span><span v-if="item.last_error" class="cascade-error" :title="item.last_error" :aria-label="`最近错误：${item.last_error}`"><template v-if="item.last_error_at">{{ formatDate(item.last_error_at) }} · </template>{{ item.last_error }}</span><span v-else>最近心跳 {{ formatDate(item.last_keepalive_at) }}</span><RouterLink v-if="item.last_error" :to="{ path: '/sip-settings', query: { upstream: item.name }, hash: '#upstreams' }">定位配置</RouterLink></div>
-        </article>
-      </div>
-      <footer class="cascade-panel-foot"><span><Activity />级联媒体、目录和订阅仍需真实上级平台及三级链路验收。</span><RouterLink to="/gb28181-capabilities">查看四版本能力矩阵 <ArrowRight /></RouterLink></footer>
-    </section>
-
-    <section class="cascade-next-steps" aria-label="级联运维入口">
-      <article class="card"><ShieldCheck /><div><h2>先确认版本，再看业务</h2><p>使用能力矩阵核对 2011、2014、2016、2022 的门禁；本页只展示运行时协商结果。</p></div><RouterLink class="btn" to="/gb28181-capabilities">打开能力矩阵</RouterLink></article>
-      <article class="card"><Settings2 /><div><h2>需要修改级联参数？</h2><p>上级平台地址、传输方式、摘要种子和共享通道均在 SIP 设置中维护。</p></div><RouterLink class="btn" to="/sip-settings#upstreams">打开 SIP 设置</RouterLink></article>
-    </section>
+          <div v-if="!results.length" class="empty"><h2>没有匹配的平台</h2><button type="button" class="btn btn-sm" @click="resetFilters">清除筛选</button></div>
+          <template v-else>
+            <div class="grid-row labels" aria-hidden="true"><span>上级平台</span><span>信令地址</span><span>协议版本</span><span>注册状态</span><span>共享通道</span><span>操作</span></div>
+            <article v-for="row in results" :key="row.entry.revision" :id="`platform-${row.entry.revision}`" tabindex="-1" :aria-label="row.name">
+              <div class="grid-row summary">
+                <div class="identity">
+                  <button type="button" class="name" :aria-expanded="expanded === row.entry.revision" @click="expanded = expanded === row.entry.revision ? '' : row.entry.revision">
+                    <ChevronDown :class="{ folded: expanded !== row.entry.revision }" aria-hidden="true" />{{ row.name }}
+                  </button>
+                  <small class="mono">{{ row.platform.server_id || '未填写编号' }}</small>
+                </div>
+                <div class="address"><span class="mono">{{ row.platform.host || '未填写地址' }}</span><small>{{ row.transport }} · {{ row.port }}</small></div>
+                <div><span>{{ versionLabel(row.version) }}</span><small :class="{ attention: row.downgrade }">{{ row.status?.negotiated_version ? `${row.downgrade ? '降级至' : '协商'} ${normalizeVersion(row.status.negotiated_version)}` : row.platform.enabled ? '待协商' : '未启用' }}</small></div>
+                <div class="registration"><span class="status" :class="row.status ? statusTone(row.status) : ''">{{ row.label }}</span>
+                  <small v-if="row.status?.last_error" class="attention">有错误记录</small>
+                  <small v-else-if="timestamp(row.status?.last_keepalive_at) !== '—'">心跳 {{ timestamp(row.status?.last_keepalive_at).slice(-8) }}</small>
+                </div>
+                <button type="button" class="link channel-count" :disabled="busy || !!loadError" :aria-label="`管理${row.name}的共享通道`" @click="edit(row.entry, true)">{{ row.platform.shared_channels?.length || 0 }} 路</button>
+                <div class="actions">
+                  <button type="button" class="link" :disabled="busy || !!loadError" @click="edit(row.entry)">编辑</button>
+                  <button type="button" class="link" :disabled="busy || !!loadError" @click="operate(row.entry, row.platform.enabled ? 'disable' : 'enable')">{{ row.platform.enabled ? '停用' : '启用' }}</button>
+                </div>
+              </div>
+              <div v-if="expanded === row.entry.revision" class="details">
+                <p v-if="row.status?.last_error" class="attention"><AlertTriangle />{{ timestamp(row.status.last_error_at) }} · {{ row.status.last_error }}</p>
+                <dl>
+                  <div><dt>最近注册</dt><dd>{{ timestamp(row.status?.last_register_at) }}</dd></div>
+                  <div><dt>最近心跳</dt><dd>{{ timestamp(row.status?.last_keepalive_at) }}</dd></div>
+                  <div><dt>注册到期</dt><dd>{{ timestamp(row.status?.expires_at) }}</dd></div>
+                  <div><dt>实际地址</dt><dd class="mono">{{ row.status?.address || '—' }}</dd></div>
+                  <div><dt>本平台 ID</dt><dd class="mono">{{ row.platform.local_id || config.local_id }}</dd></div>
+                  <div><dt>接入入口</dt><dd>{{ row.platform.access_gateway_id || '直连' }}</dd></div>
+                  <div><dt>报警分发</dt><dd>{{ row.platform.alarm_dispatch_enabled ? '已开启' : '未开启' }}</dd></div>
+                  <div><dt>注册密码</dt><dd>{{ row.entry.secrets.password_configured ? '已配置' : '未配置' }}</dd></div>
+                </dl>
+                <button class="btn btn-sm btn-danger" type="button" :disabled="busy || !!loadError" @click="operate(row.entry, 'delete')"><Trash2 />删除平台</button>
+              </div>
+            </article>
+          </template>
+          <footer><span>{{ lastRefresh ? `状态更新于 ${lastRefresh}` : refreshing ? '正在读取注册状态…' : '暂无状态快照' }}</span><RouterLink to="/gb28181-capabilities">查看国标能力</RouterLink></footer>
+        </template>
+      </section>
+    </template>
   </main>
 </template>
 
 <style scoped>
 .cascade-page { max-width: 1480px; }
-.cascade-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-bottom: 14px; background: #fff; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
-.cascade-summary > div { display: grid; grid-template-columns: 1fr auto; gap: 3px 12px; padding: 12px 14px; border-right: 1px solid var(--line); }
-.cascade-summary > div:last-child { border-right: 0; }
-.cascade-summary span, .cascade-summary small { color: var(--muted); font-size: 12px; }
-.cascade-summary strong { color: var(--ink); font: 700 22px "Barlow Condensed", sans-serif; font-variant-numeric: tabular-nums; }
-.cascade-summary small { grid-column: 1 / -1; }
-.cascade-panel { padding: 14px; }
-.cascade-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 14px 0; }
-.segmented { display: inline-flex; max-width: 100%; overflow-x: auto; padding: 2px; background: var(--panel-3); border-radius: var(--radius-sm); }
-.segmented button { min-height: var(--control-height); padding: 0 10px; color: var(--muted); background: transparent; border: 0; border-radius: 3px; font-size: 12px; font-weight: 400; white-space: nowrap; cursor: pointer; }
-.segmented button.active { color: var(--blue); background: #fff; box-shadow: 0 3px 9px rgba(28, 51, 79, .09); }
-.segmented button span { margin-left: 4px; color: inherit; font: 700 11px "Barlow Condensed", sans-serif; }
-.cascade-empty { min-height: 220px; display: flex; align-items: center; justify-content: center; gap: 10px; color: var(--muted); }
-.cascade-empty > svg { width: 20px; flex: 0 0 auto; }.cascade-empty span { display: block; }.cascade-empty strong, .cascade-empty small { display: block; }.cascade-empty small { margin-top: 3px; }
-.cascade-platform-list { display: grid; gap: 8px; }
-.cascade-platform-row { display: grid; grid-template-columns: minmax(180px, 1.2fr) minmax(0, 2fr) minmax(150px, .9fr); align-items: center; gap: 18px; padding: 14px; background: #f8fafc; border: 1px solid var(--line); border-radius: 9px; }
-.cascade-platform-main { display: flex; align-items: center; gap: 10px; min-width: 0; }.cascade-platform-main strong, .cascade-platform-main small { display: block; }.cascade-platform-main strong { color: var(--ink-strong); }.cascade-platform-main small { margin-top: 3px; color: var(--muted); }
-.cascade-platform-icon { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 8px; background: var(--panel-3); }.cascade-platform-icon svg { width: 17px; }.cascade-platform-icon.online { color: var(--green); background: var(--green-soft); }.cascade-platform-icon.pending { color: var(--amber); background: var(--amber-soft); }.cascade-platform-icon.offline { color: var(--red); background: var(--red-soft); }
-.cascade-platform-facts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 0; }.cascade-platform-facts dt { color: var(--muted); font-size: 10px; }.cascade-platform-facts dd { margin: 4px 0 0; color: var(--ink); font-size: 12px; }.cascade-platform-facts dd small { display: block; margin-top: 3px; }.version-warning { color: #8b5100; }.cascade-platform-last { display: grid; gap: 4px; min-width: 0; color: var(--muted); font-size: 11px; }.cascade-error { overflow-wrap: anywhere; color: #b4232b; white-space: normal; }
-.cascade-page :deep(.status.online) { color: #126b49; }.cascade-page :deep(.status.pending) { color: #8b5100; }.cascade-page :deep(.status.offline) { color: #b4232b; }
-.cascade-platform-icon.online { color: #126b49; }.cascade-platform-icon.pending { color: #8b5100; }.cascade-platform-icon.offline { color: #b4232b; }
-.cascade-panel-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 13px; color: var(--muted); font-size: 12px; }.cascade-panel-foot span { display: inline-flex; align-items: center; gap: 7px; }.cascade-panel-foot svg { width: 15px; }.cascade-panel-foot a { display: inline-flex; align-items: center; gap: 4px; color: var(--blue); font-weight: 700; }.cascade-panel-foot a svg { width: 14px; }
-.cascade-next-steps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-top: 14px; }.cascade-next-steps article { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 12px; padding: 15px 17px; }.cascade-next-steps article > svg { width: 20px; color: var(--blue); }.cascade-next-steps h2 { margin: 0; color: var(--ink-strong); font-size: 14px; }.cascade-next-steps p { margin: 4px 0 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
-@media (max-width: 1280px) { .cascade-platform-row { grid-template-columns: 1fr; gap: 12px; }.cascade-platform-last { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 760px) { .cascade-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }.cascade-summary > div:nth-child(2) { border-right: 0; }.cascade-summary > div:nth-child(-n+2) { border-bottom: 1px solid var(--line); }.cascade-panel { padding: 14px; }.cascade-toolbar, .cascade-panel-foot { align-items: stretch; flex-direction: column; }.segmented { width: 100%; overflow-x: auto; }.segmented button { flex: 1 0 auto; min-height: 44px; }.cascade-platform-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }.cascade-next-steps { grid-template-columns: 1fr; }.cascade-next-steps article { grid-template-columns: auto 1fr; }.cascade-next-steps article .btn { grid-column: 1 / -1; width: 100%; } }
+.platforms { container: platforms / inline-size; font-size: 13px; font-variant-numeric: tabular-nums; }
+.filters, .segments, .queries, .name, .actions, footer, .details p { display: flex; align-items: center; gap: 8px; }
+.filters, footer { justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 14px 16px; }
+.segments { flex-wrap: wrap; gap: 4px; }
+.segments button, .link, .name { min-height: 32px; border: 0; background: none; padding: 0; cursor: pointer; }
+.segments button { color: var(--muted); padding: 0 9px; border-radius: var(--radius-sm); white-space: nowrap; }
+.segments button span { margin-left: 3px; font-weight: 600; }
+.segments button:hover, .segments button[aria-pressed=true] { background: var(--blue-soft); color: var(--blue-hover); }
+.queries { min-width: 0; }
+.search { position: relative; min-width: 0; }
+.search svg { position: absolute; width: 15px; left: 10px; top: 50%; transform: translateY(-50%); color: var(--muted); }
+.search .input { width: 190px; max-width: 100%; }
+.grid-row { display: grid; grid-template-columns: minmax(175px, 1.45fr) minmax(125px, 1.25fr) minmax(100px, 1fr) minmax(105px, 1fr) 66px 82px; align-items: center; gap: 14px; padding: 12px 16px; }
+.grid-row > * { min-width: 0; overflow-wrap: anywhere; }
+.labels { padding-block: 9px; background: var(--panel-3); color: var(--muted); font-size: 12px; }
+article { border-bottom: 1px solid var(--line); }
+article:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+.summary:hover { background: var(--panel-2); }
+.name { color: var(--ink-strong); text-align: left; font-weight: 600; line-height: 1.4; }
+.name svg, .details svg { width: 15px; height: 15px; flex: none; }
+.name svg.folded { transform: rotate(-90deg); }
+small { display: block; margin-top: 3px; font-size: 12px; color: var(--muted); }
+.identity small { padding-left: 23px; margin-top: 0; }
+.mono { font-size: 12px; letter-spacing: 0; }
+.link, footer a { color: var(--blue); }
+.link:hover, .name:hover, footer a:hover { color: var(--blue-hover); text-decoration: underline; }
+.link:disabled { cursor: default; color: var(--muted); }
+.channel-count { justify-self: start; }
+.actions { gap: 14px; }
+.attention { color: var(--amber); }
+.details { padding: 14px 18px; background: var(--panel-2); border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.details p { margin: 0 0 12px; }
+dl { margin: 0 0 14px; display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 14px; }
+dt, footer { font-size: 12px; color: var(--muted); }
+dd { margin: 3px 0 0; }
+.empty { display: grid; min-height: 232px; justify-items: center; align-content: center; text-align: center; gap: 10px; padding: 24px; color: var(--muted); }
+.empty svg { width: 24px; color: var(--blue); }
+.empty h2 { margin: 0; font-size: 15px; color: var(--ink); font-weight: 600; }
+.empty p { max-width: 34em; margin: 0; }
+@container platforms (max-width: 800px) {
+  .labels { display: none; }
+  .summary { grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px 14px; border-top: 1px solid var(--line); }
+  .identity { grid-column: 1 / 3; }
+  .registration { grid-column: 3; grid-row: 1; }
+  .actions { justify-self: end; }
+  .channel-count::before { content: '共享 '; }
+  dl { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+@container platforms (max-width: 540px) {
+  .filters, .grid-row, footer { padding: 12px; }
+  .queries { width: 100%; }
+  .search { flex: 1; }
+  .search .input { width: 100%; }
+  .segments button, .link { min-height: 44px; }
+  .summary { grid-template-columns: minmax(0, 1fr) auto; }
+  .identity { grid-column: 1; }
+  .registration { grid-column: 2; }
+  dl { grid-template-columns: repeat(auto-fit, minmax(min(165px, 100%), 1fr)); }
+}
 </style>

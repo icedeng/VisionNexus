@@ -31,6 +31,7 @@ type Config struct {
 	TLSKeyFile          string   `toml:"tls_key_file"`
 	ClientCAFile        string   `toml:"client_ca_file"`
 	StateDir            string   `toml:"state_dir"`
+	LocalStatusDir      string   `toml:"local_status_dir"`
 	TaskListen          string   `toml:"task_listen"`
 	TaskPublicBaseURL   *string  `toml:"task_public_base_url"`
 	Platform            Platform `toml:"platform"`

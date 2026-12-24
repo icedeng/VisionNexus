@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -13,6 +14,24 @@ import (
 	"github.com/icedeng/VisionNexus/internal/upgrader"
 	"github.com/ixugo/goddd/pkg/web"
 )
+
+// 旧应用按 v2.0.0 精确判断协议版本，使用可选能力字段兼容已部署的代理。
+func preserveZLMFlow() bool {
+	socket := os.Getenv("VISIONNEXUS_UPGRADER_SOCKET")
+	mode := os.Getenv("VISIONNEXUS_DEPLOYMENT")
+	if socket == "" || os.Getenv("VISIONNEXUS_SCHEMA_GUARD") == "" || (mode != "standalone" && mode != "production") {
+		return false
+	}
+	client := upgradeClient(socket)
+	client.Timeout = 3 * time.Second
+	res, err := client.Get("http://upgrader/status")
+	if err != nil {
+		return true
+	}
+	defer res.Body.Close()
+	var status upgrader.Status
+	return res.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(res.Body, 8<<20)).Decode(&status) != nil || !status.ManagedZLMFlow
+}
 
 func upgradeClient(socket string) *http.Client {
 	return &http.Client{Timeout: 20 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Transport: &http.Transport{DisableKeepAlives: true,

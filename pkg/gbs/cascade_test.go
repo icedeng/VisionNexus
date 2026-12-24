@@ -2377,3 +2377,26 @@ func TestCascadeWorkerStopClearsPendingInviteTransactions(t *testing.T) {
 	}
 	worker.closeInviteTransactions()
 }
+
+func TestApplyCascadeConfigKeepsUnchangedWorker(t *testing.T) {
+	local := conf.SIP{ID: gb10DeviceID, Host: "192.0.2.20", Port: 5060, Upstreams: []conf.SIPUpstream{
+		{Name: "active", Enabled: true, ServerID: gb10PlatformID, Host: "192.0.2.30"}, {Name: "disabled"},
+	}}
+	server := &Server{gb: &GB28181API{cfg: &local}}
+	server.cascade = NewCascadeManager(server)
+	platform, err := normalizeCascadePlatform(local.Upstreams[0], local, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := newCascadeWorker(server, platform)
+	defer worker.cancel()
+	server.cascade.items[platform.name] = worker
+	next := local
+	next.Upstreams = next.Upstreams[:1]
+	if err = server.ApplyCascadeConfig(next); err != nil {
+		t.Fatal(err)
+	}
+	if server.cascade.items[platform.name] != worker || worker.operationsCtx.Err() != nil || len(server.gb.configSnapshot().Upstreams) != 1 {
+		t.Fatal("删除停用平台不应替换其他平台的连接")
+	}
+}

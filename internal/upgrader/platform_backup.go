@@ -134,38 +134,56 @@ func (files siteFiles) archive(path string) error {
 	if err := errors.Join(err, tw.Close(), z.Close(), out.Sync(), out.Close()); err != nil {
 		return err
 	}
+	saved, err := readConfigArchive(path)
+	if err != nil || len(saved) != len(files) {
+		return errors.New("配置备份不完整")
+	}
+	for name, data := range files {
+		if b, ok := saved[name]; !ok || !bytes.Equal(data, b) {
+			return errors.New("配置备份校验失败")
+		}
+	}
+	return nil
+}
+
+// 只在内存中复核本次配置快照，绝不解压到运行目录。
+func readConfigArchive(path string) (siteFiles, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer f.Close()
 	reader, err := gzip.NewReader(f)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer reader.Close()
-	tr := tar.NewReader(reader)
-	seen := 0
+	remaining := int64(128<<20) + (1 << 20) // 配置及额外的 .env
+	tr := tar.NewReader(io.LimitReader(reader, remaining+(16<<20)))
+	files := siteFiles{}
 	for {
 		entry, err := tr.Next()
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
-		original, ok := files[filepath.FromSlash(entry.Name)]
-		data, err := io.ReadAll(io.LimitReader(tr, int64(len(original)+1)))
-		if err != nil || !ok || !bytes.Equal(data, original) {
-			return errors.New("配置备份校验失败")
+		name := filepath.FromSlash(entry.Name)
+		if _, exists := files[name]; exists || !filepath.IsLocal(name) || entry.Typeflag != tar.TypeReg || entry.Size > remaining || len(files) >= 16384 {
+			return nil, errors.New("配置备份条目异常")
 		}
-		seen++
+		data, err := io.ReadAll(tr)
+		if err != nil || int64(len(data)) != entry.Size {
+			return nil, errors.New("配置备份读取失败")
+		}
+		files[name] = data
+		remaining -= entry.Size
 	}
-	if seen != len(files) {
-		return errors.New("配置备份不完整")
+	if n, err := io.Copy(io.Discard, io.LimitReader(reader, 1)); err != nil || n != 0 {
+		return nil, errors.New("配置备份尾部异常")
 	}
-	_, err = io.Copy(io.Discard, reader)
-	return err
+	return files, nil
 }
 
 func sqliteReadOnly(path string) (*sql.DB, error) { return sqliteExisting(path, "ro") }

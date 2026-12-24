@@ -20,7 +20,7 @@ type Result = { label: string; hint: string; path: string; icon: Component }
 const props = defineProps<{ navigation: { label: string; items: {name:string; label:string; icon:Component}[] }[] }>()
 const items = computed(() => [
   ...props.navigation.flatMap(group => group.items.map(item => ({
-    label: item.label, hint: group.label, path: router.resolve({ name: item.name }).fullPath, icon: item.icon,
+    label: item.label, hint: item.name === 'access-gateways' ? `${group.label} · 公网网关` : group.label, path: router.resolve({ name: item.name }).fullPath, icon: item.icon,
   }))),
   { label: '账号安全', hint: '个人设置', path: '/account', icon: UserRound },
 ])

@@ -506,6 +506,18 @@ func (s *Server) ApplyConfig(cfg conf.SIP) error {
 	return nil
 }
 
+// ApplyCascadeConfig 仅更新上级平台，保留其他平台的注册、订阅与媒体会话。
+func (s *Server) ApplyCascadeConfig(cfg conf.SIP) error {
+	if s == nil || s.gb == nil || s.cascade == nil {
+		return fmt.Errorf("GB28181 cascade is unavailable")
+	}
+	if err := s.cascade.apply(cfg, cfg.Upstreams, s.gb.configSnapshot()); err != nil {
+		return fmt.Errorf("reload GB28181 cascade upstreams: %w", err)
+	}
+	s.gb.setConfig(cfg)
+	return nil
+}
+
 // CascadeStatuses 返回本平台向所有已启用上级平台注册的运行状态。
 func (s *Server) CascadeStatuses() []CascadePlatformStatus {
 	if s == nil || s.cascade == nil {

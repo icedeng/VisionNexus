@@ -20,6 +20,9 @@ type SmsAPI struct {
 
 func NewSMSCore(db *gorm.DB, cfg *conf.Bootstrap) (sms.Core, func(), error) {
 	core := sms.NewCore(smsdb.NewDB(db))
+	if preserveZLMFlow() {
+		core.PreserveZLMFlow()
+	}
 	if err := core.Run(cfg, cfg.Server.HTTP.Port); err != nil {
 		core.Close()
 		return sms.Core{}, nil, err
