@@ -1,6 +1,37 @@
 package sms
 
-import "fmt"
+import (
+	"fmt"
+	"math"
+	"time"
+)
+
+type idleStreamKey struct{ node, app, stream string }
+
+// ObserveStreamIdle 只记录预计时间。每次播放结束都可能是最后一人离开，
+// 列表还需核对节点实际人数和录像状态。断流仍完全由 ZLM 的计时器决定。
+func (n *NodeManager) ObserveStreamIdle(node, vhost, app, stream string, idle bool) {
+	if n == nil || app == "" || stream == "" || (vhost != "" && vhost != "__defaultVhost__") {
+		return
+	}
+	key := idleStreamKey{ResolveMediaServerID(node), app, stream}
+	if !idle {
+		n.idleDeadlines.Delete(key)
+		return
+	}
+	if driver, ok := n.drivers[ProtocolZLMediaKit].(*ZLMDriver); ok {
+		n.idleDeadlines.Store(key, time.Now().Add(time.Duration(driver.noneReaderDelay())*time.Second))
+	}
+}
+
+// StreamIdleRemaining 不以推流时长或查询时间代替无人观看起点。
+func (n *NodeManager) StreamIdleRemaining(node, app, stream string) int {
+	deadline, ok := n.idleDeadlines.Load(idleStreamKey{ResolveMediaServerID(node), app, stream})
+	if !ok {
+		return 0
+	}
+	return max(0, int(math.Ceil(time.Until(deadline).Seconds())))
+}
 
 // SetStreamNoneReaderDelay 将超时下发到所有 ZLM 节点，并保留重连时使用的配置。
 // 配置变更用于下一次无人观看计时，已创建的 ZLM 定时器按原时限完成。

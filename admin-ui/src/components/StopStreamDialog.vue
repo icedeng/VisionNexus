@@ -2,6 +2,7 @@
 import { onBeforeUnmount, ref, watch } from 'vue'
 import { LoaderCircle, Square } from '@lucide/vue'
 import { api, errorMessage } from '../services/api'
+import { stopTerminalStream, terminalStreams } from '../services/transport'
 import { useUiStore } from '../stores/ui'
 import type { ApiChannel } from '../types/api'
 import ModalDialog from './ModalDialog.vue'
@@ -46,7 +47,8 @@ async function stop() {
   }
   progress.value = '正在通知设备…'
   try {
-    await api.stopPlay(channel.id)
+    if (channel.transport_session_id) await stopTerminalStream(channel.transport_session_id)
+    else await api.stopPlay(channel.id)
   } catch (cause) {
     if (current !== generation) return
     progress.value = ''
@@ -63,7 +65,14 @@ async function stop() {
     await new Promise(resolve => window.setTimeout(resolve, delay))
     if (current !== generation) return
     try {
-      const { data } = await api.channel(channel.id, true)
+      let data: ApiChannel
+      if (channel.transport_session_id) {
+        const streams = await terminalStreams()
+        if (!streams) throw new Error('无法核对部标推流状态')
+        data = streams.find(row => row.id === channel.id) || { ...channel, stream_status: 'idle' }
+      } else {
+        data = (await api.channel(channel.id, true)).data
+      }
       if (data.id !== channel.id) {
         latest.stream_status = 'unknown'
         break
@@ -95,14 +104,14 @@ async function stop() {
   <ModalDialog
     :open="!!target"
     title="停止推流"
-    description="将通知设备停止此通道的实时推流。其他正在观看的用户会断开，依赖该直播流的录制和分析也可能中断。"
+    description="将停止此通道的实时流。其他观看者会断开，录像和分析也可能中断。设备自动重连或新的播放请求可能恢复推流。"
     @close="close"
   >
     <div class="danger-confirm">
       <span class="danger-confirm-icon"><Square aria-hidden="true" /></span>
       <div>
         <strong>{{ target?.name || '未命名通道' }}</strong>
-        <p class="mono">{{ target?.channel_id || target?.id }}</p>
+        <p class="mono">{{ [target?.device_id, target?.channel_id || target?.id].filter(Boolean).join(' / ') }}</p>
       </div>
     </div>
     <p v-if="error" class="field-error mt-3" role="alert">{{ error }}</p>

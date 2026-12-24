@@ -53,6 +53,7 @@ func registerZLMWebhookAPI(r gin.IRouter, api WebHookAPI, handler ...gin.Handler
 	}{
 		{"on_server_started", web.WrapH(api.onServerStarted)}, {"on_server_keepalive", web.WrapH(api.onServerKeepalive)},
 		{"on_stream_changed", web.WrapH(api.onStreamChanged)}, {"on_publish", web.WrapH(api.onPublish)}, {"on_play", web.WrapH(api.onPlay)},
+		{"on_flow_report", web.WrapH(api.onFlowReport)},
 		{"on_stream_none_reader", web.WrapH(api.onStreamNoneReader)}, {"on_rtp_server_timeout", web.WrapH(api.onRTPServerTimeout)},
 		{"on_stream_not_found", web.WrapH(api.onStreamNotFound)}, {"on_record_mp4", web.WrapH(api.onRecordMP4)},
 	} {
@@ -192,6 +193,9 @@ func (w WebHookAPI) onStreamChanged(c *gin.Context, in *onStreamChangedInput) (D
 	w.log.InfoContext(ctx, "webhook onStreamChanged", "app", in.App, "stream", in.Stream, "schema", in.Schema, "mediaServerID", in.MediaServerID, "regist", in.Regist)
 
 	app, stream := hookStream(in.App, in.Stream, in.AppName, in.StreamName)
+	if w.uc != nil && in.StreamName == "" {
+		w.uc.SMSAPI.smsCore.ObserveStreamIdle(in.MediaServerID, in.Vhost, app, stream, in.Regist && in.TotalReaderCount == 0 && in.ReaderCount == 0)
+	}
 	// 通过 app+stream 查询通道获取类型，支持自定义 app/stream
 	ch, lookupErr := w.ipcCore.GetChannelByAppStreamOrID(ctx, app, stream)
 	if ignoreChannelHook(ch, in.MediaServerID, app, stream) {
@@ -276,6 +280,9 @@ func (w WebHookAPI) onStreamChanged(c *gin.Context, in *onStreamChangedInput) (D
 // @Router /webhook/on_play [post]
 func (w WebHookAPI) onPlay(c *gin.Context, in *onPublishInput) (DefaultOutput, error) {
 	ctx := c.Request.Context()
+	if w.uc != nil {
+		w.uc.SMSAPI.smsCore.ObserveStreamIdle(in.MediaServerID, in.Vhost, in.App, in.Stream, false)
+	}
 	w.log.InfoContext(ctx, "webhook onPlay", "app", in.App, "stream", in.Stream, "schema", in.Schema)
 
 	ch, _ := w.ipcCore.GetChannelByAppStreamOrID(ctx, in.App, in.Stream)
@@ -285,6 +292,14 @@ func (w WebHookAPI) onPlay(c *gin.Context, in *onPublishInput) (DefaultOutput, e
 	}
 	return newDefaultOutputOK(), nil
 }
+
+func (w WebHookAPI) onFlowReport(_ *gin.Context, in *onFlowReportInput) (DefaultOutput, error) {
+	if in.Player && w.uc != nil {
+		w.uc.SMSAPI.smsCore.ObserveStreamIdle(in.MediaServerID, in.Vhost, in.App, in.Stream, true)
+	}
+	return newDefaultOutputOK(), nil
+}
+
 func (w WebHookAPI) playing(ctx context.Context, ch *ipc.Channel, stream string, active bool) {
 	if err := w.ipcCore.UpdateStreamPlaying(ctx, ch, stream, active); err != nil {
 		w.log.WarnContext(ctx, "更新播放状态失败", "stream", stream, "err", err)
@@ -302,6 +317,9 @@ func (w WebHookAPI) playing(ctx context.Context, ch *ipc.Channel, stream string,
 // @Router /webhook/on_stream_none_reader [post]
 func (w WebHookAPI) onStreamNoneReader(c *gin.Context, in *onStreamNoneReaderInput) (onStreamNoneReaderOutput, error) {
 	ctx := c.Request.Context()
+	if w.uc != nil {
+		w.uc.SMSAPI.smsCore.ObserveStreamIdle(in.MediaServerID, in.Vhost, in.App, in.Stream, false)
+	}
 	w.log.InfoContext(ctx, "webhook onStreamNoneReader", "app", in.App, "stream", in.Stream, "mediaServerID", in.MediaServerID)
 
 	ch, err := w.ipcCore.GetChannelByAppStreamOrID(ctx, in.App, in.Stream)

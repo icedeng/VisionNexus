@@ -2,7 +2,7 @@
 import { recordingLabel } from "../utils/recordings";
 import { syncRecording } from "../services/recordingStatus";
 import { canPreview, channelListName, channelStatus } from "../utils/channelAccess";
-import { sightCoreChannel } from "../features/sightcore/navigation";
+import { sightCoreChannel, useSightCoreEnabled } from "../features/sightcore/navigation";
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from "vue-router";
 import {
@@ -57,6 +57,7 @@ import type { StreamProtocol } from "../player";
 const route = useRoute();
 const router = useRouter();
 const ui = useUiStore();
+const sightCoreEnabled = useSightCoreEnabled();
 const loading = ref(false);
 const actionLoading = ref("");
 const ptzFeedback = ref("");
@@ -179,7 +180,9 @@ const protocol = computed(() =>
 );
 const isGb = computed(() => protocol.value === "GB28181");
 const gbStreaming = computed(() => previewReady.value || channel.value?.stream_status === "streaming");
-const detailTabs = computed(() => allDetailTabs.filter(tab => tab.id !== "gb" || isGb.value));
+const detailTabs = computed(() => allDetailTabs.filter(tab =>
+  (tab.id !== "gb" || isGb.value) && (tab.id !== "ai" || sightCoreEnabled.value)
+));
 const boundMediaServerId = computed(() => channel.value?.config?.media_server_id?.trim() || "local");
 const boundMediaServer = computed(() => mediaServers.value.find((item) => item.id === boundMediaServerId.value));
 const boundMediaServerState = computed(() => {
@@ -1074,7 +1077,7 @@ watch(() => historyForm.mode, (mode) => {
 });
 
 watch(() => route.params.id, load, { immediate: true });
-watch(() => route.query.tab, restoreTab);
+watch([() => route.query.tab, sightCoreEnabled], restoreTab);
 watch([supportsVoiceTalk, supportsStandardVoiceTalk, supportsVoiceBroadcast], ([talk, standard, broadcast]) => {
   if (voiceForm.mode === "talk_standard" && !standard) voiceForm.mode = talk ? "talk" : "broadcast";
   else if (voiceForm.mode === "talk" && !talk && broadcast) voiceForm.mode = "broadcast";

@@ -23,12 +23,12 @@ export function gbMediaProfile(device?: ApiDevice | null, manual = device?.ext?.
   const tcp = !blocked && (!version || ((version === '2.0' || version === '3.0') && (snapshot?.includes('rtp_over_tcp') ?? true)))
   let hint = 'RTP 支持 UDP、TCP 被动和 TCP 主动，独立于 SIP 信令传输。'
   if (blocked) hint = '设备已禁用 RTP over TCP，收流模式自动设为 UDP。'
-  else if (!version) hint = '版本待协商，默认 TCP 被动。注册后若不支持 RTP over TCP，将自动改为 UDP。'
+  else if (!version) hint = '默认使用 UDP。若选择 TCP，注册后设备不支持时将自动切换为 UDP。'
   else if (!tcp) hint = `当前协议档案（${version}）仅支持 RTP over UDP，已自动选择 UDP。SIP 信令仍可使用 TCP。`
   return { version, tcp, hint }
 }
 
 export function gbStreamModeLabel(device: ApiDevice) {
   if (!gbMediaProfile(device).tcp) return 'UDP'
-  return ['UDP', 'TCP 被动', 'TCP 主动'][device.stream_mode ?? 1] || '未知模式'
+  return ['UDP', 'TCP 被动', 'TCP 主动'][device.stream_mode ?? 0] || '未知模式'
 }

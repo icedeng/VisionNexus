@@ -1,5 +1,5 @@
 import { http } from './http'
-import type { PTZProbeOutput, PTZBatchProbeOutput } from '../types/api'
+import type { ActiveStream, PTZProbeOutput, PTZBatchProbeOutput } from '../types/api'
 import type {
   DatabaseStatus, EventPolicy, EventAction, EventStatus, CaptureRecord, CaptureSchedule, CaptureSchedulePage, SnapshotConfig, ApiChannel, ApiDevice, ApiEvent, ApiMetrics, ApiPage, ApiRecording, RecordingPage, ApiErrorBody, DeviceHistoryRecord, MediaInspectionResource, MediaInspectionResult,
   ApiChannel as Channel, DeviceExt, GbMetrics, GBHistoryDownloadState, GBHistoryStartOutput, GBOperationOutput, GBSnapshotState, GBSubscriptionState, GBUpgradeOutput, GBUpgradeState, HealthInfo, MediaServer, MonthlyStats,
@@ -80,6 +80,7 @@ export const api = {
   deviceChannels: (params?: ListParams) => http.get<ApiPage<ApiDevice>>('/devices/channels', { params }),
   device: (id: string) => http.get<ApiDevice>(`/devices/${encodeURIComponent(id)}`),
   addDevice: (body: Record<string, unknown>) => http.post<ApiDevice>('/devices', body),
+  availableGBDeviceID: () => http.get<{ device_id: string }>('/gb28181/available-device-id'),
   editDevice: (id: string, body: Record<string, unknown>) => http.put<ApiDevice>(`/devices/${encodeURIComponent(id)}`, body),
   deleteDevice: (id: string) => http.delete<ApiDevice>(`/devices/${encodeURIComponent(id)}`),
   catalog: (id: string) => http.post(`/devices/${encodeURIComponent(id)}/catalog`),
@@ -96,6 +97,7 @@ export const api = {
   gbA4Snapshot: (id: string, params?: ListParams) => http.get<Record<string, unknown>>(`/devices/${encodeURIComponent(id)}/gb/a4_snapshot`, { params }),
 
   channels: (params?: ListParams) => http.get<ApiPage<ApiChannel>>('/channels', { params }),
+  activeStreams: () => http.get<{ items: ActiveStream[]; unknown_nodes: Record<string, number> }>('/channels/active-streams'),
   channel: async (id: string, includeStreamStatus = false) => {
     const response = await http.get<ApiPage<ApiChannel>>('/channels', {
       params: { page: 1, size: 20, key: id, include_stream_status: includeStreamStatus || undefined },

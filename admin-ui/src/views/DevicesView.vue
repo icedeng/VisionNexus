@@ -6,7 +6,7 @@ import { useListPosition } from "../utils/listPosition";
 import { pageSizeFromQuery } from "../utils/pagination";
 import GatewaySelector from "../features/access-gateway/components/GatewaySelector.vue";
 import IngressBadge from "../features/access-gateway/components/IngressBadge.vue";
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import {
   Clock3,
   ChevronRight,
@@ -21,6 +21,7 @@ import {
   Search,
   ShieldAlert,
   SlidersHorizontal,
+  WandSparkles,
   X,
 } from "@lucide/vue";
 import {
@@ -81,25 +82,35 @@ const listQuery = computed(() => ({
 let loadSequence = 0;
 let legacyGatewayID: string | null = null;
 let searchTimer: number | undefined;
-const form = reactive({ name: "", device_id: "", password: "", gb_version: "", stream_mode: 1 });
+const emptyForm = { name: "", device_id: "", password: "", gb_version: "", stream_mode: 0 };
+const form = reactive({ ...emptyForm });
+const generating = ref(false);
+const addError = ref("");
+let addSequence = 0;
+const savedAccess = ref<{ name: string; id: string; password: string; version: string; mode: string } | null>(null);
 const accessInfo = reactive({
   serverIps: [] as string[],
   serverIp: "",
   id: "",
   domain: "",
   port: 0,
+  tlsPort: 0,
   password: "",
 });
 let accessSequence = 0;
 const accessCopyValue = computed(() => {
-  const { id, domain, serverIp, port, password } = accessInfo;
+  const { id, domain, serverIp, port, tlsPort, password } = accessInfo;
   if (!id || !domain || !serverIp || !port) return "";
+  const device = savedAccess.value;
   return [
-    `国标ID：${id}`,
+    ...(device ? [`设备名称：${device.name}`, `国标设备编号：${device.id}`, `认证用户名：${device.id}`] : []),
+    `平台国标 ID：${id}`,
     `国标域：${domain}`,
     `服务器地址：${serverIp}`,
-    `服务器端口：${port}`,
-    `认证密码：${password}`,
+    `SIP 端口（UDP / TCP）：${port}`,
+    ...(tlsPort ? [`SIP-TLS 端口：${tlsPort}`] : []),
+    `${device?.password ? '设备独立密码' : '平台通用密码'}：${password || '未设置'}`,
+    ...(device ? [`国标协议版本：${device.version}`, `RTP 收流模式：${device.mode}`] : []),
   ].join("\n");
 });
 
@@ -279,6 +290,7 @@ function closeAccessInfo() {
   accessOpen.value = false;
   revealAccessPassword.value = false;
   accessInfo.password = "";
+  savedAccess.value = null;
 }
 
 async function openAccessInfo() {
@@ -287,7 +299,7 @@ async function openAccessInfo() {
   accessLoading.value = true;
   accessError.value = "";
   revealAccessPassword.value = false;
-  Object.assign(accessInfo, { serverIps: [], serverIp: "", id: "", domain: "", port: 0, password: "" });
+  Object.assign(accessInfo, { serverIps: [], serverIp: "", id: "", domain: "", port: 0, tlsPort: 0, password: "" });
   try {
     const { data } = await api.configInfo();
     if (sequence !== accessSequence) return;
@@ -299,7 +311,8 @@ async function openAccessInfo() {
       id: info.id || "",
       domain: info.domain || "",
       port: Number(info.port || 0),
-      password: info.password || "",
+      tlsPort: data.sip?.enable_tls ? Number(data.sip.tls_port || info.port || 0) : 0,
+      password: savedAccess.value?.password || info.password || "",
     });
   } catch (cause) {
     if (sequence === accessSequence) accessError.value = errorMessage(cause, "国标接入信息加载失败");
@@ -321,16 +334,53 @@ async function refreshDevice(device: ApiDevice) {
   }
 }
 
-async function addDevice() {
-  saving.value = true;
+function closeAdd() {
+  if (saving.value) return;
+  ++addSequence;
+  addOpen.value = false;
+  generating.value = false;
+  addError.value = "";
+  Object.assign(form, emptyForm);
+}
+
+async function generateDeviceID() {
+  if (generating.value || saving.value) return;
+  const sequence = ++addSequence;
+  generating.value = true;
+  addError.value = "";
   try {
-    await api.addDevice({ type: "GB28181", ...form });
-    addOpen.value = false;
-    ui.toast(`${form.name} 已添加`);
-    Object.assign(form, { name: "", device_id: "", password: "", gb_version: "", stream_mode: 1 });
-    await load(true);
+    const { data } = await api.availableGBDeviceID();
+    if (sequence === addSequence) form.device_id = data.device_id;
   } catch (cause) {
-    ui.toast(errorMessage(cause, "添加国标设备失败"));
+    if (sequence === addSequence) addError.value = errorMessage(cause, "生成编号失败，请重试或手动填写");
+  } finally {
+    if (sequence === addSequence) generating.value = false;
+  }
+}
+
+async function addDevice() {
+  if (saving.value || generating.value || form.password === '#') return;
+  const sequence = ++addSequence;
+  saving.value = true;
+  addError.value = "";
+  try {
+    const { data } = await api.addDevice({ type: "GB28181", ...form });
+    if (sequence !== addSequence) return;
+    savedAccess.value = {
+      name: data.name || form.name,
+      id: data.device_id || form.device_id,
+      password: form.password,
+      version: form.gb_version || "自动协商",
+      mode: gbStreamModeLabel(data),
+    };
+    addOpen.value = false;
+    Object.assign(form, emptyForm);
+    await nextTick();
+    if (sequence !== addSequence) return;
+    void openAccessInfo();
+    void load(true);
+  } catch (cause) {
+    addError.value = errorMessage(cause, "添加国标设备失败");
   } finally {
     saving.value = false;
   }
@@ -339,6 +389,7 @@ async function addDevice() {
 onMounted(() => load(true));
 watch(listQuery, params => { if (route.name === "devices") void router.replace({ query: params }); });
 onBeforeUnmount(() => {
+  ++addSequence;
   ++loadSequence;
   ++accessSequence;
   window.clearTimeout(searchTimer);
@@ -554,14 +605,20 @@ watch([query, status, version, gatewayID], () => {
     <DeviceEditDialog v-model="editTarget" @saved="load(true)" />
     <AccessInfoDialog
       :open="accessOpen"
-      title="国标接入信息"
-      description="下级设备注册时使用以下参数。复制内容包含明文认证密码。"
+      :title="savedAccess ? '设备已保存 · 国标接入信息' : '国标接入信息'"
+      :description="savedAccess ? (accessError ? `设备编号 ${savedAccess.id} 已保存，请重试获取平台参数，无需重复添加。` : '请在设备端填写以下参数。复制内容包含明文密码，关闭后不再显示设备独立密码。') : '下级设备注册时使用以下参数。复制内容包含平台通用密码。'"
       :loading="accessLoading"
       :error="accessError"
       :copy-value="accessCopyValue"
       @retry="openAccessInfo"
       @close="closeAccessInfo"
     >
+      <template v-if="savedAccess">
+        <div class="wide"><dt>设备名称</dt><dd>{{ savedAccess.name }}</dd></div>
+        <div class="wide"><dt>国标设备编号 / 认证用户名</dt><dd><CopyIdentifier :value="savedAccess.id" /></dd></div>
+        <div><dt>国标协议版本</dt><dd>{{ savedAccess.version }}</dd></div>
+        <div><dt>RTP 收流模式</dt><dd>{{ savedAccess.mode }}</dd></div>
+      </template>
       <div>
         <dt id="gb-server-address">服务器地址{{ accessInfo.serverIps.length > 1 ? "（选择要复制的地址）" : "" }}</dt>
         <dd v-if="accessInfo.serverIps.length > 1" role="radiogroup" aria-labelledby="gb-server-address">
@@ -572,13 +629,15 @@ watch([query, status, version, gatewayID], () => {
         </dd>
         <dd v-else class="mono">{{ accessInfo.serverIp || "—" }}</dd>
       </div>
-      <div><dt>服务器端口（UDP / TCP）</dt><dd class="mono">{{ accessInfo.port || "—" }}</dd></div>
-      <div class="wide"><dt>国标 ID</dt><dd class="mono">{{ accessInfo.id || "—" }}</dd></div>
+      <div><dt>SIP 端口（UDP / TCP）</dt><dd class="mono">{{ accessInfo.port || "—" }}</dd>
+        <template v-if="accessInfo.tlsPort"><dt>SIP-TLS 端口</dt><dd class="mono">{{ accessInfo.tlsPort }}</dd></template>
+      </div>
+      <div class="wide"><dt>平台国标 ID</dt><dd class="mono">{{ accessInfo.id || "—" }}</dd></div>
       <div><dt>国标域</dt><dd class="mono">{{ accessInfo.domain || "—" }}</dd></div>
       <div>
-        <dt>认证密码</dt>
+        <dt>{{ savedAccess?.password ? '设备独立密码' : '平台通用密码' }}</dt>
         <dd class="access-secret">
-          <span class="mono">{{ revealAccessPassword ? accessInfo.password || "—" : accessInfo.password ? "••••••" : "—" }}</span>
+          <span class="mono">{{ accessInfo.password ? (revealAccessPassword ? accessInfo.password : "••••••") : "未设置" }}</span>
           <button
             v-if="accessInfo.password"
             type="button"
@@ -630,25 +689,34 @@ watch([query, status, version, gatewayID], () => {
       :open="addOpen"
       title="添加国标设备"
       description="自动注册设备无需重复创建；此操作会写入当前连接的后端环境。"
-      @close="addOpen = false"
+      @close="closeAdd"
     >
       <form class="form-grid" @submit.prevent="addDevice">
         <label class="form-group full">
           <span class="form-label">设备名称</span>
-          <input v-model="form.name" class="input plain w-full" placeholder="例如：园区东门 NVR" required />
+          <input v-model="form.name" class="input plain w-full" placeholder="例如：园区东门 NVR" :disabled="saving" required />
         </label>
-        <label class="form-group full">
-          <span class="form-label">国标设备编号</span>
-          <input v-model="form.device_id" class="input plain w-full mono" minlength="18" maxlength="20" placeholder="18–20 位设备编码" required />
-        </label>
+        <div class="form-group full">
+          <label class="form-label" for="gb-device-code">国标设备编号</label>
+          <div class="flex items-center gap-2">
+            <input id="gb-device-code" v-model.trim="form.device_id" class="input plain min-w-0 flex-1 mono" minlength="18" maxlength="20" placeholder="18–20 位设备编码" :disabled="saving || generating" required />
+            <button type="button" class="btn shrink-0" :disabled="saving || generating" @click="generateDeviceID">
+              <LoaderCircle v-if="generating" class="animate-spin" /><WandSparkles v-else />{{ generating ? '生成中…' : '自动生成' }}
+            </button>
+          </div>
+          <small class="section-note">按本平台国标域生成摄像机编号。设备已有固定编号时，请手动填写。</small>
+        </div>
         <label class="form-group full">
           <span class="form-label">注册密码</span>
-          <input v-model="form.password" class="input plain w-full" type="password" autocomplete="new-password" />
+          <input v-model="form.password" class="input plain w-full" type="password" autocomplete="new-password" :disabled="saving" placeholder="留空使用平台通用密码" />
+          <small v-if="form.password === '#'" class="field-error" role="alert">单个 # 是免鉴权标记，请改用其他密码。</small>
+          <small v-else class="section-note">填写后仅此设备使用该密码，设备端须设置相同的注册密码。</small>
         </label>
         <GBMediaFields v-model:mode="form.stream_mode" v-model:version="form.gb_version" :busy="saving" />
+        <p v-if="addError" class="field-error full" role="alert">{{ addError }}</p>
         <div class="modal-foot full">
-          <button type="button" class="btn" @click="addOpen = false">取消</button>
-          <button class="btn btn-primary" :disabled="saving">
+          <button type="button" class="btn" :disabled="saving" @click="closeAdd">取消</button>
+          <button class="btn btn-primary" :disabled="saving || generating || form.password === '#'">
             <LoaderCircle v-if="saving" class="animate-spin" />{{ saving ? "正在保存…" : "保存设备" }}
           </button>
         </div>

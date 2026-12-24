@@ -5,6 +5,7 @@ import type { Component } from "vue";
 import { RouterLink, RouterView, useRoute, useRouter } from "vue-router";
 import {
   Activity,
+  Radio,
   Bell,
   Camera,
   ChevronDown,
@@ -93,6 +94,7 @@ const nav: { label: string; collapsible?: boolean; items: NavItem[] }[] = [
     label: "视频值守",
     items: [
       { name: "live", label: "实时监控", icon: Video },
+      { name: "active-streams", label: "正在推流", icon: Radio },
       { name: "events", label: "事件中心", icon: Siren, badge: true },
       { name: "recordings", label: "录像中心", icon: Film },
     ],

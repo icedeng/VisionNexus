@@ -55,14 +55,15 @@ func (m *WarpMediaServer) touch(lastUpdatedAt time.Time) {
 type NodeManager struct {
 	storer Storer
 
-	drivers      map[string]Driver
-	cacheServers conc.Map[string, *WarpMediaServer]
-	quit         chan struct{}
-	connectionMu sync.Mutex
-	managementMu sync.RWMutex
-	closeOnce    sync.Once
-	wg           sync.WaitGroup
-	serverPort   atomic.Int64
+	drivers       map[string]Driver
+	cacheServers  conc.Map[string, *WarpMediaServer]
+	idleDeadlines conc.Map[idleStreamKey, time.Time]
+	quit          chan struct{}
+	connectionMu  sync.Mutex
+	managementMu  sync.RWMutex
+	closeOnce     sync.Once
+	wg            sync.WaitGroup
+	serverPort    atomic.Int64
 }
 
 func NewNodeManager(storer Storer) *NodeManager {
@@ -104,7 +105,13 @@ func (n *NodeManager) tickCheck() {
 	inspect := func(_ string, state *WarpMediaServer) bool { n.checkMediaServer(state); return true }
 	for {
 		select {
-		case <-poll.C:
+		case now := <-poll.C:
+			n.idleDeadlines.Range(func(key idleStreamKey, deadline time.Time) bool {
+				if !deadline.After(now) {
+					n.idleDeadlines.CompareAndDelete(key, deadline)
+				}
+				return true
+			})
 			n.cacheServers.Range(inspect)
 		case <-n.quit:
 			return
@@ -490,7 +497,11 @@ func (n *NodeManager) StartRecord(server *MediaServer, in zlm.StartRecordRequest
 
 // StopRecord 停止录制指定流
 func (n *NodeManager) StopRecord(server *MediaServer, in zlm.StopRecordRequest) (*zlm.StopRecordResponse, error) {
-	return dispatchMedia(context.Background(), n, server, &in, Driver.StopRecord)
+	res, err := dispatchMedia(context.Background(), n, server, &in, Driver.StopRecord)
+	if err == nil && res != nil && res.Code == zlm.Success && res.Result && in.Type == 1 && (server.Type == "" || server.Type == ProtocolZLMediaKit) {
+		n.ObserveStreamIdle(server.ID, in.Vhost, in.App, in.Stream, true)
+	}
+	return res, err
 }
 
 // GetMediaList 批量获取所有在线流列表（含录制状态）

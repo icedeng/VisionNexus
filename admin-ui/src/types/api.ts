@@ -82,6 +82,7 @@ export interface DeviceHistoryRecord {
 
 export interface ApiChannel {
   id: string
+  transport_session_id?: string
   did?: string
   device_id?: string
   channel_id?: string
@@ -101,6 +102,16 @@ export interface ApiChannel {
   has_recording?: boolean
   ptz_capable?: boolean
   ptz_verified?: boolean
+}
+
+export interface ActiveStream extends ApiChannel {
+  type: string
+  gb_version_year?: string
+  device_name: string
+  media_server_id?: string
+  readers?: number
+  alive_seconds?: number
+  auto_stop_seconds?: number
 }
 
 export interface GBOperationOutput {

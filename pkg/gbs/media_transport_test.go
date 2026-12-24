@@ -38,7 +38,7 @@ func TestRegisterRTPMode(t *testing.T) {
 		mode                  int8
 	}{
 		{"2011", "1.0", "1.0", 0}, {"2014", "1.1", "1.1", 0},
-		{"2016", "2.0", "2.0", 1}, {"2022", "3.0", "3.0", 1},
+		{"2016", "2.0", "2.0", 0}, {"2022", "3.0", "3.0", 0},
 		{"no_header", "", "1.0", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -66,7 +66,7 @@ func TestRegisterRTPMode(t *testing.T) {
 			if tc.version != "3.0" {
 				return
 			}
-			register("", "3.0", 1)
+			register("", "3.0", 0)
 			register("1.0", "1.0", 0)
 			register("3.0", "3.0", 0)
 			if err := store.Update(t.Context(), &ipc.Device{}, func(d *ipc.Device) error {

@@ -17,6 +17,17 @@ import (
 )
 
 func mountTransportMedia(r gin.IRouter, g *gin.RouterGroup, svc *transport.Service, uc *Usecase) {
+	g.GET("/live-streams", func(c *gin.Context) {
+		c.Header("Cache-Control", "private, no-store")
+		c.JSON(200, gin.H{"items": svc.LiveStreams()})
+	})
+	g.POST("/live-streams/:session/stop", func(c *gin.Context) {
+		if !svc.StopLiveStream(c.Param("session")) {
+			c.JSON(409, gin.H{"msg": "部标推流会话已结束或发生变化，请刷新列表"})
+			return
+		}
+		c.Status(204)
+	})
 	terminals := g.Group("/terminals/:sim")
 	terminals.POST("/catalog", func(c *gin.Context) {
 		var in transport.MediaRange
@@ -33,10 +44,7 @@ func mountTransportMedia(r gin.IRouter, g *gin.RouterGroup, svc *transport.Servi
 		c.JSON(200, gin.H{"items": rows})
 	})
 	terminals.POST("/media", func(c *gin.Context) {
-		var in struct {
-			transport.MediaOptions
-			Record bool `json:"record"`
-		}
+		var in transport.MediaOptions
 		if c.ShouldBindJSON(&in) != nil || (in.Record && (in.Start != 0 || in.End != 0)) {
 			c.JSON(400, gin.H{"msg": "仅实时画面支持平台录像"})
 			return
@@ -59,7 +67,7 @@ func mountTransportMedia(r gin.IRouter, g *gin.RouterGroup, svc *transport.Servi
 			return ctl.Flush()
 		}
 		recorder := transportRecorder{core: uc.RecordingAPI.recordingCore, cid: fmt.Sprintf("jt-%s-%d", sim, in.Channel), seconds: min(max(uc.Conf.Server.Recording.SegmentSeconds, 60), 3600)}
-		err := svc.PlayMedia(ctx, sim, in.MediaOptions, nil, func(kind byte, data []byte) error {
+		err := svc.PlayMedia(ctx, sim, in, nil, func(kind byte, data []byte) error {
 			if kind == 1 && in.Record {
 				id, err := recorder.write(ctx, data)
 				if err != nil {

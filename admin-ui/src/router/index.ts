@@ -22,6 +22,7 @@ const router = createRouter({
         { path: '', redirect: '/overview' },
         { path: 'overview', name: 'overview', component: () => import('../views/OverviewView.vue'), meta: { title: '运行总览', group: '工作台' } },
         { path: 'live', name: 'live', component: () => import('../views/LiveView.vue'), meta: { title: '实时监控', group: '视频值守' } },
+        { path: 'active-streams', name: 'active-streams', component: () => import('../views/ActiveStreamsView.vue'), meta: { title: '正在推流', group: '视频值守' } },
         { path: 'events', name: 'events', component: () => import('../views/EventsView.vue'), meta: { title: '事件中心', group: '视频值守' } },
         { path: 'recordings', name: 'recordings', component: () => import('../views/RecordingsView.vue'), meta: { title: '录像中心', group: '视频值守' } },
         { path: 'devices', name: 'devices', component: () => import('../views/DevicesView.vue'), meta: { title: '国标设备', group: '资源管理' } },

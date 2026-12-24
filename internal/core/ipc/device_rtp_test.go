@@ -43,10 +43,10 @@ func TestGBDeviceRTPPersistence(t *testing.T) {
 		check(d, want)
 		return d
 	}
-	pending := add(`{"type":"GB28181","device_id":"34020000001110000001"}`, 1)
+	pending := add(`{"type":"GB28181","device_id":"34020000001110000001"}`, 0)
 	add(`{"type":"GB28181","device_id":"34020000001110000002","gb_version":"3.0","stream_mode":0}`, 0)
 	add(`{"type":"GB28181","device_id":"34020000001110000003","gb_version":"1.1","stream_mode":2}`, 0)
-	add(`{"type":"GB28181","device_id":"34020000001110000004","gb_version":"2016"}`, 1)
+	add(`{"type":"GB28181","device_id":"34020000001110000004","gb_version":"2016"}`, 0)
 	edit := func(body string, want int8) {
 		t.Helper()
 		var in ipc.EditDeviceInput
@@ -57,6 +57,7 @@ func TestGBDeviceRTPPersistence(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		pending = d
 		check(d, want)
 	}
 	edit(`{"gb_version":"1.0"}`, 0)

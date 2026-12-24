@@ -24,7 +24,7 @@ function draft(device: ApiDevice) {
     password: '',
     ip: device.ip || '',
     port: device.port || 0,
-    stream_mode: device.stream_mode ?? 1,
+    stream_mode: device.stream_mode ?? (isGb.value ? 0 : 1),
     gb_version: gbVersion(device.ext?.gb_manual_version) as string,
     gb_disabled_capabilities: [...(device.ext?.gb_disabled_capabilities || [])],
   }

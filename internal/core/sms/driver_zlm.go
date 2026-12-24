@@ -136,7 +136,9 @@ func (d *ZLMDriver) serverSettings(ms *MediaServer, webhookURL string) zlm.SetSe
 
 		GeneralMediaServerID: new(ms.ID),
 		HookEnable:           new("1"),
-		HookOnFlowReport:     new(""),
+		// 短时播放也需要离开事件，用于估算无人观看倒计时。
+		GeneralFlowThreshold: new("0"),
+		HookOnFlowReport:     new(hookURL("/on_flow_report")),
 
 		ProtocolEnableTs:      new("0"),
 		ProtocolEnableFmp4:    new("0"),

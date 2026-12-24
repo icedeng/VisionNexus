@@ -327,6 +327,7 @@ func registerGB28181(g gin.IRouter, api IPCAPI, handler ...gin.HandlerFunc) {
 		group.DELETE("/:session_id", web.WrapH(api.cancelDirectTCPDownload))
 	}
 	g.GET("/gb28181/metrics", append(handler, web.WrapH(api.gbMetrics))...)
+	g.GET("/gb28181/available-device-id", append(handler, web.WrapH(api.availableGBDeviceID))...)
 	g.GET("/gb28181/cascade/status", append(handler, web.WrapH(api.gbCascadeStatus))...)
 	{
 		group := g.Group("/gb28181/annex-g", handler...)
@@ -362,6 +363,7 @@ func registerGB28181(g gin.IRouter, api IPCAPI, handler ...gin.HandlerFunc) {
 	// 统一的通道管理 API（支持所有协议）
 	{
 		group := g.Group("/channels", handler...)
+		group.GET("/active-streams", web.WrapH(api.activeStreams))
 		group.GET("", web.WrapH(api.findChannel))                             // 通道列表（所有协议）
 		group.POST("", web.WrapH(api.addChannel))                             // 添加通道（RTMP/RTSP）
 		group.PUT("/:id", web.WrapH(api.editChannel))                         // 修改通道（所有协议）
@@ -1606,25 +1608,30 @@ func (a IPCAPI) stopPlay(c *gin.Context, _ *struct{}) (gin.H, error) {
 
 		if err := protocol.StopPlay(ctx, device, ch); err != nil {
 			log.ErrorContext(ctx, "停止播放：GB28181 StopPlay 失败", "err", err)
+			return nil, reason.ErrServer.WithMsg("国标停流失败，请核对设备连接和媒体状态")
 		}
 	} else {
 		// ONVIF/RTSP/RTMP 统一通过 ZLM close_streams 关闭
-		svr, err := a.uc.SMSAPI.smsCore.GetMediaServer(ctx, channelMediaServerID(ch))
+		key, ok := liveChannelStream(ch)
+		if !ok {
+			return nil, reason.ErrBadRequest.WithMsg("无法确定通道的直播流，已取消停流")
+		}
+		svr, err := a.uc.SMSAPI.smsCore.GetMediaServer(ctx, key.node)
 		if err != nil {
 			log.WarnContext(ctx, "停止播放：获取流媒体服务器失败", "err", err)
-			return gin.H{"msg": "ok"}, nil
+			return nil, reason.ErrServer.WithMsg("无法获取媒体节点，停流失败")
 		}
 
-		request := zlm.CloseStreamsRequest{Force: true, Stream: ch.GetStream(), App: ch.GetApp()}
+		request := zlm.CloseStreamsRequest{Force: true, Vhost: recording.DefaultVhost, Stream: key.stream, App: key.app}
 		result, closeErr := a.uc.SMSAPI.smsCore.CloseStreams(svr, request)
-		if closeErr != nil {
+		if closeErr != nil || result == nil || result.Code != zlm.Success || (result.CountHit > 0 && result.CountClosed == 0) {
 			log.ErrorContext(ctx, "停止播放：CloseStreams 失败", "err", closeErr)
-		} else {
-			log.InfoContext(ctx, "停止播放：CloseStreams 完成", "count_hit", result.CountHit, "count_closed", result.CountClosed)
+			return nil, reason.ErrServer.WithMsg("媒体节点未能关闭直播流，请刷新后重试")
 		}
+		log.InfoContext(ctx, "停止播放：CloseStreams 完成", "count_hit", result.CountHit, "count_closed", result.CountClosed)
 
 		// 更新播放状态
-		if err := a.ipc.UpdateStreamPlaying(ctx, ch, ch.GetStream(), false); err != nil {
+		if err := a.ipc.UpdateStreamPlaying(ctx, ch, key.stream, false); err != nil {
 			log.WarnContext(ctx, "停止播放：更新播放状态失败", "err", err)
 		}
 	}

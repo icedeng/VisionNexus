@@ -2,7 +2,7 @@
 import { recordingLabel } from "../utils/recordings";
 import { syncRecording } from "../services/recordingStatus";
 import { canPreview, channelStatus } from "../utils/channelAccess";
-import { sightCoreChannel } from "../features/sightcore/navigation";
+import { sightCoreChannel, useSightCoreEnabled } from "../features/sightcore/navigation";
 import ListPagination from "../components/ListPagination.vue";
 import { DEFAULT_PAGE_SIZE } from "../utils/pagination";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
@@ -40,6 +40,7 @@ import { terminalChannels, useTerminalDirectory } from "../services/transport";
 import StreamPlayer from "../components/StreamPlayer.vue";
 
 const ui = useUiStore();
+const sightCoreEnabled = useSightCoreEnabled();
 const route = useRoute();
 const router = useRouter();
 const selected = ref("");
@@ -895,7 +896,7 @@ onBeforeUnmount(() => {
             ><span class="switch"
               ><input v-model="muted" type="checkbox" /><span
                 class="slider" /></span></label>
-          <div class="toggle-row">
+          <div v-if="sightCoreEnabled" class="toggle-row">
             <span><strong>AI 分析</strong><small class="text-slate-500">SightCore 任务与区域</small></span>
             <RouterLink v-if="selectedChannel" class="btn btn-sm" :to="sightCoreChannel(selectedChannel.id)">管理分析</RouterLink>
             <span v-else class="text-slate-500">请先选择通道</span>
