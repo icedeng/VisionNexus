@@ -13,6 +13,7 @@ import (
 	"github.com/icedeng/VisionNexus/extensions/accessgateway/gateway/internal/config"
 	"github.com/icedeng/VisionNexus/extensions/accessgateway/gateway/internal/lease"
 	"github.com/icedeng/VisionNexus/extensions/accessgateway/gateway/internal/state"
+	"github.com/icedeng/VisionNexus/extensions/accessgateway/localstatus"
 	"github.com/icedeng/VisionNexus/extensions/accessgateway/protocol"
 	"github.com/icedeng/VisionNexus/extensions/accessgateway/transport"
 )
@@ -36,6 +37,23 @@ func testController(t *testing.T) *Controller {
 	t.Cleanup(func() { v.Close(); s.Close() })
 	return v
 }
+func TestLocalStatusUsesAppliedPortsWithoutOwner(t *testing.T) {
+	c := testController(t)
+	c.config.LocalStatusDir = t.TempDir()
+	c.config.Listen = ":8443"
+	c.config.TaskListen = ":9443"
+	c.effective.MediaPortEnd = 30099
+	c.revision = "2"
+	if err := c.writeLocalStatus(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	s, err := localstatus.Read(c.config.LocalStatusDir)
+	if err != nil || s.OwnerConnected || s.PlatformID != "a" || s.GatewayID != "b1" ||
+		s.ConfigRevision != "2" || s.MediaPortEnd != 30099 || s.WSSPort != 8443 || s.TaskPort != 9443 {
+		t.Fatalf("unexpected gateway status: %+v, %v", s, err)
+	}
+}
+
 func TestConfigPrepareApplyAndIdempotency(t *testing.T) {
 	c := testController(t)
 	next := c.effective

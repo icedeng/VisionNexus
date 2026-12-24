@@ -3,6 +3,8 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -10,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/icedeng/VisionNexus/internal/conf"
 )
 
@@ -530,5 +533,93 @@ func TestSIPRestartRequiredFields(t *testing.T) {
 	}}
 	if fields := sipRestartRequiredFields(current, hot); len(fields) != 0 {
 		t.Fatalf("hot-reloadable changes require restart: %v", fields)
+	}
+}
+
+func TestCascadeConfigIsolatesChangesAndCredentials(t *testing.T) {
+	cfg := conf.DefaultConfig()
+	cfg.ConfigPath = filepath.Join(t.TempDir(), "config.toml")
+	cfg.Sip.Password = "global-private"
+	cfg.Sip.Upstreams = []conf.SIPUpstream{{Name: "first", Password: "peer-private", SignalDigestSeed: " note-private ", Host: "192.0.2.1"}, {Name: "second", Password: "second-private"}}
+	runtimeConfig := cfg.Sip
+	a := ConfigAPI{conf: &cfg, sipMu: new(sync.RWMutex), sipConfig: &runtimeConfig}
+	view, err := a.getCascadeConfig(nil, nil)
+	if err != nil || len(view.Items) != 2 || !view.Items[0].Secrets.PasswordConfigured || !view.Items[0].Secrets.SignalDigestSeedConfigured {
+		t.Fatal("读取停用档案失败", err)
+	}
+	data, err := json.Marshal(view)
+	if err != nil || strings.Contains(string(data), "private") {
+		t.Fatal("返回值包含明文凭据", err)
+	}
+	first := view.Items[0].Platform
+	first.Name, first.Host = "renamed", "192.0.2.2"
+	edit := &cascadeConfigInput{Action: "update", Revision: view.Items[0].Revision, Platform: &first}
+	view, err = a.updateCascadeConfig(nil, edit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = a.updateCascadeConfig(nil, edit); err == nil {
+		t.Fatal("应拒绝旧版本")
+	}
+	if cfg.Sip.Password != "global-private" || cfg.Sip.Upstreams[0].Password != "peer-private" || runtimeConfig.Upstreams[0].SignalDigestSeed != " note-private " || cfg.Sip.Upstreams[1].Password != "second-private" {
+		t.Fatal("修改级联影响了其他配置或丢失了凭据")
+	}
+	edit.Revision, edit.ClearSignalDigestSeed = view.Items[0].Revision, true
+	view, err = a.updateCascadeConfig(nil, edit)
+	if err != nil || runtimeConfig.Upstreams[0].SignalDigestSeed != "" || runtimeConfig.Upstreams[0].Password != "peer-private" {
+		t.Fatal("应仅清除独立摘要密钥", err)
+	}
+	var sip updateSIPInput
+	if err = json.Unmarshal([]byte(`{"password":"changed-global"}`), &sip); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = a.updateSIP(nil, &sip); err != nil || cfg.Sip.Upstreams[0].Name != "renamed" {
+		t.Fatal("SIP 保存覆盖了平台", err)
+	}
+	if _, err = a.updateCascadeConfig(nil, &cascadeConfigInput{Action: "delete", Revision: view.Items[0].Revision}); err != nil {
+		t.Fatal(err)
+	}
+	var persisted conf.Bootstrap
+	if err = conf.SetupConfig(&persisted, cfg.ConfigPath); err != nil || persisted.Sip.Password != "changed-global" || len(persisted.Sip.Upstreams) != 1 || persisted.Sip.Upstreams[0].Password != "second-private" {
+		t.Fatal("删除影响了其他平台或 SIP 设置", err)
+	}
+}
+
+func TestCascadeConfigHTTP(t *testing.T) {
+	cfg := conf.DefaultConfig()
+	cfg.ConfigPath = filepath.Join(t.TempDir(), "config.toml")
+	router := gin.New()
+	registerConfig(router, ConfigAPI{conf: &cfg, sipMu: new(sync.RWMutex)})
+	request := func(body string) cascadeConfigOutput {
+		t.Helper()
+		method := http.MethodPut
+		if body == "" {
+			method = http.MethodGet
+		}
+		req := httptest.NewRequest(method, "/configs/info/cascade", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		var view cascadeConfigOutput
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &view) != nil || view.Items == nil || strings.Contains(w.Body.String(), "peer-private") {
+			t.Fatalf("级联接口响应异常，HTTP %d", w.Code)
+		}
+		return view
+	}
+	if len(request("").Items) != 0 {
+		t.Fatal("初始列表应为空")
+	}
+	view := request(`{"action":"create","platform":{"name":"peer","server_id":"34020000002000000001","host":"192.0.2.30","password":"peer-private","keepalive_interval":90000000000,"shared_channels":["34020000001320000001"]}}`)
+	for _, action := range []string{"enable", "disable", "delete"} {
+		if len(view.Items) != 1 || view.Items[0].Platform.KeepaliveInterval != conf.Duration(90*time.Second) || len(view.Items[0].Platform.SharedChannels) != 1 || cfg.Sip.Upstreams[0].Password != "peer-private" {
+			t.Fatal("平台参数未保留")
+		}
+		view = request(`{"action":"` + action + `","revision":"` + view.Items[0].Revision + `"}`)
+		if action != "delete" && view.Items[0].Platform.Enabled != (action == "enable") {
+			t.Fatal("启停状态未更新")
+		}
+	}
+	if len(request("").Items) != 0 {
+		t.Fatal("最后一个平台没有删除")
 	}
 }

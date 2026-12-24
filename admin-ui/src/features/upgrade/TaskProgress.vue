@@ -2,18 +2,18 @@
 import { computed } from 'vue'
 import { CheckCircle2, Circle, CircleAlert, Clock3, LoaderCircle } from '@lucide/vue'
 import CopyIdentifier from '../../components/CopyIdentifier.vue'
-import { active, needsRecovery, phaseStyle, phaseText, sourceText, stamp, steps } from './presentation'
+import { active, failedStep, needsRecovery, phaseStyle, phaseText, sourceText, stamp, steps } from './presentation'
 import type { Task } from './types'
 
 const props = defineProps<{ task: Task; detail?: boolean }>()
 const events = computed(() => {
   const task = props.task
   const rows = (task.events || []).map((event, index, list) => ({
-    ...event, next: list[index + 1]?.time, pending: false,
+    ...event, next: list[index + 1]?.time, pending: false, failed: failedStep(event.phase, list[index + 1]?.phase),
   }))
   if (!props.detail && active(task) && task.phase !== 'rolling_back') {
     for (const phase of steps.slice(steps.indexOf(task.phase) + 1)) {
-      rows.push({ phase, message: '等待执行', pending: true, time: '', next: '' })
+      rows.push({ phase, message: '等待执行', pending: true, failed: false, time: '', next: '' })
     }
   }
   return rows
@@ -32,10 +32,10 @@ const events = computed(() => {
     <ol v-if="events.length">
       <li v-for="(event, i) in events" :key="i" :class="{ pending: event.pending }">
         <Circle v-if="event.pending" aria-hidden="true" />
-        <CircleAlert v-else-if="['failed','rollback_failed','manual_recovery','rolling_back'].includes(event.phase)" class="alert" aria-hidden="true" />
+        <CircleAlert v-else-if="event.failed || ['failed','rollback_failed','manual_recovery','rolling_back'].includes(event.phase)" class="alert" aria-hidden="true" />
         <LoaderCircle v-else-if="!event.next && active(task)" class="animate-spin" aria-hidden="true" />
         <CheckCircle2 v-else aria-hidden="true" />
-        <strong>{{ phaseText[event.phase] || event.phase }}</strong>
+        <strong :class="{ alert: event.failed }">{{ phaseText[event.phase] || event.phase }}{{ event.failed ? '失败' : '' }}</strong>
         <div>{{ event.message }}
           <p v-if="event.time" class="card-sub">{{ stamp(event.time) }}<template v-if="detail && event.next"> 至 {{ stamp(event.next) }}</template></p>
         </div>

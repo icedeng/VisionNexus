@@ -60,6 +60,8 @@ func registerConfig(g gin.IRouter, api ConfigAPI, handler ...gin.HandlerFunc) {
 	info := g.Group("/configs/info", handler...)
 	info.GET("", web.WrapH(api.getConfigInfo))
 	info.PUT("/sip", web.WrapH(api.updateSIP))
+	info.GET("/cascade", web.WrapH(api.getCascadeConfig))
+	info.PUT("/cascade", web.WrapH(api.updateCascadeConfig))
 	info.PUT("/media", web.WrapH(api.updateMedia))
 	info.PUT("/snapshot", web.WrapH(api.updateSnapshotConfig))
 	info.GET("/snapshot", web.WrapH(api.getSnapshotConfig))
@@ -184,10 +186,7 @@ func (a ConfigAPI) getConfigInfo(c *gin.Context, _ *struct{}) (*getConfigInfoOut
 		a.sipMu.RLock()
 		defer a.sipMu.RUnlock()
 	}
-	cfg := a.conf.Sip
-	if a.sipConfig != nil {
-		cfg = *a.sipConfig
-	}
+	cfg := a.currentSIP()
 	redacted, secretStatus := redactSIPPeerSecrets(cfg)
 	return &getConfigInfoOutput{
 		Snapshot:   snapshotSettings(a.conf.Media),
@@ -253,14 +252,23 @@ func (a ConfigAPI) updateSIP(_ *gin.Context, in *updateSIPInput) (gin.H, error) 
 		a.sipMu.Lock()
 		defer a.sipMu.Unlock()
 	}
-	current := a.conf.Sip
-	if a.sipConfig != nil {
-		current = *a.sipConfig
-	}
+	current := a.currentSIP()
 	next := mergeSIPUpdate(current, in)
 	if in.patch != nil && reflect.DeepEqual(current, next) {
 		return gin.H{"msg": "ok"}, nil
 	}
+	return a.saveSIPLocked(current, next, false)
+}
+
+func (a ConfigAPI) currentSIP() conf.SIP {
+	if a.sipConfig != nil {
+		return *a.sipConfig
+	}
+	return a.conf.Sip
+}
+
+// 保存前由调用方持有 sipMu，确保校验、落盘和运行时切换使用同一份配置。
+func (a ConfigAPI) saveSIPLocked(current, next conf.SIP, cascadeOnly bool) (gin.H, error) {
 	if err := conf.ValidateSIPConfig(next); err != nil {
 		return nil, reason.ErrBadRequest.WithMsg(err.Error())
 	}
@@ -282,12 +290,19 @@ func (a ConfigAPI) updateSIP(_ *gin.Context, in *updateSIPInput) (gin.H, error) 
 	var applyRuntime func(conf.SIP) error
 	if a.uc != nil && a.uc.SipServer != nil {
 		applyRuntime = a.uc.SipServer.ApplyConfig
+		if cascadeOnly {
+			applyRuntime = a.uc.SipServer.ApplyCascadeConfig
+		}
 	}
 	if err := applySIPRuntimeWithRollback(a.conf, current, next, applyRuntime); err != nil {
 		return nil, reason.ErrServer.WithMsg(err.Error())
 	}
 	if a.sipConfig != nil {
 		*a.sipConfig = next
+	}
+	if cascadeOnly {
+		a.conf.Sip.Upstreams = slices.Clone(next.Upstreams)
+		return gin.H{"msg": "ok"}, nil
 	}
 	applyHotSIPConfig(&a.conf.Sip, next)
 	if a.uc != nil && a.uc.GB28181API.ipc.DeviceHistory() != nil {
@@ -437,7 +452,9 @@ func mergeSIPUpdate(current conf.SIP, in *updateSIPInput) conf.SIP {
 	} else {
 		next.Upstreams = append([]conf.SIPUpstream(nil), (*in.Upstreams)...)
 	}
-	mergeUpstreamSecrets(current.Upstreams, next.Upstreams, in.SecretClears)
+	if in.Upstreams != nil || len(in.SecretClears.UpstreamPasswords) > 0 || len(in.SecretClears.UpstreamSignalDigestSeeds) > 0 {
+		mergeUpstreamSecrets(current.Upstreams, next.Upstreams, in.SecretClears)
+	}
 	if in.AlarmReceivers == nil {
 		next.AlarmReceivers = cloneSIPAlarmReceivers(current.AlarmReceivers)
 	} else {

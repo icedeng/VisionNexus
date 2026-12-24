@@ -35,9 +35,17 @@ func splitFirstPort(value string) (string, string, bool) {
 var _ Driver = (*ZLMDriver)(nil)
 
 type ZLMDriver struct {
+	preserveFlow           bool
 	legacy                 atomic.Pointer[conf.LegacyAPI]
 	engine                 zlm.Engine
 	noneReaderDelaySeconds atomic.Int64
+}
+
+// 在节点首次连接前设置。旧代理只接受原始配置摘要，保留已有流量回调和阈值。
+func (n *NodeManager) PreserveZLMFlow() {
+	if d, ok := n.drivers[ProtocolZLMediaKit].(*ZLMDriver); ok {
+		d.preserveFlow = true
+	}
 }
 
 func (d *ZLMDriver) noneReaderDelay() int {
@@ -189,6 +197,9 @@ func (d *ZLMDriver) serverSettings(ms *MediaServer, webhookURL string) zlm.SetSe
 	}
 	if rtcPort != "" {
 		req.RtcPort, req.RtcTCPPort = &rtcPort, &rtcPort
+	}
+	if d.preserveFlow && ms.ID == DefaultMediaServerID {
+		req.GeneralFlowThreshold, req.HookOnFlowReport = nil, nil
 	}
 	return req
 }

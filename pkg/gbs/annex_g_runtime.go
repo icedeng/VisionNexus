@@ -711,7 +711,7 @@ func annexGTLSClientConfig(configured conf.SIPAnnexGSystem, host string) (*tls.C
 			return nil, fmt.Errorf("validate Annex G TLS CRL: %w", err)
 		}
 		config.VerifyConnection = func(state tls.ConnectionState) error {
-			if err := checkAnnexGTLSCertificateChainRevocation(state, lists, authorities, time.Now()); err != nil {
+			if err := checkTLSCertificateChainRevocation(state, lists, authorities, time.Now()); err != nil {
 				return fmt.Errorf("verify Annex G TLS certificate revocation: %w", err)
 			}
 			return nil
@@ -727,9 +727,9 @@ func annexGTLSClientConfig(configured conf.SIPAnnexGSystem, host string) (*tls.C
 	return config, nil
 }
 
-func checkAnnexGTLSCertificateChainRevocation(state tls.ConnectionState, lists []*x509.RevocationList, authorities []*x509.Certificate, now time.Time) error {
+func checkTLSCertificateChainRevocation(state tls.ConnectionState, lists []*x509.RevocationList, authorities []*x509.Certificate, now time.Time) error {
 	if len(state.PeerCertificates) == 0 {
-		return errors.New("Annex G TLS peer certificate is unavailable")
+		return errors.New("TLS peer certificate is unavailable")
 	}
 	// 直接调用 VerifyConnection 的兼容入口没有 VerifiedChains，仍至少校验叶证书。
 	if len(state.VerifiedChains) == 0 {
@@ -773,7 +773,7 @@ func checkAnnexGTLSCertificateChainRevocation(state tls.ConnectionState, lists [
 		}
 	}
 	if len(chainErrors) == 0 {
-		return errors.New("Annex G TLS verified certificate chain is unavailable")
+		return errors.New("TLS verified certificate chain is unavailable")
 	}
 	return errors.Join(chainErrors...)
 }

@@ -59,6 +59,9 @@ const router = createRouter({
 router.beforeEach((to) => {
   const authenticated = Boolean(localStorage.getItem('visionnexus-token'))
   if (!to.meta.public && !authenticated) return { name: 'login', query: { redirect: to.fullPath } }
+  if (to.name === 'sip-settings' && to.hash === '#upstreams') {
+    return { name: 'gb28181-cascade', query: to.query, replace: true }
+  }
   if (to.name === 'login' && authenticated) return { name: 'overview' }
   return true
 })

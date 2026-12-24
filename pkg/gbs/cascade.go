@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -95,6 +96,13 @@ func (p cascadePlatform) contactPort(transport string) int {
 		return p.localTLSPort
 	}
 	return p.localPort
+}
+
+func upstreamName(in conf.SIPUpstream) string {
+	if name := strings.TrimSpace(in.Name); name != "" {
+		return name
+	}
+	return strings.TrimSpace(in.ServerID)
 }
 
 func normalizeCascadePlatform(in conf.SIPUpstream, local conf.SIP, fallbackHost string) (cascadePlatform, error) {
@@ -298,10 +306,7 @@ func normalizeCascadePlatform(in conf.SIPUpstream, local conf.SIP, fallbackHost 
 		}
 		mediaAllowedCIDRs = append(mediaAllowedCIDRs, network)
 	}
-	name := strings.TrimSpace(in.Name)
-	if name == "" {
-		name = serverID
-	}
+	name := upstreamName(in)
 	return cascadePlatform{
 		name: name, serverID: serverID, remoteDomain: remoteDomain, remote: remote, transport: transport,
 		gatewayID: strings.TrimSpace(in.AccessGatewayID), subjectID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("visionnexus:upstream:"+strings.TrimSpace(in.Name))).String(),
@@ -334,6 +339,25 @@ func cascadeTLSClientConfig(in conf.SIPUpstream, host string) (*tls.Config, erro
 			return nil, fmt.Errorf("upstream TLS CA does not contain a valid certificate")
 		}
 		config.RootCAs = roots
+	}
+	if crlFile := strings.TrimSpace(in.TLSCRL); crlFile != "" {
+		if config.RootCAs == nil {
+			return nil, fmt.Errorf("配置上级 TLS CRL 时必须同时配置 TLS CA")
+		}
+		authorities, err := loadX509Certificates(strings.TrimSpace(in.TLSCA))
+		if err != nil {
+			return nil, fmt.Errorf("load upstream TLS CA: %w", err)
+		}
+		lists, err := loadX509RevocationLists(crlFile)
+		if err != nil {
+			return nil, fmt.Errorf("load upstream TLS CRL: %w", err)
+		}
+		if err := validateX509RevocationLists(lists, authorities, time.Now()); err != nil {
+			return nil, fmt.Errorf("validate upstream TLS CRL: %w", err)
+		}
+		config.VerifyConnection = func(state tls.ConnectionState) error {
+			return checkTLSCertificateChainRevocation(state, lists, authorities, time.Now())
+		}
 	}
 	if certFile != "" {
 		certificate, err := tls.LoadX509KeyPair(certFile, keyFile)
@@ -2021,6 +2045,11 @@ func normalizeCascadePlatforms(local conf.SIP, configs []conf.SIPUpstream, fallb
 }
 
 func (m *CascadeManager) Apply(local conf.SIP, configs []conf.SIPUpstream) error {
+	return m.apply(local, configs, nil)
+}
+
+// 仅在独立编辑级联时复用未变更的连接。全局 SIP 重载仍需重新应用本地身份等参数。
+func (m *CascadeManager) apply(local conf.SIP, configs []conf.SIPUpstream, previousConfig *conf.SIP) error {
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
 	if m.closed {
@@ -2036,14 +2065,33 @@ func (m *CascadeManager) Apply(local conf.SIP, configs []conf.SIPUpstream) error
 		return err
 	}
 
+	unchanged := make(map[string]bool)
+	if previousConfig != nil {
+		previousByName := make(map[string]conf.SIPUpstream)
+		for _, item := range previousConfig.Upstreams {
+			if item.Enabled {
+				previousByName[upstreamName(item)] = item
+			}
+		}
+		for _, item := range configs {
+			if item.Enabled {
+				name := upstreamName(item)
+				unchanged[name] = reflect.DeepEqual(previousByName[name], item)
+			}
+		}
+	}
 	m.mu.Lock()
 	previous := m.items
 	m.items = make(map[string]*cascadeWorker, len(platforms))
+	current := make([]*cascadeWorker, 0, len(platforms))
 	for _, platform := range platforms {
-		m.items[platform.name] = newCascadeWorker(m.server, platform)
-	}
-	current := make([]*cascadeWorker, 0, len(m.items))
-	for _, worker := range m.items {
+		if worker := previous[platform.name]; worker != nil && unchanged[platform.name] {
+			m.items[platform.name] = worker
+			delete(previous, platform.name)
+			continue
+		}
+		worker := newCascadeWorker(m.server, platform)
+		m.items[platform.name] = worker
 		current = append(current, worker)
 	}
 	m.mu.Unlock()

@@ -520,7 +520,7 @@ export interface SipAlarmReceiver {
 }
 
 export interface SipUpstream {
- access_gateway_id?: string
+  access_gateway_id?: string
   name: string
   enabled: boolean
   server_id: string
@@ -566,12 +566,32 @@ export interface SipUpstream {
   }
   version: "1.0" | "1.1" | "2.0" | "3.0"
   expires: number
-  keepalive_interval: number
+  keepalive_interval: number | string
   alarm_dispatch_enabled?: boolean
   shared_channels?: string[]
   channel_id_map?: Record<string, string>
   media_allowed_cidrs?: string[]
 }
+
+export interface CascadeConfigItem {
+  platform: SipUpstream
+  secrets: SipPeerSecretStatus
+  revision: string
+}
+
+export interface CascadeConfig {
+  items: CascadeConfigItem[]
+  local_id: string
+  local_domain: string
+  local_host: string
+  port: number
+  tls_port: number
+  enable_tls: boolean
+}
+
+export type CascadeChange =
+  | { action: 'enable' | 'disable' | 'delete'; revision: string }
+  | { action: 'create' | 'update'; revision?: string; platform: SipUpstream; clear_password: boolean; clear_signal_digest_seed: boolean }
 
 export interface CascadePlatformStatus {
   subject_id?: string

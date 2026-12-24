@@ -4,14 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
+	"net"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/icedeng/VisionNexus/extensions/accessgateway/gateway/internal/lease"
 	"github.com/icedeng/VisionNexus/extensions/accessgateway/gateway/internal/state"
+	"github.com/icedeng/VisionNexus/extensions/accessgateway/localstatus"
 	"github.com/icedeng/VisionNexus/extensions/accessgateway/protocol"
 	"github.com/icedeng/VisionNexus/extensions/accessgateway/transport"
 )
@@ -282,17 +286,47 @@ func (c *Controller) apply(request protocol.ConfigApply) (protocol.ConfigResult,
 	c.Transfers.Configure(next, request.DesiredRevision)
 	return protocol.ConfigResult{AppliedRevision: c.revision, ConfigSHA256: c.configHash, Applied: true}, nil
 }
+func listenerPort(address string) int {
+	_, raw, _ := net.SplitHostPort(address)
+	port, _ := strconv.Atoi(raw)
+	return port
+}
+
+func (c *Controller) writeLocalStatus(now time.Time) error {
+	c.mu.Lock()
+	effective := c.effective
+	s := localstatus.Snapshot{
+		GatewayID: c.config.GatewayID, PlatformID: c.config.Platform.ID, Build: protocol.GatewayBuild,
+		SampledAt: now.UTC(), OwnerConnected: c.peer != nil && c.ready, Draining: c.draining, ConfigRevision: c.revision,
+		PublicIP: effective.PublicIP, SIPPort: effective.SIPPort, WSSPort: listenerPort(c.config.Listen),
+		TaskPort: listenerPort(c.config.TaskListen), MediaPortStart: effective.MediaPortStart,
+		MediaPortEnd: effective.MediaPortEnd,
+	}
+	c.mu.Unlock()
+	s.PortUsed = c.Ports.Used()
+	s.CooldownMS = c.Ports.CooldownMS()
+	return localstatus.Write(c.config.LocalStatusDir, s)
+}
+
 func (c *Controller) observe() {
 	defer c.wg.Done()
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	process := processSampler{}
+	statusFailed := false
 	_, _ = process.sample(time.Now())
 	for {
 		select {
 		case <-c.ctx.Done():
 			return
 		case now := <-ticker.C:
+			if c.config.LocalStatusDir != "" {
+				err := c.writeLocalStatus(now)
+				if err != nil && !statusFailed {
+					slog.Warn("本机公网网关摘要写入失败，请检查共享目录权限", "error", err)
+				}
+				statusFailed = err != nil
+			}
 			c.mu.Lock()
 			revision := c.revision
 			effective := c.effective

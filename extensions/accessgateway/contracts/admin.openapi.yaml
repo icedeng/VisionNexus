@@ -11,6 +11,44 @@
   -
     "adminBearer": []
 "paths":
+  "/admin/access-gateway/status":
+    get:
+      summary: 查看本平台接入管理状态和同机公网网关运行摘要
+      operationId: accessGatewayStatus
+      description: 仅管理员可读。接入管理关闭时仍可查看同机网关，超过 15 秒的摘要仅供核对。跳转地址来自本站配置。
+      responses:
+        "200":
+          description: 本平台模块状态与可选的本机服务摘要
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [enabled, local_state]
+                properties:
+                  enabled: {type: boolean}
+                  platform_id: {type: string}
+                  local_state: {type: string, enum: [unconfigured, unavailable, current, stale]}
+                  console_url: {type: string, format: uri}
+                  local:
+                    type: object
+                    properties:
+                      gateway_id: {type: string}
+                      platform_id: {type: string}
+                      build: {type: string}
+                      sampled_at: {type: string, format: date-time}
+                      owner_connected: {type: boolean}
+                      draining: {type: boolean}
+                      config_revision: {type: string}
+                      public_ip: {type: string}
+                      sip_port: {type: integer}
+                      wss_port: {type: integer}
+                      task_port: {type: integer, description: 0 表示未启用}
+                      media_port_start: {type: integer}
+                      media_port_end: {type: integer}
+                      port_used: {type: integer}
+                      cooldown_ms: {type: integer}
+        "401":
+          description: 需要有效的平台管理员身份
   "/access_gateways/{id}/release-reports":
     "post":
       "summary": "记录组件发布结果"

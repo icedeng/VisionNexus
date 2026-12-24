@@ -17,6 +17,15 @@ function load(name, dependencies, sessionStorage) {
 }
 
 const presentation = load('presentation', { '../../utils/format': {} })
+test('健康检查后的回退或人工恢复标记原步骤失败，进行中和成功任务不误报', () => {
+  for (const next of ['rolling_back', 'manual_recovery', 'rollback_failed', 'failed']) {
+    assert.equal(presentation.failedStep('checking', next), true)
+  }
+  assert.equal(presentation.failedStep('checking', 'succeeded'), false)
+  assert.equal(presentation.failedStep('checking'), false)
+  assert.equal(presentation.failedStep('installing', 'checking'), false)
+  assert.equal(presentation.failedStep('manual_recovery', 'resolved'), false)
+})
 const target = { version: 'v1.0.1-beta.3', build: 'r2', mode: 'standalone', os: 'linux', architecture: 'amd64', agent_state: 'ready' }
 const task = { id: 'one', phase: 'succeeded', version: target.version, build: target.build }
 

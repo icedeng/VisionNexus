@@ -1,4 +1,16 @@
 export type Decimal = string
+export interface GatewayStatus {
+  enabled: boolean
+  platform_id?: string
+  local_state: 'unconfigured' | 'unavailable' | 'current' | 'stale'
+  console_url?: string
+  local?: {
+    gateway_id: string; platform_id: string; build: string; sampled_at: string
+    owner_connected: boolean; draining: boolean; config_revision: Decimal
+    public_ip: string; sip_port: number; wss_port: number; task_port: number
+    media_port_start: number; media_port_end: number; port_used: number; cooldown_ms: number
+  }
+}
 export interface Subject { type: 'device' | 'platform'; id: string; binding_revision: Decimal }
 export interface Page<T> { items: T[]; total: number; page: number; size: number; sampled_at: string; stale: boolean }
 export interface DesiredConfig {

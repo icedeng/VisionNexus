@@ -390,12 +390,12 @@ func (a *Agent) verifyHealth(ctx context.Context, t *Task, old bool) error {
 		return errors.New("运行镜像或版本目录与预期不一致")
 	case after.Schema != t.Schema || after.Database != t.Before.Database:
 		return errors.New("部署的数据库类型或结构与预期不一致")
-	case after.Config != t.Before.Config || after.Env != env:
-		return errors.New("配置或环境文件与预期不一致")
+	case after.Env != env:
+		return errors.New("环境文件 .env 与预期不一致")
 	case after.Dependencies != t.Before.Dependencies:
 		return errors.New("依赖服务与升级前不一致")
 	}
-	return nil
+	return a.checkConfig(t, after.Config, old)
 }
 func (a *Agent) restore(t *Task, message string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)

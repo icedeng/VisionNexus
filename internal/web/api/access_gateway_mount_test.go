@@ -1,14 +1,18 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	aghost "github.com/icedeng/VisionNexus/extensions/accessgateway/integration/visionnexus"
+	"github.com/icedeng/VisionNexus/extensions/accessgateway/localstatus"
 	agplatform "github.com/icedeng/VisionNexus/extensions/accessgateway/platform"
 	"github.com/icedeng/VisionNexus/internal/conf"
 	"github.com/ixugo/goddd/pkg/web"
@@ -17,6 +21,7 @@ import (
 func TestAccessGatewayRequiresCurrentAdminBearerOnEveryRoute(t *testing.T) {
 	const secret = "gateway-admin-test-secret"
 	cfg := &conf.Bootstrap{Server: conf.Server{Username: "admin", HTTP: conf.ServerHTTP{JwtSecret: secret}}}
+	cfg.ConfigDir = t.TempDir()
 	uc := &Usecase{Conf: cfg, UserAPI: NewUserAPI(cfg), AccessGateway: &agplatform.Module{}, AccessGatewayHost: &aghost.Host{}}
 	router := gin.New()
 	mountAccessGateway(router, uc)
@@ -55,8 +60,12 @@ func TestAccessGatewayRequiresCurrentAdminBearerOnEveryRoute(t *testing.T) {
 				}
 				response := httptest.NewRecorder()
 				router.ServeHTTP(response, request)
-				if response.Code != tc.status {
-					t.Fatalf("status=%d, want %d: %s", response.Code, tc.status, response.Body.String())
+				want := tc.status
+				if path == "/admin/access-gateway/status" && want == http.StatusServiceUnavailable {
+					want = http.StatusOK
+				}
+				if response.Code != want {
+					t.Fatalf("status=%d, want %d: %s", response.Code, want, response.Body.String())
 				}
 			})
 		}
@@ -72,4 +81,49 @@ func TestAccessGatewayRequiresCurrentAdminBearerOnEveryRoute(t *testing.T) {
 	if response.Code != http.StatusUnauthorized {
 		t.Fatalf("旧管理员仍被接受: %d", response.Code)
 	}
+}
+
+func TestLocalGatewayStatusWithoutPlatformModule(t *testing.T) {
+	cfg := &conf.Bootstrap{ConfigDir: t.TempDir()}
+	uc := &Usecase{Conf: cfg, AccessGateway: &agplatform.Module{}}
+	read := func(state string) map[string]any {
+		t.Helper()
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		uc.gatewayStatus(c)
+		var result map[string]any
+		if json.Unmarshal(w.Body.Bytes(), &result) != nil || result["local_state"] != state ||
+			result["enabled"] != false || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("unexpected status: %s", w.Body)
+		}
+		return result
+	}
+	read("unconfigured")
+	dir := filepath.Join(cfg.ConfigDir, "public-gateway")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	read("unavailable")
+	cfg.AccessGateway.LocalGatewayConsoleURL = "https://admin.example.com/web"
+	s := localstatus.Snapshot{GatewayID: "gw1", PlatformID: "owner", PublicIP: "192.0.2.1", ConfigRevision: "1",
+		SampledAt: time.Now(), OwnerConnected: true, SIPPort: 25060, WSSPort: 8443, MediaPortStart: 30000, MediaPortEnd: 30199}
+	if err := localstatus.Write(dir, s); err != nil {
+		t.Fatal(err)
+	}
+	if got := read("current"); got["console_url"] != "https://admin.example.com/web/#/access-gateways/gw1" ||
+		got["local"].(map[string]any)["owner_connected"] != true {
+		t.Fatal(got)
+	}
+	s.SampledAt = time.Now().Add(-time.Minute)
+	cfg.AccessGateway.LocalGatewayConsoleURL = "javascript:alert(1)"
+	if err := localstatus.Write(dir, s); err != nil {
+		t.Fatal(err)
+	}
+	if got := read("stale"); got["console_url"] != nil {
+		t.Fatal("unexpected console URL")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "status.json"), []byte(`{"bad":"partial"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	read("unavailable")
 }

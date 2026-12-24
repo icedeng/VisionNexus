@@ -384,7 +384,7 @@ onMounted(refresh);
       </div>
       <div v-if="summaryStates.cascade === 'loading' || summaryStates.cascade === 'idle'" class="cascade-empty" aria-live="polite"><LoaderCircle class="animate-spin" /><span>正在读取上级平台注册状态…</span></div>
       <div v-else-if="summaryStates.cascade === 'error'" class="cascade-empty" role="status"><ShieldAlert /><span><strong>级联状态暂不可用</strong><small>配置或状态接口读取失败，请刷新后重试。</small></span><button class="btn btn-sm" type="button" @click="loadSummary">重试</button></div>
-      <div v-else-if="!cascadeStatuses.length" class="cascade-empty"><Network /><span><strong>尚未启用上级平台</strong><small>在 SIP 设置中启用上级平台后，这里会显示版本协商和注册状态。</small></span><RouterLink class="btn btn-sm" to="/sip-settings#upstreams">配置级联</RouterLink></div>
+      <div v-else-if="!cascadeStatuses.length" class="cascade-empty"><Network /><span><strong>尚未启用上级平台</strong><small>在级联平台中启用上级平台后，这里会显示版本协商和注册状态。</small></span><RouterLink class="btn btn-sm" to="/gb28181-cascade">配置级联</RouterLink></div>
       <div v-else class="table-wrap cascade-table-wrap">
         <table class="data-table cascade-table">
           <thead><tr><th>上级平台</th><th>地址</th><th>协议版本</th><th>注册状态</th><th>最近注册</th><th>有效期</th><th>最近错误</th></tr></thead>
@@ -401,7 +401,7 @@ onMounted(refresh);
           </tbody>
         </table>
       </div>
-      <footer class="cascade-foot"><span><Activity />级联业务仍需真实上级平台和三级链路抓包验收。</span><span class="cascade-links"><RouterLink to="/gb28181-cascade">打开级联平台工作台</RouterLink><RouterLink to="/sip-settings#upstreams">配置 SIP 级联</RouterLink></span></footer>
+      <footer class="cascade-foot"><span><Activity />级联业务仍需真实上级平台和三级链路抓包验收。</span><span class="cascade-links"><RouterLink to="/gb28181-cascade">管理级联平台</RouterLink></span></footer>
     </section>
 
     <section class="card audit-workbench">

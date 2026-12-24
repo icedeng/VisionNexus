@@ -90,3 +90,18 @@ func TestZLMSetupPortChange(t *testing.T) {
 		})
 	}
 }
+
+func TestLegacyAgentPreservesLocalFlowSettings(t *testing.T) {
+	n := NewNodeManager(nil)
+	defer n.Close()
+	n.PreserveZLMFlow()
+	d := n.drivers[ProtocolZLMediaKit].(*ZLMDriver)
+	local := d.serverSettings(&MediaServer{ID: DefaultMediaServerID}, "http://localhost/webhook")
+	if local.GeneralFlowThreshold != nil || local.HookOnFlowReport != nil || local.HookOnPlay == nil {
+		t.Fatal("旧代理下应保留本地流量设置")
+	}
+	other := d.serverSettings(&MediaServer{ID: "remote"}, "http://localhost/webhook")
+	if other.GeneralFlowThreshold == nil || other.HookOnFlowReport == nil {
+		t.Fatal("远端节点不受本机代理影响")
+	}
+}

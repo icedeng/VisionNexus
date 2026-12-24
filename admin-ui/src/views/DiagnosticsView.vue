@@ -495,7 +495,7 @@ onBeforeUnmount(() => { ++loadSequence; ++deviceLoadSequence; selectedId.value =
       <div class="card-head"><div><h2 class="card-title">生产验收阶段门</h2><p class="card-sub">自动化证据之外，以下项目必须在目标环境留存真实结果。</p></div><ShieldAlert /></div>
       <div class="gate-grid">
         <div><span class="protocol-tag amber">媒体</span><strong>RTP / RTCP 抓包</strong><small>四版本 UDP、2016/2022 TCP、SSRC 与来源地址隔离。</small><RouterLink to="/media-servers">查看媒体边界</RouterLink></div>
-        <div><span class="protocol-tag amber">级联</span><strong>真实上下级与三级路径</strong><small>注册、订阅、查询、控制、媒体与报警全链路。</small><RouterLink to="/sip-settings#upstreams">查看上级配置</RouterLink></div>
+        <div><span class="protocol-tag amber">级联</span><strong>真实上下级与三级路径</strong><small>注册、订阅、查询、控制、媒体与报警全链路。</small><RouterLink to="/gb28181-cascade">查看上级配置</RouterLink></div>
         <div><span class="protocol-tag amber">安全</span><strong>证书与信令摘要</strong><small>真实 CA/CRL、Date + Note 算法、编码与独立 seed。</small><RouterLink to="/sip-settings#security">查看安全配置</RouterLink></div>
         <div><span class="protocol-tag amber">外部系统</span><strong>附录 G 互通与性能</strong><small>接处警、卡口、城市信息系统以及限流和审计。</small><RouterLink to="/gb28181-capabilities">查看业务审计</RouterLink></div>
       </div>

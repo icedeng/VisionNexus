@@ -4,7 +4,7 @@
         "description": "VisionNexus 的 HTTP API 文档，包含设备、通道、GB28181、PTZ、录像与系统接口。\n\n鉴权方式：\n大多数管理接口需要在请求头中携带 `Authorization: Bearer \u003ctoken\u003e`。\n可先调用 `/login/key` 获取 RSA 公钥，再调用 `/login` 完成登录。\n\n返回约定：\n1. 成功时通常返回业务对象，或 `{ \"msg\": \"ok\" }`\n2. 失败时通常返回 `{ \"msg\": \"错误原因\" }`\n3. GB28181 查询类接口通常会同时返回结构化结果与原始 XML",
         "title": "VisionNexus API",
         "contact": {},
-        "version": "1.0.0"
+        "version": "1.0.1-beta.7.1"
     },
     "basePath": "/",
     "paths": {
@@ -3277,6 +3277,72 @@
                         "description": "OK",
                         "schema": {
                             "$ref": "#/definitions/api.SwaggerConfigInfoOutput"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/api.SwaggerErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/configs/info/cascade": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Config"
+                ],
+                "summary": "查询所有上级平台配置及本机注册默认值",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/api.cascadeConfigOutput"
+                        }
+                    }
+                }
+            },
+            "put": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Config"
+                ],
+                "summary": "新增、编辑、启停或删除单个上级平台",
+                "parameters": [
+                    {
+                        "description": "上级平台操作",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/api.cascadeConfigInput"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/api.cascadeConfigOutput"
                         }
                     },
                     "400": {
@@ -6948,6 +7014,9 @@
         "api.SwaggerSIPUpstream": {
             "type": "object",
             "properties": {
+                "access_gateway_id": {
+                    "type": "string"
+                },
                 "alarm_dispatch_enabled": {
                     "type": "boolean",
                     "example": false
@@ -7045,6 +7114,10 @@
                 "tls_cert": {
                     "type": "string",
                     "example": "configs/certs/cascade-client.crt"
+                },
+                "tls_crl": {
+                    "type": "string",
+                    "example": "configs/certs/upstream.crl"
                 },
                 "tls_key": {
                     "type": "string",
@@ -7315,6 +7388,9 @@
                 "backup_retention": {
                     "type": "boolean"
                 },
+                "managed_zlm_flow": {
+                    "type": "boolean"
+                },
                 "max_upload_bytes": {
                     "type": "integer",
                     "format": "int64"
@@ -7422,6 +7498,85 @@
                     "type": "integer"
                 },
                 "total": {
+                    "type": "integer"
+                }
+            }
+        },
+        "api.cascadeConfigInput": {
+            "type": "object",
+            "required": [
+                "action"
+            ],
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": [
+                        "create",
+                        "update",
+                        "enable",
+                        "disable",
+                        "delete"
+                    ]
+                },
+                "clear_password": {
+                    "type": "boolean"
+                },
+                "clear_signal_digest_seed": {
+                    "type": "boolean"
+                },
+                "platform": {
+                    "description": "新增和编辑时提交完整单个平台配置，密码和摘要密钥留空时保留。",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/conf.SIPUpstream"
+                        }
+                    ]
+                },
+                "revision": {
+                    "description": "新增时省略，其他操作使用列表中目标平台的版本。",
+                    "type": "string"
+                }
+            }
+        },
+        "api.cascadeConfigItem": {
+            "type": "object",
+            "properties": {
+                "platform": {
+                    "$ref": "#/definitions/conf.SIPUpstream"
+                },
+                "revision": {
+                    "type": "string"
+                },
+                "secrets": {
+                    "$ref": "#/definitions/api.SIPPeerSecretStatus"
+                }
+            }
+        },
+        "api.cascadeConfigOutput": {
+            "type": "object",
+            "properties": {
+                "enable_tls": {
+                    "type": "boolean"
+                },
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/api.cascadeConfigItem"
+                    }
+                },
+                "local_domain": {
+                    "type": "string"
+                },
+                "local_host": {
+                    "type": "string"
+                },
+                "local_id": {
+                    "type": "string"
+                },
+                "port": {
+                    "type": "integer"
+                },
+                "tls_port": {
                     "type": "integer"
                 }
             }
@@ -8506,6 +8661,193 @@
                     "type": "string"
                 },
                 "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "conf.SIPMonitorUserIdentity": {
+            "type": "object",
+            "properties": {
+                "allowed_categories": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "allowed_organizations": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "allowed_ranks": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "allowed_user_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "local_category": {
+                    "type": "string"
+                },
+                "local_gateway_id": {
+                    "type": "string"
+                },
+                "local_organization": {
+                    "type": "string"
+                },
+                "local_rank": {
+                    "type": "string"
+                },
+                "local_user_id": {
+                    "type": "string"
+                },
+                "max_hops": {
+                    "type": "integer"
+                },
+                "remote_gateway_id": {
+                    "type": "string"
+                },
+                "required": {
+                    "type": "boolean"
+                },
+                "trusted_gateway_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        "conf.SIPUpstream": {
+            "type": "object",
+            "properties": {
+                "access_gateway_id": {
+                    "type": "string"
+                },
+                "alarm_dispatch_enabled": {
+                    "type": "boolean"
+                },
+                "channel_id_map": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "domain": {
+                    "type": "string"
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "expires": {
+                    "type": "integer"
+                },
+                "host": {
+                    "type": "string"
+                },
+                "keepalive_interval": {
+                    "type": "string",
+                    "example": "1m0s"
+                },
+                "local_domain": {
+                    "type": "string"
+                },
+                "local_host": {
+                    "type": "string"
+                },
+                "local_id": {
+                    "type": "string"
+                },
+                "local_port": {
+                    "type": "integer"
+                },
+                "media_allowed_cidrs": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "monitor_user_identity": {
+                    "$ref": "#/definitions/conf.SIPMonitorUserIdentity"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "password": {
+                    "type": "string"
+                },
+                "port": {
+                    "type": "integer"
+                },
+                "register_certificate_auth": {
+                    "$ref": "#/definitions/conf.SIPUpstreamRegisterCertificateAuth"
+                },
+                "server_id": {
+                    "type": "string"
+                },
+                "shared_channels": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "signal_digest_seed": {
+                    "type": "string"
+                },
+                "tls_ca": {
+                    "type": "string"
+                },
+                "tls_cert": {
+                    "type": "string"
+                },
+                "tls_crl": {
+                    "type": "string"
+                },
+                "tls_key": {
+                    "type": "string"
+                },
+                "tls_server_name": {
+                    "type": "string"
+                },
+                "transport": {
+                    "type": "string"
+                },
+                "version": {
+                    "type": "string"
+                }
+            }
+        },
+        "conf.SIPUpstreamRegisterCertificateAuth": {
+            "type": "object",
+            "properties": {
+                "crl": {
+                    "type": "string"
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "local_cert": {
+                    "type": "string"
+                },
+                "local_key": {
+                    "type": "string"
+                },
+                "required": {
+                    "type": "boolean"
+                },
+                "server_ca": {
+                    "type": "string"
+                },
+                "server_cert": {
                     "type": "string"
                 }
             }

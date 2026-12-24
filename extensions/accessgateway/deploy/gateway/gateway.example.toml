@@ -10,6 +10,8 @@ tls_cert_file = "/etc/visionnexus-gateway/tls/server.crt"
 tls_key_file = "/etc/visionnexus-gateway/tls/server.key"
 client_ca_file = "/etc/visionnexus-gateway/tls/client-ca.crt"
 state_dir = "/var/lib/visionnexus-gateway"
+# 同机部署管理界面时可选。只共享此子目录，不能共享整个状态或证书目录。
+# local_status_dir = "/var/lib/visionnexus-gateway/public-gateway"
 max_sip_flows = 4096
 sip_packets_per_second = 100
 max_transfer_records = 10000

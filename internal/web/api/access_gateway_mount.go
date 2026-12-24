@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"encoding/json"
 	"github.com/gin-gonic/gin"
 	aghost "github.com/icedeng/VisionNexus/extensions/accessgateway/integration/visionnexus"
+	"github.com/icedeng/VisionNexus/extensions/accessgateway/localstatus"
 	agplatform "github.com/icedeng/VisionNexus/extensions/accessgateway/platform"
 	agcore "github.com/icedeng/VisionNexus/extensions/accessgateway/platform/core"
 	"github.com/icedeng/VisionNexus/extensions/accessgateway/platform/httpapi"
@@ -104,7 +106,7 @@ func mountAccessGateway(router gin.IRouter, uc *Usecase) {
 		return err
 	})
 	uc.AccessGatewayHost.SetSnapshotSink(uc.GB28181API.persistGatewaySnapshot)
-	uc.AccessGateway.Register(router, func(c *gin.Context) {
+	admin := func(c *gin.Context) {
 		deny := func() {
 			httpapi.Failure(c, agcore.Fail(401, "ADMIN_REQUIRED", "需要有效的平台管理员 Bearer 身份"))
 		}
@@ -133,7 +135,44 @@ func mountAccessGateway(router gin.IRouter, uc *Usecase) {
 		}
 		c.Set("access_gateway_admin", claims.Data[web.KeyUsername])
 		c.Next()
-	}, func(c *gin.Context) string { return c.GetString("access_gateway_admin") })
+	}
+	router.GET("/admin/access-gateway/status", admin, uc.gatewayStatus)
+	uc.AccessGateway.Register(router, admin, func(c *gin.Context) string { return c.GetString("access_gateway_admin") })
+}
+
+// 同机运行的公网网关可能由其他平台管理。查看本机摘要不依赖本平台开启接入模块。
+func (uc *Usecase) gatewayStatus(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	cfg := uc.Conf.AccessGateway
+	enabled := uc.AccessGateway.Service != nil
+	view := gin.H{"enabled": enabled, "local_state": "unconfigured"}
+	if enabled {
+		view["platform_id"] = cfg.PlatformID
+	}
+	dir := filepath.Join(uc.Conf.ConfigDir, "public-gateway")
+	if _, err := os.Lstat(dir); os.IsNotExist(err) && cfg.LocalGatewayConsoleURL == "" {
+		c.JSON(http.StatusOK, view)
+		return
+	}
+	snapshot, err := localstatus.Read(dir)
+	if err != nil {
+		view["local_state"] = "unavailable"
+	} else {
+		view["local"] = snapshot
+		view["local_state"] = "current"
+		if age := time.Since(snapshot.SampledAt); age > 15*time.Second || age < -5*time.Second {
+			view["local_state"] = "stale"
+		}
+		// 跳转来源仅信任本站运维配置，不能由共享文件指定。
+		u, err := url.Parse(cfg.LocalGatewayConsoleURL)
+		if err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Hostname() != "" &&
+			u.User == nil && u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" {
+			u.Path = strings.TrimRight(u.Path, "/") + "/"
+			u.Fragment = "/access-gateways/" + snapshot.GatewayID
+			view["console_url"] = u.String()
+		}
+	}
+	c.JSON(http.StatusOK, view)
 }
 
 type accessGatewayHandler struct {

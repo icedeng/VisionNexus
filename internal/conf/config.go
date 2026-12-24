@@ -30,12 +30,13 @@ type Bootstrap struct {
 }
 
 type AccessGateway struct {
-	Enabled             bool   `comment:"是否启用公网接入网关模块，默认关闭"`
-	PlatformID          string `comment:"本 A 实例的平台身份，必须与 B 的授权平台一致"`
-	CredentialDir       string `comment:"网关客户端凭据目录，0700，仅运行账号可读写"`
-	MaxConnections      int    `comment:"A 可连接的网关总数"`
-	MaxMediaSessions    int    `comment:"A 的网关媒体源总额度"`
-	MaxTransferSessions int    `comment:"A 的网关文件任务总额度"`
+	LocalGatewayConsoleURL string `json:"-" comment:"同机公网网关所属管理平台的 Web 地址，仅用于管理员跳转"`
+	Enabled                bool   `comment:"是否启用公网接入网关模块，默认关闭"`
+	PlatformID             string `comment:"本 A 实例的平台身份，必须与 B 的授权平台一致"`
+	CredentialDir          string `comment:"网关客户端凭据目录，0700，仅运行账号可读写"`
+	MaxConnections         int    `comment:"A 可连接的网关总数"`
+	MaxMediaSessions       int    `comment:"A 的网关媒体源总额度"`
+	MaxTransferSessions    int    `comment:"A 的网关文件任务总额度"`
 }
 
 type Transport struct {
@@ -374,6 +375,7 @@ type SIPUpstream struct {
 	Port                    int                                `json:"port" comment:"上级平台 SIP 端口"`
 	Transport               string                             `json:"transport,omitempty" comment:"上级平台 SIP 信令传输：udp/tcp/tls；空值默认 udp"`
 	TLSCA                   string                             `json:"tls_ca,omitempty" comment:"TLS 上级服务端证书的 CA 文件；为空时使用系统 CA"`
+	TLSCRL                  string                             `json:"tls_crl,omitempty" comment:"上级 TLS 证书撤销列表，需同时配置 TLSCA"`
 	TLSCert                 string                             `json:"tls_cert,omitempty" comment:"TLS 客户端证书文件；与 tls_key 同时配置"`
 	TLSKey                  string                             `json:"tls_key,omitempty" comment:"TLS 客户端私钥文件；与 tls_cert 同时配置"`
 	TLSServerName           string                             `json:"tls_server_name,omitempty" comment:"TLS 服务端证书名称；为空时使用 host"`
@@ -387,7 +389,7 @@ type SIPUpstream struct {
 	MonitorUserIdentity     SIPMonitorUserIdentity             `json:"monitor_user_identity" comment:"跨域 Monitor-User-Identity 身份和访问控制策略"`
 	Version                 string                             `json:"version" comment:"级联档案版本：1.0/1.1/2.0/3.0"`
 	Expires                 int                                `json:"expires" comment:"注册有效期秒数"`
-	KeepaliveInterval       Duration                           `json:"keepalive_interval" comment:"心跳间隔"`
+	KeepaliveInterval       Duration                           `json:"keepalive_interval" swaggertype:"string" example:"1m0s" comment:"心跳间隔"`
 	AlarmDispatchEnabled    bool                               `json:"alarm_dispatch_enabled" comment:"是否按 GB/T 28181 9.4 向该上级分发共享通道报警；默认关闭"`
 	SharedChannels          []string                           `json:"shared_channels,omitempty" comment:"共享给该上级的本地国标通道编码；空列表表示不共享"`
 	ChannelIDMap            map[string]string                  `json:"channel_id_map,omitempty" comment:"本地通道编码到上级可见国标编码的映射"`

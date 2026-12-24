@@ -1,11 +1,12 @@
 import { http } from '../../services/http'
-import type { DesiredConfig, Gateway, Page, Operation, Device, Session, Event, MetricSeries, Migration, Subject, ChannelDiagnostic } from './types'
+import type { DesiredConfig, Gateway, GatewayStatus, Page, Operation, Device, Session, Event, MetricSeries, Migration, Subject, ChannelDiagnostic } from './types'
 const root = '/access_gateways'
 const path = (id: string) => `${root}/${encodeURIComponent(id)}`
 export function mutationHeaders(key: string, revision?: string) {
   return { 'Idempotency-Key': key, ...(revision ? { 'If-Match': `"${revision}"` } : {}) }
 }
 export const gatewayAPI = {
+  status: async (signal: AbortSignal) => (await http.get<GatewayStatus>('/admin/access-gateway/status', { signal })).data,
   migrateSubjects: async (source: string | null, target: string | null, subjects: Subject[], expires_at: string, key: string) => (await http.post<Operation>('/access_gateway_migrations', { source_gateway_id: source, target_gateway_id: target, subjects, expires_at }, { headers: mutationHeaders(key) })).data,
   list: async (params: Record<string, string | number> = {}, signal?: AbortSignal) => (await http.get<Page<Gateway>>(root, { params, signal })).data,
   get: async (id: string, signal?: AbortSignal) => (await http.get<Gateway>(path(id), { signal })).data,

@@ -103,6 +103,10 @@ sudo ./deployments/docker/deploy.sh production up
 
 ## 故障处理
 
+从 `v1.0.1-beta.7.1` 起，独立三服务和生产运维模式的升级代理通过 `/status` 返回 `managed_zlm_flow`，与旧应用通信仍采用 `v2.0.0` 协议。应用升级不会替换宿主机代理。未检测到该能力时，在线升级保留本地媒体节点原有流量回调及阈值。旧站点若尚未启用回调，无人观看倒计时可能缺少短时观看的离开事件。请先更新代理，再升级应用。若顺序相反，需在维护窗口重新启动应用以启用新设置。
+
+代理保留升级前的原始文件摘要。仅在应用切换后允许 `data/zlm-config/config.ini` 中 `general.flowThreshold` 从 `1024` 变为 `0` 且空的 `hook.on_flow_report` 变成由原 `hook.on_play` 推导的同源回调。其余字段、节点和查询参数必须一致。回退到旧版时允许旧版清空回调并保留已下发的阈值。若任务已进入 `manual_recovery`，更换代理不会自动解除安装锁。
+
 代理无法确认部署归属、数据兼容性或备份时会停止切换。切换后验证失败且具备回退条件时，只恢复旧镜像与环境文件或旧版本目录，复核构建、前端、数据库、媒体和挂载。不会自动覆盖业务数据库或录像。
 
 管理端不可用时查看宿主机的 `upgrader/current.json`、`upgrader/tasks/<任务编号>.json` 和备份目录。生产主机可查看 `sudo journalctl -u visionnexus-upgrader.service`。`manual_recovery` 表示未执行自动回退，`rollback_failed` 表示恢复操作或旧版验证失败。两种情况均跨重启锁定后续安装。保留故障现场，按[恢复与解除步骤](upgrade-platforms.md#备份和恢复)核实后由运维在宿主机显式解除。

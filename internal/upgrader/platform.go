@@ -305,11 +305,19 @@ func (a *Agent) canRollback(ctx context.Context, t *Task) error {
 	if err != nil {
 		return err
 	}
-	if now.Schema != t.Before.Schema || now.Database != t.Before.Database || now.Config != t.Before.Config || now.Dependencies != t.Before.Dependencies {
+	if now.Schema != t.Before.Schema || now.Database != t.Before.Database || now.Dependencies != t.Before.Dependencies {
 		return errors.New("结构、配置、挂载或依赖已变化，禁止自动回退")
 	}
 	if (now.Image != t.TargetImage && now.Image != t.Before.Image) || (now.Env != t.TargetEnv && now.Env != t.Before.Env) {
 		return errors.New("无法确定当前版本归属")
+	}
+	if now.Config != t.Before.Config {
+		if now.Image != t.TargetImage || now.Env != t.TargetEnv {
+			return errors.New("无法确认配置变更归属")
+		}
+		if err := a.checkConfig(t, now.Config, false); err != nil {
+			return err
+		}
 	}
 	if a.Deployment.Mode == "native" {
 		return a.verifyNative(ctx, t.Before.Image, t.Before.Reference)
