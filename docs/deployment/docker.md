@@ -65,6 +65,22 @@ sudo systemctl enable --now visionnexus-backup.timer visionnexus-monitor.timer
 
 `prepare-host.sh` 安装运维脚本、systemd 单元和日志轮转规则。它不会迁移磁盘、修改防火墙或自动启用服务。需要网页升级时，按[签名升级](upgrade.md)在安装时传入验签公钥，并在 `check` 前启动升级代理。Linux amd64 和 arm64 均需按[平台代理指南](upgrade-platforms.md)完成演练与登记。另见[数据盘、定时器与恢复](backup-restore.md)。
 
+## macOS 本机测试站点更新
+
+仅用于已初始化的 `deploy/local-test/` 三服务站点，要求 Python 3.11+、Docker Desktop 的 `desktop-linux` 上下文和已有的 `upgrader/release.lock`。从仓库根目录在 **Mac 宿主机** 执行。容器内 HTTP 健康、`docker port` 列出映射，都无法证明设备能通过宿主机 UDP 注册。
+
+| 场景 | 操作 |
+| --- | --- |
+| 更新前或日常排查 | `make local/check` 只读检查，失败返回非零，不重启 |
+| 本地应用部署、换镜像或回退 | 确认可以中断预览，备份 `.env`，准备好本地镜像并设置 `VISIONNEXUS_SERVICE_IMAGE_TAG`，执行 `make local/up`。不要直接用 Compose 替换应用 |
+| 升级演练、手动回退或 Docker Desktop 重启后 | 待原任务结束并释放锁，执行 `make local/recover`。正常时不重启。无法中断预览时先用 `make local/check` |
+
+[本机脚本](../../scripts/local-app.py)只管理 `visionnexus` 应用。更新前先确认镜像存在，停止旧应用，等宿主机 SIP UDP 端口持续可绑定 4 秒后再启动，最多等 30 秒。PostgreSQL 和 ZLM 保持运行。
+
+**通过条件**为宿主机 `/health` 返回 HTTP 200 和版本信息，且环回地址及 `[Sip].Host` 指定的本机 IPv4 都收到与请求匹配的 SIP UDP `OPTIONS` 200。探测使用 `[Sip].Port`，默认 `15060`，不模拟设备注册。`up` 和 `recover` 仅在 HTTP 正常、UDP 连续三轮未通过时延迟重启一次应用，再复查两项。仍失败则停止并报告，检查端口占用、网卡地址和 Docker 转发，不要循环重启。换镜像失败时核对实际运行镜像和数据库兼容性，必要时恢复原 `.env` 再执行 `make local/up`。
+
+有在线设备时，再核对更新后的注册或新心跳和在线通道数。宿主机探测无法代替外部设备到宿主机的网络验证。
+
 ## 登录、检查和日常操作
 
 `init` 只新建一次运行目录，权限为 `0700`，遇到已有目录会退出。它基于[配置模板](../../configs/config.example.toml)生成配置，将默认录像模式改为 `none`、日志级别改为 `info`，并为管理员、SIP、媒体、JWT、RTMP、Webhook 和所需数据库账号分别生成随机值。需要自动录像时先检查存储容量和保留策略。旧运行目录不会随源码更新自动改写。
