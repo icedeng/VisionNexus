@@ -1,11 +1,93 @@
 package upgrader
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"net/http"
+	"slices"
 	"testing"
 	"time"
 )
+
+type scheduleTransport func(*http.Request) (*http.Response, error)
+
+func (f scheduleTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestAgentReadyCatchesUpMissedComponents(t *testing.T) {
+	now := time.Now().UTC()
+	last, full := now.Add(-time.Minute), now.Add(-time.Second)
+	p := DefaultPolicy()
+	p.Source, p.AutoCheck, p.CheckSchedule, p.CheckOnStartup = "official", true, "none", true
+	p.Version, p.Notify = 5, false
+	target := Target{Mode: "standalone", OS: "linux", Architecture: "arm64"}
+	c := NewCenter(t.TempDir(), "test.sock", func(context.Context) Target { return target })
+	c.state = centerState{Policy: p, LastAuto: last, FullCheck: &full}
+	status := Status{AgentVersion: AgentVersion, Mode: target.Mode, OS: target.OS, Architecture: target.Architecture, Capabilities: []string{"components_v1"}}
+	c.key = t.TempDir() + "/missing.pem" // 本地模拟验签配置缺失，禁止请求真实更新源。
+	var lists, attempts, submissions int
+	c.client.Transport = scheduleTransport(func(r *http.Request) (*http.Response, error) {
+		code := 200
+		var response any
+		switch r.URL.Path {
+		case "/status":
+			response = status
+		case "/components/due":
+			response = []string{}
+		case "/components":
+			lists++
+			response = Components{Items: []Component{
+				{InstanceID: "upgrader", Component: "upgrader"},
+				{InstanceID: "gw", Component: "gateway", CheckedAt: &full, PolicyVersion: p.Version},
+				{InstanceID: "worker", Error: "更新源不可用"},
+			}}
+		case "/components/observe":
+			var ids []string
+			if err := json.NewDecoder(r.Body).Decode(&ids); err != nil || !slices.Equal(ids, []string{"upgrader"}) {
+				t.Fatalf("补检范围错误 %v %v", ids, err)
+			}
+			attempts++
+			if attempts == 1 {
+				code = 409
+			} else {
+				response = Components{Items: []Component{{InstanceID: "upgrader", Component: "upgrader"}}}
+			}
+		case "/components/index":
+			var v componentIndex
+			if err := json.NewDecoder(r.Body).Decode(&v); err != nil || v.Kind != "upgrader" || v.PolicyVersion != p.Version || v.Error != errComponentConfig.Error() {
+				t.Fatalf("补检未走现有的组件检查流程 %v %+v", err, v)
+			}
+			submissions++
+			response = true
+		default:
+			t.Fatalf("意外调用 %s", r.URL.Path)
+		}
+		b, _ := json.Marshal(response)
+		return &http.Response{StatusCode: code, Body: io.NopCloser(bytes.NewReader(b))}, nil
+	})
+	ctx := t.Context()
+	c.tick(ctx, now)
+	status.Available, status.Verified = true, true
+	c.state.Policy.AutoCheck = false
+	c.tick(ctx, now)
+	c.state.Policy.AutoCheck, c.state.Policy.Source = true, "offline"
+	c.tick(ctx, now)
+	c.state.Policy = p
+	if lists != 0 {
+		t.Fatal("代理未就绪、仅手动或离线时不应补检")
+	}
+	c.tick(ctx, now)
+	c.tick(ctx, now.Add(time.Minute))
+	if attempts != 1 {
+		t.Fatal("补检失败后未退避")
+	}
+	c.tick(ctx, now.Add(5*time.Minute))
+	c.tick(ctx, now.Add(6*time.Minute))
+	if attempts != 2 || lists != 2 || submissions != 1 || c.state.LastAuto != last || c.state.FullCheck != &full {
+		t.Fatalf("补检次数或周期异常, lists=%d attempts=%d submissions=%d", lists, attempts, submissions)
+	}
+}
 
 func TestScheduleTriggers(t *testing.T) {
 	monday := time.Date(2026, 12, 20, 17, 0, 0, 0, time.UTC) // 上海周一 01:00

@@ -66,8 +66,11 @@ type centerState struct {
 	PolicyHistory  []Policy
 }
 type Center struct {
-	mu               sync.Mutex
-	checking         sync.Mutex
+	mu       sync.Mutex
+	checking sync.Mutex
+	// 仅由调度循环持有 checking 时读写，重启后用持久化的检查时间重新核对。
+	reconciledAuto   time.Time
+	retryComponents  time.Time
 	login            chan int64
 	loginPending     bool
 	autoRunning      bool

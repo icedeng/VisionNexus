@@ -2,6 +2,7 @@ package upgrader
 
 import (
 	"context"
+	"slices"
 	"time"
 )
 
@@ -61,17 +62,64 @@ func (c *Center) Run(ctx context.Context) {
 }
 func (c *Center) tick(ctx context.Context, now time.Time) {
 	p := c.Policy()
-	if p.Notify && c.socket != "" {
-		s, _ := c.Status(ctx, c.target(ctx))
-		c.remember(s.Task)
-	}
+	// 同轮定时检查优先，避免先补查上一轮、再重复请求同一索引。
 	c.automatic(ctx, now, "timer", p.Version)
+	if c.socket != "" && (p.Notify || p.AutoCheck) {
+		s, state := c.Status(ctx, c.target(ctx))
+		if p.Notify {
+			c.remember(s.Task)
+		}
+		if state == "ready" && s.Available && s.Verified && slices.Contains(s.Capabilities, "components_v1") {
+			c.catchUpComponents(ctx, now)
+		}
+	}
 	if c.socket != "" && p.Source != "offline" {
 		var due []string
 		if c.componentRPC(ctx, "/components/due", "", "", nil, &due) == nil && len(due) > 0 {
 			_ = c.CheckComponents(ctx, due)
 		}
 	}
+}
+
+// 首次自动检查可能早于宿主机代理启动。只补齐漏检的组件，不改变平台检查周期，
+// 不重复触发下载和安装。更新源已返回的错误留给下次正常检查处理。
+func (c *Center) catchUpComponents(ctx context.Context, now time.Time) {
+	if ctx.Err() != nil || !c.checking.TryLock() {
+		return
+	}
+	defer c.checking.Unlock()
+	c.mu.Lock()
+	p, last, full, gen := c.state.Policy, c.state.LastAuto, c.state.FullCheck, c.generation
+	c.mu.Unlock()
+	if !p.AutoCheck || p.Source == "offline" || c.fault != nil || last.IsZero() ||
+		last.Before(p.UpdatedAt) || full == nil || full.Before(last) || last.Equal(c.reconciledAuto) || now.Before(c.retryComponents) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 50*time.Second)
+	defer cancel()
+	stop := context.AfterFunc(gen, cancel)
+	defer stop()
+	var view Components
+	if c.componentRPC(ctx, "/components", "", "", nil, &view) != nil || len(view.Items) == 0 {
+		return
+	}
+	var ids []string
+	for _, item := range view.Items {
+		if item.Error == "" && (item.CheckedAt == nil || item.CheckedAt.Before(last) || item.PolicyVersion != p.Version) {
+			ids = append(ids, item.InstanceID)
+		}
+	}
+	if len(ids) > 0 {
+		if gen.Err() != nil {
+			return
+		}
+		if err := c.refreshComponents(ctx, p, ids); err != nil {
+			c.retryComponents = now.Add(5 * time.Minute)
+			return
+		}
+	}
+	c.reconciledAuto = last
+	c.retryComponents = time.Time{}
 }
 
 // 发起前记录尝试时间，失败也按原周期等待。登录和启动可合并同一时刻到期的定时检查。
