@@ -180,7 +180,7 @@ func (a *Agent) Register(ctx context.Context, d Deployment, confirmation string)
 	if err != nil {
 		return err
 	}
-	if current != nil && (active(current.Phase) || current.Phase == "manual_recovery" || current.Phase == "rollback_failed") {
+	if a.componentBusy() || current != nil && (active(current.Phase) || current.Phase == "manual_recovery" || current.Phase == "rollback_failed") {
 		return errors.New("存在未完成或需恢复的任务，不能变更登记")
 	}
 	found, id, err := a.Discover(ctx, d)

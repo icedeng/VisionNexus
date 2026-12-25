@@ -29,7 +29,8 @@ def package(args, arch, stage):
     folder.mkdir()
     allowed = set(builder['FILES']) | {str(f) for f in Path('third_party/licenses').glob('*.txt')}
     allowed.update(['installer.json', 'VERSION', 'README.md', 'install.py', 'release-public.pem',
-                    f'build/linux_{arch}/visionnexus-upgrader', 'images/service.tar', 'images/zlm.tar', 'images/postgres.tar'])
+                    f'build/linux_{arch}/visionnexus-upgrader', f'build/linux_{arch}/visionnexus-upgrade-executor',
+                    'images/service.tar', 'images/zlm.tar', 'images/postgres.tar'])
     with tarfile.open(archive, 'r|gz') as tar:
         for entry in tar:
             if entry.isdir():

@@ -47,7 +47,7 @@ const ui = useUiStore();
 const session = useSessionStore();
 const eventNotices = useEventNoticesStore();
 const upgrade = useUpgradeNoticeStore();
-const updateLabel = computed(() => `发现新版本 ${upgrade.version}，查看更新`);
+const updateLabel = computed(() => `${upgrade.count} 个组件有新版本，查看更新`);
 const health = ref<HealthInfo>({});
 const eventCount = computed(() => eventNotices.pendingCount);
 let eventNoticeTimer: number | undefined;
@@ -293,11 +293,11 @@ onBeforeUnmount(() => {
             :aria-expanded="operationsOpen"
             aria-controls="operations-nav"
             :aria-label="`${operationsOpen ? '收起' : '展开'}${group.label}`"
-            :title="upgrade.version ? `${group.label} · ${updateLabel}` : group.label"
+            :title="upgrade.count ? `${group.label} · ${updateLabel}` : group.label"
             @click="toggleOperations"
           >
             <span>{{ group.label }}</span>
-            <i v-if="upgrade.version && !operationsOpen" class="update-dot" aria-hidden="true" />
+            <i v-if="upgrade.count && !operationsOpen" class="update-dot" aria-hidden="true" />
             <ChevronDown class="nav-group-chevron" :class="{ rotated: operationsOpen }" aria-hidden="true" />
           </button>
           <p v-else class="nav-label">{{ group.label }}</p>
@@ -312,13 +312,13 @@ onBeforeUnmount(() => {
               class="nav-link"
               :to="{ name: item.name }"
               :class="{ active: active(item.name) }"
-              :aria-label="item.name === 'upgrade' && upgrade.version ? `${item.label}，${updateLabel}` : item.label"
-              :title="item.name === 'upgrade' && upgrade.version ? updateLabel : item.label"
+              :aria-label="item.name === 'upgrade' && upgrade.count ? `${item.label}，${updateLabel}` : item.label"
+              :title="item.name === 'upgrade' && upgrade.count ? updateLabel : item.label"
               @click="ui.closeSidebar"
             >
               <component :is="item.icon" aria-hidden="true" />
               <span>{{ item.label }}</span>
-              <span v-if="item.name === 'upgrade' && upgrade.version" class="nav-badge update-badge">NEW</span>
+              <span v-if="item.name === 'upgrade' && upgrade.count" class="nav-badge update-badge">{{ upgrade.count }}</span>
               <span
                 v-if="item.badge && eventCount"
                 class="nav-badge"
@@ -378,8 +378,8 @@ onBeforeUnmount(() => {
             >{{ healthError ? (healthAt ? `上次成功 ${healthAt}` : '未取得状态') : `${health.version || '—'} · ${formatUptime(health.start_at)}` }}</span
           >
         </RouterLink>
-        <RouterLink v-if="upgrade.version" class="update-link" to="/upgrade" :aria-label="updateLabel" :title="updateLabel">
-          <UploadCloud aria-hidden="true" /><span>有新版本</span>
+        <RouterLink v-if="upgrade.count" class="update-link" to="/upgrade" :aria-label="updateLabel" :title="updateLabel">
+          <UploadCloud aria-hidden="true" /><span>{{ upgrade.count }} 个组件有新版本</span>
         </RouterLink>
         <div class="top-actions">
           <RouterLink
@@ -443,12 +443,15 @@ onBeforeUnmount(() => {
       <RouterView />
     </section>
 
-    <aside v-if="upgrade.visible" class="update-notice card" aria-label="新版本提醒">
-      <p role="status"><strong>发现新版本 {{ upgrade.version }}</strong> <span class="card-sub">{{ upgrade.channel === 'beta' ? '测试版' : '稳定版' }}</span></p>
-      <p class="card-sub">{{ health.version ? `当前版本 ${health.version}。` : '' }}选择「稍后提醒」后，今天不再提示。</p>
+    <aside v-if="upgrade.visible && route.name !== 'upgrade'" class="update-notice card" aria-label="新版本提醒">
+      <p role="status"><strong>{{ upgrade.reminders.length }} 个组件有新版本</strong> <span class="card-sub">{{ upgrade.channel === 'beta' ? '测试版' : '稳定版' }}</span></p>
+      <div v-for="item in upgrade.reminders" :key="item.instance_id" class="update-item">
+        <span>{{ item.name }} {{ item.version }}<small v-if="!['platform', 'upgrader'].includes(item.instance_id)" class="card-sub"> · {{ item.instance_id }}</small><small v-if="item.needs_maintenance" class="card-sub"> · 需维护</small></span>
+        <button class="btn btn-sm btn-ghost" :disabled="upgrade.ignoring" :aria-label="`忽略 ${item.name} ${item.version}`" @click="upgrade.ignore(item)">忽略此版本</button>
+      </div>
+      <p class="card-sub">选择「稍后提醒」后，今天不再提示以上版本。</p>
       <p v-if="upgrade.error" role="alert" class="field-error">{{ upgrade.error }}</p>
       <div class="button-row">
-        <button class="btn btn-sm btn-ghost" :disabled="upgrade.ignoring" @click="upgrade.ignore">忽略此版本</button>
         <button class="btn btn-sm" @click="upgrade.dismiss">稍后提醒</button>
         <RouterLink class="btn btn-sm btn-primary" to="/upgrade" @click="upgrade.dismiss">查看更新</RouterLink>
       </div>
@@ -470,6 +473,8 @@ onBeforeUnmount(() => {
 .update-link svg { width: 16px; height: 16px; }
 .update-dot { width: 7px; height: 7px; background: #17875d; border-radius: 50%; }
 .update-notice { position: fixed; right: 16px; bottom: 16px; z-index: 25; width: min(368px, calc(100vw - 32px)); padding: 16px; display: grid; gap: 10px; font-size: 14px; overflow-wrap: anywhere; box-shadow: 0 6px 30px #19365426; }
+.update-notice { max-height: calc(100dvh - 32px); overflow: auto; }
+.update-item { display: flex; gap: 8px; justify-content: space-between; align-items: center; font-size: 13px; }
 .update-notice .button-row { justify-content: end; flex-wrap: wrap; }
 @media (min-width: 901px) {
   .sidebar-collapsed .nav-badge.update-badge { min-width: 0; padding: 0; height: 8px; width: 8px; font-size: 0; background: #17875d; }

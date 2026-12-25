@@ -1,0 +1,22 @@
+[Unit]
+Description=VisionNexus independent upgrade agent executor
+After=network-online.target docker.service
+RequiresMountsFor=/srv/visionnexus
+ConditionPathExists=/srv/visionnexus/upgrader/components/upgrader/registration.json
+
+[Service]
+Type=simple
+User=root
+UMask=0077
+WorkingDirectory=/srv/visionnexus
+ExecStart=/srv/visionnexus/visionnexus-upgrade-executor -root /srv/visionnexus
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=240
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

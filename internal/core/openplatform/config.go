@@ -27,7 +27,7 @@ func (s *Service) loadSignaturePolicy() {
 	var policy signaturePolicy
 	if err := conf.SetupConfig(&policy, s.signaturePolicyPath()); err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
-			slog.Warn("开放平台签名配置读取失败，已关闭旧 Owl 请求签名兼容")
+			slog.Warn("开放平台签名配置读取失败，已关闭旧版请求签名兼容")
 		}
 		return
 	}

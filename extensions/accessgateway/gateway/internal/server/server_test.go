@@ -75,9 +75,14 @@ func testCertificates(t *testing.T) (*tls.Config, *tls.Config, *tls.Config) {
 	return server, client, wrong
 }
 func TestMTLSHelloProbeAndOwnerIsolation(t *testing.T) {
+	t.Run("legacy", func(t *testing.T) { testMTLSHello(t, false) })
+	t.Run("maintenance", func(t *testing.T) { testMTLSHello(t, true) })
+}
+func testMTLSHello(t *testing.T, maintenance bool) {
 	tlsServer, tlsClient, tlsWrong := testCertificates(t)
 	cfg := config.Config{GatewayID: "b1", PublicIP: "203.0.113.1", MediaPortRange: "30000-30199", TLSCertFile: "cert", TLSKeyFile: "key", ClientCAFile: "ca", Platform: config.Platform{ID: "a", ClientCertificateCN: "platform-a"}}
 	cfg.Defaults()
+	cfg.MaintenanceEnabled = maintenance
 	dir := t.TempDir()
 	if e := os.Chmod(dir, 0700); e != nil {
 		t.Fatal(e)
@@ -127,7 +132,11 @@ func TestMTLSHelloProbeAndOwnerIsolation(t *testing.T) {
 	}
 	dialer := websocket.Dialer{TLSClientConfig: tlsClient, Subprotocols: []string{protocol.Subprotocol}, HandshakeTimeout: time.Second}
 	target := strings.Replace(httpServer.URL, "https://", "wss://", 1) + protocol.ControlPath
-	ws, _, e := dialer.DialContext(ctx, target, nil)
+	headers := http.Header{}
+	if maintenance {
+		headers.Set(protocol.ExtensionsHeader, protocol.MaintenanceCapability)
+	}
+	ws, _, e := dialer.DialContext(ctx, target, headers)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -140,6 +149,16 @@ func TestMTLSHelloProbeAndOwnerIsolation(t *testing.T) {
 	}
 	if reply.Payload.(*protocol.HelloAck).ConfigRevision != "0" || peer.Identity().Generation == nil {
 		t.Fatal("hello did not bind epochs")
+	}
+	if maintenance {
+		res, err := peer.Call(ctx, "gateway.maintenance", protocol.MaintenanceQuery{OwnerVersion: "v1.0.1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		q := res.Payload.(*protocol.MaintenanceStatus)
+		if q.Generation != *peer.Identity().Generation || q.Epoch != string(*peer.Identity().ConnectionEpoch) || !q.Connected || !q.Idle || q.OwnerVersion != "v1.0.1" || q.State.Plan != nil {
+			t.Fatalf("unexpected maintenance status %+v", q)
+		}
 	}
 	if !checkProbe(client, 200).OwnerConnected {
 		t.Fatal("probe lost active owner")

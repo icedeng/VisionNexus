@@ -53,4 +53,6 @@
 
 [升级中心设计方案（待评审）](adr/upgrade-center.md)包含[首页、手动更新与安装进度示意](adr/upgrade-center.md#2-升级中心界面与交互)，并说明各部署方式的安装策略、数据兼容和回滚边界。
 
+[多组件升级中心改造方案](adr/upgrade-center-components.md)说明如何在页面上单独升级宿主机代理、管理视频平台与公网网关的兼容升级，以及分期接入 SightCore 控制面和 Worker。操作见[组件与版本](deployment/upgrade.md#组件与版本)、[代理登记](deployment/upgrade-executor.md)和 [SightCore 维护登记](deployment/upgrade-sightcore.md)。
+
 [产品范围](../PRODUCT.md) · [界面规范](../DESIGN.md) · [前端开发](../admin-ui/README.md) · [代码目录](features.md#代码目录) · [版本记录](../CHANGELOG.md)

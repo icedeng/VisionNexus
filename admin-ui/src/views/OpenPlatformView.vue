@@ -62,7 +62,7 @@ const selected = ref<OpenApp | null>(null),
 const scopes = ref<string[]>([]),
   actions = ref<string[]>([]),
   allowHTTP = ref(false);
-const allowOwlSignature = ref<boolean>();
+const allowLegacySignature = ref<boolean>();
 const editOpen = ref(false),
   editing = ref(false),
   form = reactive(defaultOpenApp()),
@@ -705,7 +705,7 @@ async function loadStatus(sequence: number) {
     allow_owl_signature?: boolean;
   }>("GET", "/status");
   if (sequence !== routeSequence) return;
-  allowOwlSignature.value = status.allow_owl_signature;
+  allowLegacySignature.value = status.allow_owl_signature;
   scopes.value = status.scopes || [];
   actions.value = [
     ...(status.default_actions || []),
@@ -725,15 +725,15 @@ async function loadStatus(sequence: number) {
   ];
   allowHTTP.value = status.allow_http;
 }
-async function toggleOwlSignature() {
-  if (allowOwlSignature.value === undefined) return;
-  const next = !allowOwlSignature.value;
+async function toggleLegacySignature() {
+  if (allowLegacySignature.value === undefined) return;
+  const next = !allowLegacySignature.value;
   await run(async () => {
     const saved = await openRequest<{ allow_owl_signature: boolean }>(
       "PUT", "/signature-policy", { allow_owl_signature: next }
     );
-    allowOwlSignature.value = saved.allow_owl_signature;
-    ui.toast(saved.allow_owl_signature ? "已开启旧 Owl 请求签名兼容" : "已关闭旧 Owl 请求签名兼容");
+    allowLegacySignature.value = saved.allow_owl_signature;
+    ui.toast(saved.allow_owl_signature ? "已开启旧版请求签名兼容" : "已关闭旧版请求签名兼容");
   });
 }
 onMounted(refreshRoute);
@@ -793,22 +793,22 @@ useLeaveGuard(() => Boolean(secret.value), '一次性凭据关闭后无法再次
     </div>
 
     <label
-      v-if="!isDetail && allowOwlSignature !== undefined"
+      v-if="!isDetail && allowLegacySignature !== undefined"
       class="card toggle-row open-signature-policy"
     >
       <span>
-        <strong>兼容旧 Owl 请求签名</strong>
-        <small id="owl-signature-help">全站生效。开启后，已迁移的调用方可继续使用原 AK/SK 和 Owl 请求头。新版签名始终可用，回调签名不变。</small>
+        <strong>兼容旧版请求签名</strong>
+        <small id="legacy-signature-help">全站生效。开启后，已迁移的调用方可继续使用原 AK/SK 和旧版请求头。新版签名始终可用，回调签名不变。</small>
       </span>
       <span class="switch">
         <input
           type="checkbox"
           role="switch"
-          aria-label="兼容旧 Owl 请求签名"
-          aria-describedby="owl-signature-help"
-          :checked="allowOwlSignature"
+          aria-label="兼容旧版请求签名"
+          aria-describedby="legacy-signature-help"
+          :checked="allowLegacySignature"
           :disabled="blocked"
-          @click.prevent="toggleOwlSignature"
+          @click.prevent="toggleLegacySignature"
         />
         <span class="slider" />
       </span>

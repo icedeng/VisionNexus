@@ -107,7 +107,7 @@ func (uc *Usecase) upgradeProbe(c *gin.Context) {
 		uc.upgradeUntil.Store(time.Now().Add(90 * time.Second).Unix())
 	case "release":
 		uc.upgradeUntil.Store(0)
-	case "read":
+	case "read", "verify-agent":
 	default:
 		c.Status(400)
 		return
@@ -117,6 +117,14 @@ func (uc *Usecase) upgradeProbe(c *gin.Context) {
 	if p.Mode == "native" && (os.Getenv("DB_NAME") != "" || os.Getenv("VISIONNEXUS_DATABASE_DSN") != "") {
 		c.JSON(409, gin.H{"msg": "原生部署覆盖了数据库路径，需人工维护"})
 		return
+	}
+	if string(action) == "verify-agent" {
+		status, state := uc.upgrade.Status(ctx, p.Target)
+		if state != "ready" || !status.Verified {
+			c.Status(409)
+			return
+		}
+		p.AgentSHA = status.BinarySHA256
 	}
 	uc.upgrade.Authorize(&p)
 	c.JSON(200, p)

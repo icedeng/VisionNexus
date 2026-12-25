@@ -28,6 +28,7 @@ type TransferResult struct {
 	ExpiresAt      time.Time            `json:"expires_at"`
 }
 type Data struct {
+	Maintenance       protocol.MaintenanceState `json:"maintenance,omitempty"`
 	AlarmSpoolEnabled bool                      `json:"alarm_spool_enabled,omitempty"`
 	Version           int                       `json:"version"`
 	GatewayID         string                    `json:"gateway_id"`

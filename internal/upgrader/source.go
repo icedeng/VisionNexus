@@ -19,6 +19,16 @@ import (
 const officialRoot = "https://ux-assets.oss-cn-chengdu.aliyuncs.com/VisionNexus"
 const githubRoot = "https://github.com/icedeng/VisionNexus/releases/download"
 
+var (
+	errSourceMissing = errors.New("更新源中未找到该文件")
+	errSourceConnect = errors.New("更新源连接失败，请检查网络和证书")
+	errSourceDenied  = errors.New("更新源拒绝访问，请检查读取权限")
+	errSourceInvalid = errors.New("更新源返回异常状态或内容超限")
+	errNoIndex       = errors.New("当前通道尚未发布版本索引")
+	errNoSignature   = errors.New("更新源缺少签名文件，请联系发布方")
+	errNoMatrix      = errors.New("当前通道尚未发布兼容清单")
+)
+
 type source struct {
 	root, token, channel string
 	public               ed25519.PublicKey
@@ -126,14 +136,64 @@ func (s source) get(ctx context.Context, rel string, max int64) (io.ReadCloser, 
 	}
 	res, err := s.client.Do(req)
 	if err != nil {
-		return nil, errors.New("无法连接更新源，请核对地址、证书及内网授权")
+		return nil, errSourceConnect
 	}
-	if res.StatusCode != 200 || res.ContentLength > max {
+	// OSS 静态站点可能把缺失对象改写成 200 占位图。仅对异常响应复核原路径。
+	if res.StatusCode == http.StatusOK && res.Header.Get("X-Oss-Ec") != "" {
 		res.Body.Close()
-		return nil, errors.New("更新源返回异常状态或内容超限")
+		head := req.Clone(ctx)
+		head.Method = http.MethodHead
+		check, e := s.client.Do(head)
+		if e != nil {
+			return nil, errSourceConnect
+		}
+		check.Body.Close()
+		return nil, sourceStatusError(check.StatusCode)
+	}
+	if res.StatusCode != http.StatusOK || res.ContentLength > max {
+		res.Body.Close()
+		return nil, sourceStatusError(res.StatusCode)
 	}
 	return res.Body, nil
 }
+
+func sourceStatusError(status int) error {
+	switch status {
+	case http.StatusNotFound:
+		return errSourceMissing
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return errSourceDenied
+	default:
+		return errSourceInvalid
+	}
+}
+
+func (s source) indexFile(ctx context.Context, dir, name string, max int64, compatibility bool) ([]byte, error) {
+	body, err := s.get(ctx, dir+"/"+name, max)
+	if errors.Is(err, errSourceMissing) {
+		switch {
+		case name == "index.sig":
+			return nil, errNoSignature
+		case compatibility:
+			return nil, errNoMatrix
+		default:
+			return nil, errNoIndex
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer body.Close()
+	data, err := io.ReadAll(io.LimitReader(body, max+1))
+	if err != nil {
+		return nil, errSourceConnect
+	}
+	if int64(len(data)) > max {
+		return nil, errSourceInvalid
+	}
+	return data, nil
+}
+
 func (s source) check(ctx context.Context) (signedIndex, error) {
 	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
 	defer cancel()
@@ -147,14 +207,9 @@ func (s source) check(ctx context.Context) (signedIndex, error) {
 		limit  int64
 		target *[]byte
 	}{{"index.json", 2 << 20, &i.Raw}, {"index.sig", ed25519.SignatureSize, &i.Signature}} {
-		body, err := s.get(ctx, prefix+"/"+file.name, file.limit)
+		data, err := s.indexFile(ctx, prefix, file.name, file.limit, false)
 		if err != nil {
 			return i, err
-		}
-		data, err := io.ReadAll(io.LimitReader(body, file.limit+1))
-		body.Close()
-		if err != nil || int64(len(data)) > file.limit {
-			return i, errors.New("索引或签名读取失败")
 		}
 		*file.target = data
 	}

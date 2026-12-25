@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   build:
-    if: github.ref_name != 'channel-stable' && github.ref_name != 'channel-beta' && vars.VISIONNEXUS_SIGNED_RELEASE != 'true'
+    if: ${{ !startsWith(github.ref_name, 'channel-') && vars.VISIONNEXUS_SIGNED_RELEASE != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -70,14 +70,25 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   signed-release:
-    if: github.ref_name != 'channel-stable' && github.ref_name != 'channel-beta' && vars.VISIONNEXUS_SIGNED_RELEASE == 'true'
+    if: ${{ !startsWith(github.ref_name, 'channel-') && vars.VISIONNEXUS_SIGNED_RELEASE == 'true' }}
     runs-on: [self-hosted, visionnexus-release]
     environment: visionnexus-release
     concurrency:
       group: visionnexus-signed-release
       cancel-in-progress: false
     env:
+      RELEASE_PROFILE: ${{ vars.RELEASE_PROFILE || 'suite' }}
       RELEASE_TARGETS: ${{ vars.RELEASE_TARGETS }}
+      RELEASE_COMPONENTS: ${{ vars.RELEASE_COMPONENTS }}
+      RELEASE_COMPONENT_ARCHES: ${{ vars.RELEASE_COMPONENT_ARCHES }}
+      RELEASE_COMPONENT_BASE: ${{ vars.RELEASE_COMPONENT_BASE }}
+      RELEASE_COMBINATIONS: ${{ vars.RELEASE_COMBINATIONS }}
+      RELEASE_GATEWAY_VERSION: ${{ vars.RELEASE_GATEWAY_VERSION }}
+      RELEASE_GATEWAY_FROM: ${{ vars.RELEASE_GATEWAY_FROM }}
+      RELEASE_GATEWAY_NOTES: ${{ vars.RELEASE_GATEWAY_NOTES }}
+      RELEASE_UPGRADER_VERSION: ${{ vars.RELEASE_UPGRADER_VERSION }}
+      RELEASE_UPGRADER_FROM: ${{ vars.RELEASE_UPGRADER_FROM }}
+      RELEASE_UPGRADER_NOTES: ${{ vars.RELEASE_UPGRADER_NOTES }}
       RELEASE_FROM: ${{ vars.RELEASE_FROM }}
       RELEASE_GRADE: ${{ vars.RELEASE_GRADE }}
       RELEASE_SCHEMA_FROM: ${{ vars.RELEASE_SCHEMA_FROM }}
@@ -104,7 +115,10 @@ jobs:
       - name: Publish or resume from retained signed assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 scripts/release-publish.py --root "$RELEASE_DIR" --key "$RELEASE_KEY.public.pem" --channel "$RELEASE_CHANNEL"
+        run: |
+          args=()
+          if [[ "$RELEASE_PROFILE" == suite ]]; then args+=(--require-suite); fi
+          python3 scripts/release-publish.py --root "$RELEASE_DIR" --key "$RELEASE_KEY.public.pem" --channel "$RELEASE_CHANNEL" "${args[@]}"
       - name: Report incomplete distribution
         if: failure()
         run: echo '::error::同步未完成。核对两端状态，保留并补传同一批签名文件。'

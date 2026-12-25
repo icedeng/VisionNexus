@@ -438,6 +438,14 @@ func (w *worker) connect() error {
 	if ack.ConfigRevision != protocol.Number(row.ConfigRevision) || hash != remoteHash || ack.CooldownRemainingMS > 0 {
 		health = "degraded"
 	}
+	if slices.Contains(capabilities, protocol.MaintenanceCapability) {
+		initCtx, cancel := context.WithTimeout(w.ctx, 3*time.Second)
+		_, err = p.Call(initCtx, "gateway.maintenance", protocol.MaintenanceQuery{OwnerVersion: m.config.BuildVersion})
+		cancel()
+		if err != nil {
+			return err
+		}
+	}
 	w.setState("connected", health, nil)
 	return w.serve(p, ack, started)
 }

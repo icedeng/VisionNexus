@@ -36,13 +36,14 @@ type CleanupResult struct {
 	Message string    `json:"message"`
 }
 type StorageReport struct {
-	Backups     StorageUsage   `json:"backups"`
-	Packages    StorageUsage   `json:"packages"`
-	Images      StorageUsage   `json:"images"`
-	History     StorageUsage   `json:"history"`
-	LastCleanup *CleanupResult `json:"last_cleanup,omitempty"`
-	Token       string         `json:"token,omitempty"`
-	Warning     string         `json:"warning,omitempty"`
+	Components  []ComponentStorage `json:"components,omitempty"`
+	Backups     StorageUsage       `json:"backups"`
+	Packages    StorageUsage       `json:"packages"`
+	Images      StorageUsage       `json:"images"`
+	History     StorageUsage       `json:"history"`
+	LastCleanup *CleanupResult     `json:"last_cleanup,omitempty"`
+	Token       string             `json:"token,omitempty"`
+	Warning     string             `json:"warning,omitempty"`
 }
 type CleanupInput struct {
 	Token string `json:"token"`
@@ -54,20 +55,23 @@ type storageTicket struct {
 
 // 只允许执行代理根据当前现场和保存的策略重新计算出的清单。客户端不能提交路径或镜像名称。
 type storagePlan struct {
-	Report      StorageReport
-	Policy      StoragePolicy
-	Revision    int64
-	Target      Target
-	Site        Site
-	TasksDigest string
-	Backups     []Task
-	Packages    []CatalogItem
-	Images      []storageImage
-	History     []Task
+	Report          StorageReport
+	Policy          StoragePolicy
+	Revision        int64
+	Target          Target
+	Site            Site
+	TasksDigest     string
+	Backups         []Task
+	Packages        []CatalogItem
+	Images          []storageImage
+	History         []Task
+	ComponentDigest string
+	ComponentFiles  []componentCacheRecord
+	ProtectedTasks  map[string]bool
 }
 
 func (p *storagePlan) count() int {
-	return len(p.Backups) + len(p.Packages) + len(p.Images) + len(p.History)
+	return len(p.Backups) + len(p.Packages) + len(p.Images) + len(p.History) + len(p.ComponentFiles)
 }
 func (a *Agent) storageRequest(r *http.Request, actor string) (int, any) {
 	fail := func(msg string) (int, any) { return 409, map[string]string{"msg": msg} }
@@ -85,6 +89,9 @@ func (a *Agent) storageRequest(r *http.Request, actor string) (int, any) {
 		return fail("已有升级、上传或清理任务正在执行")
 	}
 	defer a.mu.Unlock()
+	if a.componentBusy() {
+		return fail("组件维护尚未完成，暂不可清理")
+	}
 	lock, err := a.lock()
 	if err != nil {
 		return fail("其他发布或备份正在执行")
@@ -168,6 +175,17 @@ func (a *Agent) planStorage(ctx context.Context, probe Probe, successID string) 
 		}
 	}
 	p.TasksDigest = hashValue(tasks)
+	records := a.planRecords()
+	p.ComponentDigest = hashValue(records)
+	p.ProtectedTasks = map[string]bool{}
+	for _, rec := range records {
+		if componentActive(rec.Plan.Phase) {
+			return p, errors.New("组件维护或恢复尚未完成，已暂停清理")
+		}
+		if rec.PlatformTask != "" && protectComponentPlan(rec) {
+			p.ProtectedTasks[rec.PlatformTask] = true
+		}
+	}
 	var last CleanupResult
 	if readJSON(filepath.Join(a.StateDir, "last-cleanup.json"), &last) == nil {
 		p.Report.LastCleanup = &last
@@ -187,6 +205,12 @@ func (a *Agent) planStorage(ctx context.Context, probe Probe, successID string) 
 	if err != nil {
 		return p, err
 	}
+	for _, task := range tasks {
+		if p.ProtectedTasks[task.ID] {
+			protected[task.Before.Image], protected[task.Before.Reference] = true, true
+			protected[task.PreviousImage], protected[task.TargetImage] = true, true
+		}
+	}
 	images, err := a.storageImages(ctx, tasks, p.Site, p.Policy.ImageKeep, protected)
 	if err != nil {
 		return p, err
@@ -196,6 +220,9 @@ func (a *Agent) planStorage(ctx context.Context, probe Probe, successID string) 
 		if im.Remove {
 			p.Images = append(p.Images, im)
 		}
+	}
+	if err = a.planComponentStorage(&p, records); err != nil {
+		return p, err
 	}
 	return p, nil
 }
@@ -215,6 +242,9 @@ func (a *Agent) executeStorage(ctx context.Context, p storagePlan, actor string)
 		if err != nil || hashValue(tasks) != p.TasksDigest {
 			return result, errors.New("升级记录已变化，请重新预览")
 		}
+		if hashValue(a.planRecords()) != p.ComponentDigest {
+			return result, errors.New("组件计划已变化，请重新预览")
+		}
 	}
 	failed := 0
 	record := func(err error) {
@@ -230,6 +260,9 @@ func (a *Agent) executeStorage(ctx context.Context, p storagePlan, actor string)
 	}
 	for _, item := range p.Packages {
 		record(a.removePackage(item))
+	}
+	for _, item := range p.ComponentFiles {
+		record(a.removeComponentCache(item))
 	}
 	for _, image := range p.Images {
 		record(a.removeStorageImage(ctx, image))

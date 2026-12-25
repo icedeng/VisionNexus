@@ -19,6 +19,7 @@ func (p Policy) schedule() string {
 func (p Policy) installPolicy() Policy {
 	p.CheckSchedule, p.CheckWeekday, p.IntervalMinutes = "", 0, 0
 	p.CheckOnLogin, p.CheckOnStartup = false, false
+	p.DisableBadge, p.DisableLoginNotice, p.DisableResultNotice = false, false, false
 	p.Storage = nil
 	p.BackupKeep = 0 // 保留数由升级成功后的应用探测提供，不改变旧代理的安装授权摘要。
 	return p
@@ -65,6 +66,12 @@ func (c *Center) tick(ctx context.Context, now time.Time) {
 		c.remember(s.Task)
 	}
 	c.automatic(ctx, now, "timer", p.Version)
+	if c.socket != "" && p.Source != "offline" {
+		var due []string
+		if c.componentRPC(ctx, "/components/due", "", "", nil, &due) == nil && len(due) > 0 {
+			_ = c.CheckComponents(ctx, due)
+		}
+	}
 }
 
 // 发起前记录尝试时间，失败也按原周期等待。登录和启动可合并同一时刻到期的定时检查。
@@ -119,7 +126,10 @@ func (c *Center) automatic(ctx context.Context, now time.Time, trigger string, v
 	}
 	c.autoRunning = true
 	c.mu.Unlock()
-	err := c.check(ctx, nil, &p)
+	err := c.check(ctx, nil, &p, nil)
+	if p.Version == c.Policy().Version {
+		c.autoComponents(ctx, p)
+	}
 	c.mu.Lock()
 	c.autoRunning = false
 	c.mu.Unlock()

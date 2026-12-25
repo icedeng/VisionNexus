@@ -16,6 +16,7 @@ import (
 )
 
 type Config struct {
+	BuildVersion        string
 	Enabled             bool
 	PlatformID          string
 	CredentialDir       string

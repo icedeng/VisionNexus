@@ -4,7 +4,7 @@
         "description": "VisionNexus 的 HTTP API 文档，包含设备、通道、GB28181、PTZ、录像与系统接口。\n\n鉴权方式：\n大多数管理接口需要在请求头中携带 `Authorization: Bearer \u003ctoken\u003e`。\n可先调用 `/login/key` 获取 RSA 公钥，再调用 `/login` 完成登录。\n\n返回约定：\n1. 成功时通常返回业务对象，或 `{ \"msg\": \"ok\" }`\n2. 失败时通常返回 `{ \"msg\": \"错误原因\" }`\n3. GB28181 查询类接口通常会同时返回结构化结果与原始 XML",
         "title": "VisionNexus API",
         "contact": {},
-        "version": "1.0.1-beta.7.1"
+        "version": "1.0.1-beta.8"
     },
     "basePath": "/",
     "paths": {

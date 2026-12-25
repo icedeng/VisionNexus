@@ -28,7 +28,7 @@ build_images() {
   esac
   cd "$root"
   make build/local GOOS=linux GOARCH="$arch" VERSION="$version"
-  CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o "build/linux_$arch/visionnexus-upgrader" ./tools/upgrade-agent
+  bash deployments/scripts/build-agent-tools.sh "$arch" "build/linux_$arch"
   local args=(--platform "linux/$arch" --build-arg "VERSION=$version")
   if [[ $mode == quick ]]; then
     docker build "${args[@]}" -f Dockerfile_zlm -t "visionnexus:$version" .

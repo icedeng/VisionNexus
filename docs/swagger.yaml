@@ -3948,7 +3948,7 @@ info:
     2. 失败时通常返回 `{ "msg": "错误原因" }`
     3. GB28181 查询类接口通常会同时返回结构化结果与原始 XML
   title: VisionNexus API
-  version: 1.0.1-beta.7.1
+  version: 1.0.1-beta.8
 paths:
   /app/metrics/api:
     get:

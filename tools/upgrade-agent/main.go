@@ -125,6 +125,7 @@ func main() {
 		defer listener.Close()
 		server := &http.Server{Handler: agent, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 20 * time.Minute, WriteTimeout: 20 * time.Minute, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
 		go agent.Schedule(ctx)
+		go agent.ComponentWorker(ctx)
 		go func() {
 			<-ctx.Done()
 			wait, stop := context.WithTimeout(context.Background(), 15*time.Second)

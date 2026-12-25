@@ -7,7 +7,7 @@ import { http } from '../../services/http'
 import { artifacts, bytes, grades, installedPackage, platform, stamp } from './presentation'
 import type { Artifact, Download, Environment, Package } from './types'
 
-const props = defineProps<{ environment: Environment; limit?: number; disabled: boolean; download?: Download; downloading: boolean; checkFailed: boolean }>()
+const props = defineProps<{ environment: Environment; componentsEnabled: boolean; limit?: number; disabled: boolean; download?: Download; downloading: boolean; checkFailed: boolean }>()
 const emit = defineEmits<{ refresh: []; download: [value: Download]; notes: [value: Artifact]; transferring: [value: boolean] }>()
 const input = ref<HTMLInputElement>()
 const file = shallowRef<File>()
@@ -21,6 +21,7 @@ const signal = controller.signal
 const disabled = computed(() => props.disabled || !!operation.value || props.downloading)
 const agent = computed(() => props.environment.capabilities.upload && !!props.limit)
 const online = computed(() => props.environment.policy.source !== 'offline')
+const componentImport = computed(() => !online.value && props.componentsEnabled)
 const checked = computed(() => !!stamp(props.environment.last_checked_at, ''))
 const updates = computed(() => props.environment.updates || [])
 const canDownload = (item: Artifact) => !item.blocked_reason && (item.purpose === 'manual' ? props.environment.capabilities.local_download : agent.value)
@@ -55,17 +56,21 @@ function begin(type: 'upload' | 'manual' | 'agent', size: number) {
 function finish() { operation.value = undefined; emit('transferring', false) }
 async function upload() {
   const body = file.value
-  if (!body || disabled.value || !props.limit) return
-  if (!body.name.endsWith('.visionnexus-release.tar.gz')) { failure.value = '请选择 .visionnexus-release.tar.gz 签名包。'; return }
-  if (!body.size || body.size > props.limit) { failure.value = `发布包为空或超过 ${bytes(props.limit)}。`; return }
+  if (!body || disabled.value) return
+  const component = body.name.endsWith('.visionnexus-component.tar.gz')
+  const limit = component ? (6 * 1024 + 1) * 1024 * 1024 : props.limit
+  if (component && !componentImport.value) { failure.value = '组件包需在离线模式下导入，请先登记代理并配置离线签名索引。'; return }
+  if (!component && !body.name.endsWith('.visionnexus-release.tar.gz')) { failure.value = '请选择平台或组件签名包。'; return }
+  if (!limit || !body.size || body.size > limit) { failure.value = `发布包为空或超过 ${bytes(limit)}。`; return }
   begin('upload', body.size)
   try {
-    const response = await http.post<Package>('/app/upgrade/packages', body, {
+    const endpoint = component ? '/app/upgrade/components/import' : '/app/upgrade/packages'
+    const response = await http.post<Package>(endpoint, body, {
       headers: { 'Content-Type': 'application/octet-stream' }, signal, timeout: 1200000,
       onUploadProgress: event => { transferred.value = event.loaded },
     })
     file.value = undefined
-    success.value = installedPackage(response.data, props.environment)
+    success.value = component ? '组件包已校验并导入，请在组件管理中核对目标版本。' : installedPackage(response.data, props.environment)
       ? `发布包 ${response.data.version} 与当前运行的构建一致，无需重复安装。`
       : `发布包 ${response.data.version} 校验通过，请核对兼容结果。`
     emit('refresh')
@@ -75,7 +80,7 @@ async function upload() {
 async function fetchRelease(item: Artifact) {
   if (disabled.value || !canDownload(item)) return
   begin(item.purpose, item.size)
-  const body = { id: item.id, purpose: item.purpose }
+  const body = { id: item.id, purpose: item.purpose === 'agent' ? 'prepare' : item.purpose }
   try {
     if (item.purpose === 'manual') {
       const response = await http.post<Blob>('/app/upgrade/download', body, {
@@ -104,14 +109,14 @@ onBeforeUnmount(() => { controller.abort(); finish() })
 </script>
 
 <template>
-  <section v-if="online || agent" class="card card-pad transfer">
+  <section v-if="online || agent || componentImport" class="card card-pad transfer">
     <div v-if="online">
       <div class="card-head">
-        <div class="button-row"><h2 class="card-title">在线更新</h2>
+        <div class="button-row"><h2 class="card-title">平台在线发布包</h2>
           <span v-if="checkFailed" class="status warning">检查失败</span>
           <span v-else-if="!environment.capabilities.check" class="status warning">{{ blocked }}</span>
           <span v-else-if="!checked" class="status">尚未检查</span>
-          <span v-else-if="!updates.length" class="status online">已是最新版本</span>
+          <span v-else-if="!updates.length" class="card-sub">暂无可下载的更新</span>
           <span v-else class="status" :class="candidates.some(canDownload) ? 'info' : 'warning'">{{ candidates.some(canDownload) ? '有可用更新' : '暂无匹配产物' }}</span>
         </div>
       </div>
@@ -139,8 +144,11 @@ onBeforeUnmount(() => { controller.abort(); finish() })
         <progress v-if="downloading" :value="download.bytes" :max="download.size" aria-label="服务端下载进度" />
       </template>
     </div>
-    <div v-if="agent" class="transfer-row">
-      <div><h2 class="card-title">离线升级</h2><p class="card-sub">上传 .visionnexus-release.tar.gz 签名包，最大 {{ bytes(limit) }}。校验通过后再确认安装。</p>
+    <div v-if="agent || componentImport" class="transfer-row">
+      <div><h2 class="card-title">导入发布包</h2>
+        <p v-if="agent" class="card-sub">平台包 .visionnexus-release.tar.gz，最大 {{ bytes(limit) }}。</p>
+        <p v-if="componentImport" class="card-sub">组件包 .visionnexus-component.tar.gz，需已配置离线签名索引。程序包最大 257 MiB，镜像包最大 6 GiB + 1 MiB。</p>
+        <p v-else-if="componentsEnabled" class="card-sub">组件包需在离线模式下导入。</p>
         <p v-if="file">{{ file.name }} · {{ bytes(file.size) }}</p>
       </div>
       <div class="button-row">

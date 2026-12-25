@@ -100,12 +100,20 @@ func (c *Center) Start(ctx context.Context, in DownloadInput) (Download, error) 
 	return c.start(ctx, in, nil)
 }
 func (c *Center) start(ctx context.Context, in DownloadInput, expected *Policy) (Download, error) {
+	// 向导准备发布包时不得附带提交无人值守安装计划。
+	prepare := in.Purpose == "prepare"
+	if prepare {
+		in.Purpose = "agent"
+	}
 	if in.Purpose != "agent" {
 		return Download{}, errors.New("服务端只接受代理安装包")
 	}
 	job, err := c.selectArtifact(ctx, in)
 	if err != nil {
 		return Download{}, err
+	}
+	if prepare {
+		job.policy.AutoInstall = false
 	}
 	a := job.artifact
 	c.mu.Lock()
@@ -115,7 +123,7 @@ func (c *Center) start(ctx context.Context, in DownloadInput, expected *Policy) 
 	}
 	for _, d := range c.downloads {
 		if d.Phase == "downloading" || d.Phase == "verifying" {
-			if d.Digest == a.SHA256 {
+			if d.Digest == a.SHA256 && !prepare {
 				return d, nil
 			}
 			return Download{}, errors.New("已有下载任务，请稍后再试")

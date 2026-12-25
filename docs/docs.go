@@ -10705,7 +10705,7 @@ const docTemplate = `{
 }`
 
 var SwaggerInfo = &swag.Spec{
-	Version:          "1.0.1-beta.7.1",
+	Version:          "1.0.1-beta.8",
 	Host:             "",
 	BasePath:         "/",
 	Schemes:          []string{},

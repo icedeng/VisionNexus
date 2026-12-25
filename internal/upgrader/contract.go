@@ -105,6 +105,11 @@ func (b Activity) Block(auto bool) string {
 const maxBackupKeep = 100
 
 type Probe struct {
+	ComponentPolicy  *Policy  `json:"component_policy,omitempty"`
+	PlatformSequence int64    `json:"platform_sequence,omitempty"`
+	PlatformIndexSHA string   `json:"platform_index_sha,omitempty"`
+	PlatformArchives []string `json:"platform_archives,omitempty"`
+	AgentSHA         string   `json:"agent_sha,omitempty"`
 	Target
 	Activity          Activity       `json:"activity"`
 	Storage           *StoragePolicy `json:"storage,omitempty"`
@@ -141,19 +146,22 @@ type Policy struct {
 	AutoCheck bool      `json:"auto_check"`
 	CheckTime string    `json:"check_time"`
 	// 未指定计划的旧策略仍由 AutoCheck 控制每日检查，保持旧维护计划的序列化摘要。
-	CheckSchedule   string         `json:"check_schedule,omitempty"`
-	CheckWeekday    int            `json:"check_weekday,omitempty"`
-	IntervalMinutes int            `json:"interval_minutes,omitempty"`
-	CheckOnLogin    bool           `json:"check_on_login,omitempty"`
-	CheckOnStartup  bool           `json:"check_on_startup,omitempty"`
-	Storage         *StoragePolicy `json:"storage,omitempty"`
-	BackupKeep      int            `json:"backup_keep,omitempty" minimum:"0" maximum:"100"` // 保留最近的成功升级备份份数，0 表示全部保留
-	Notify          bool           `json:"notify"`
-	AutoDownload    bool           `json:"auto_download"`
-	AutoInstall     bool           `json:"auto_install"`
-	Zone            string         `json:"zone"`
-	Start           string         `json:"start"`
-	End             string         `json:"end"`
+	CheckSchedule       string         `json:"check_schedule,omitempty"`
+	CheckWeekday        int            `json:"check_weekday,omitempty"`
+	IntervalMinutes     int            `json:"interval_minutes,omitempty"`
+	CheckOnLogin        bool           `json:"check_on_login,omitempty"`
+	CheckOnStartup      bool           `json:"check_on_startup,omitempty"`
+	Storage             *StoragePolicy `json:"storage,omitempty"`
+	BackupKeep          int            `json:"backup_keep,omitempty" minimum:"0" maximum:"100"` // 保留最近的成功升级备份份数，0 表示全部保留
+	Notify              bool           `json:"notify"`
+	DisableBadge        bool           `json:"disable_badge,omitempty"`
+	DisableLoginNotice  bool           `json:"disable_login_notice,omitempty"`
+	DisableResultNotice bool           `json:"disable_result_notice,omitempty"`
+	AutoDownload        bool           `json:"auto_download"`
+	AutoInstall         bool           `json:"auto_install"`
+	Zone                string         `json:"zone"`
+	Start               string         `json:"start"`
+	End                 string         `json:"end"`
 }
 
 func DefaultPolicy() Policy {
@@ -223,20 +231,21 @@ func (p Policy) Window(now time.Time) (time.Time, time.Time) {
 }
 
 type TaskAudit struct {
-	Before         Site     `json:"before"`
-	TargetEnv      string   `json:"target_env"`
-	Schema         string   `json:"schema"`
-	Build          string   `json:"build"`
-	PreviousBuild  string   `json:"previous_build"`
-	Actor          string   `json:"actor"`
-	Source         string   `json:"source"`
-	SHA256         string   `json:"sha256"`
-	PolicyVersion  int64    `json:"policy_version,omitempty"`
-	Window         string   `json:"window,omitempty"`
-	KeyHash        string   `json:"key_hash,omitempty"`
-	RequestHash    string   `json:"request_hash,omitempty"`
-	Activity       Activity `json:"activity"`
-	ResolvedBy     string   `json:"resolved_by,omitempty"`
-	Reason         string   `json:"resolution,omitempty"`
-	DeploymentHash string   `json:"deployment_hash"`
+	ComponentPlanID string   `json:"component_plan_id,omitempty"`
+	Before          Site     `json:"before"`
+	TargetEnv       string   `json:"target_env"`
+	Schema          string   `json:"schema"`
+	Build           string   `json:"build"`
+	PreviousBuild   string   `json:"previous_build"`
+	Actor           string   `json:"actor"`
+	Source          string   `json:"source"`
+	SHA256          string   `json:"sha256"`
+	PolicyVersion   int64    `json:"policy_version,omitempty"`
+	Window          string   `json:"window,omitempty"`
+	KeyHash         string   `json:"key_hash,omitempty"`
+	RequestHash     string   `json:"request_hash,omitempty"`
+	Activity        Activity `json:"activity"`
+	ResolvedBy      string   `json:"resolved_by,omitempty"`
+	Reason          string   `json:"resolution,omitempty"`
+	DeploymentHash  string   `json:"deployment_hash"`
 }

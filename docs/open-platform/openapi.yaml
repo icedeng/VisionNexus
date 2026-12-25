@@ -2511,7 +2511,7 @@
         "properties": {
           "allow_owl_signature": {
             "type": "boolean",
-            "description": "是否全站兼容旧 Owl 请求签名。默认关闭，新版请求签名始终可用。",
+            "description": "是否全站兼容旧版请求签名。默认关闭，新版请求签名始终可用。",
             "example": false
           }
         },
@@ -2535,7 +2535,7 @@
           },
           "allow_owl_signature": {
             "type": "boolean",
-            "description": "是否全站兼容旧 Owl 请求签名。默认关闭，新版请求签名始终可用。",
+            "description": "是否全站兼容旧版请求签名。默认关闭，新版请求签名始终可用。",
             "example": false
           },
           "public_url": {
@@ -3812,7 +3812,7 @@
         "type": "http"
       },
       "ApplicationSignature": {
-        "description": "VISIONNEXUS-HMAC-SHA256 Credential=<AK>,Signature=<hex>；另带Audience/timestamp/nonce/body hash。启用旧 Owl 兼容时可整套使用 OWL-HMAC-SHA256 和 X-Owl-*，规则详见 signing-v1.md",
+        "description": "VISIONNEXUS-HMAC-SHA256 Credential=<AK>,Signature=<hex>；另带Audience/timestamp/nonce/body hash。启用旧版签名兼容时可整套使用 OWL-HMAC-SHA256 和 X-Owl-*，规则详见 signing-v1.md",
         "in": "header",
         "name": "Authorization",
         "type": "apiKey"
@@ -10259,7 +10259,7 @@
             "AdminJWT": []
           }
         ],
-        "summary": "设置旧 Owl 请求签名兼容",
+        "summary": "设置旧版请求签名兼容",
         "tags": [
           "管理"
         ],

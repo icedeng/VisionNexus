@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -10,10 +11,12 @@ import (
 )
 
 type upgradeCheckInput struct {
-	Policy *upgrader.Policy `json:"policy,omitempty"`
+	InstanceIDs []string         `json:"instance_ids,omitempty"`
+	Policy      *upgrader.Policy `json:"policy,omitempty"`
 }
 
 func (uc *Usecase) registerUpgradeCenter(r gin.IRouter, admin gin.HandlerFunc, proxy func(string) gin.HandlerFunc) {
+	uc.registerComponents(r, admin, proxy)
 	center := uc.upgrade
 	reject := func(c *gin.Context, e error) { c.JSON(409, gin.H{"msg": e.Error()}) }
 	bind := func(c *gin.Context, dst any) bool {
@@ -76,6 +79,14 @@ func (uc *Usecase) registerUpgradeCenter(r gin.IRouter, admin gin.HandlerFunc, p
 			return
 		}
 		_ = http.NewResponseController(c.Writer).SetWriteDeadline(time.Now().Add(time.Minute))
+		if in.Policy == nil && len(in.InstanceIDs) > 0 {
+			_ = center.CheckComponents(c.Request.Context(), in.InstanceIDs)
+			uc.listUpgradeComponents(c, slices.Contains(in.InstanceIDs, "sightcore"))
+			return
+		}
+		if in.Policy == nil {
+			_ = uc.sightComponents(c.Request.Context(), true)
+		}
 		if e := center.Check(c.Request.Context(), in.Policy); e != nil {
 			reject(c, e)
 			return

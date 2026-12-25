@@ -54,7 +54,7 @@ func (a *Agent) savePackage(r *http.Request, item CatalogItem, created bool) (in
 
 // 调用者持有 a.mu。无法核对任务或计划时保留全部缓存。
 func (a *Agent) pruneCache(now time.Time) {
-	if a.blocked() {
+	if a.blocked() || a.componentBusy() {
 		return
 	}
 	a.planMu.Lock()
@@ -63,7 +63,7 @@ func (a *Agent) pruneCache(now time.Time) {
 	if err != nil {
 		return
 	}
-	keep := map[string]bool{}
+	keep := a.componentPlatformPackages()
 	for _, task := range tasks {
 		keep[task.PackageID] = true
 	}
@@ -112,6 +112,12 @@ func (a *Agent) pruneCache(now time.Time) {
 }
 
 type Status struct {
+	BinaryVersion   string        `json:"binary_version,omitempty"`
+	BinaryBuild     string        `json:"build,omitempty"`
+	BinarySHA256    string        `json:"binary_sha256,omitempty"`
+	Capabilities    []string      `json:"capabilities,omitempty"`
+	Service         string        `json:"service,omitempty"`
+	DeploymentHash  string        `json:"deployment_hash,omitempty"`
 	ManagedZLMFlow  bool          `json:"managed_zlm_flow,omitempty"`
 	Available       bool          `json:"available"`
 	Storage         bool          `json:"storage,omitempty"`
@@ -238,13 +244,21 @@ func (a *Agent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	actor := r.Header.Get("X-Upgrade-Actor")
 	key := r.Header.Get("Idempotency-Key")
 	path := r.URL.Path
+	if path == "/components" || strings.HasPrefix(path, "/components/") || path == "/plans" || strings.HasPrefix(path, "/plans/") {
+		reply(a.componentHTTP(r))
+		return
+	}
+	if r.Method != "GET" && a.componentBusy() {
+		fail(409, "组件升级进行中或需人工恢复")
+		return
+	}
 	if (r.Method == "GET" && path == "/storage") || (r.Method == "POST" && path == "/storage/cleanup") {
 		reply(a.storageRequest(r, actor))
 		return
 	}
 	if r.Method == "GET" && path == "/status" {
 		d := a.Deployment
-		reply(200, Status{Available: true, ManagedZLMFlow: d.Mode == "production" || d.Mode == "standalone", Storage: true, BackupRetention: true, AgentVersion: AgentVersion, Mode: d.Mode, Architecture: d.Architecture, OS: d.OS, Verified: d.Verified, MaxUploadBytes: MaxUpload, Source: "本平台签名发布库", Releases: a.catalog(), Task: a.readTask()})
+		reply(200, Status{BinaryVersion: BinaryVersion, BinaryBuild: BinaryBuild, BinarySHA256: runningDigest(), Capabilities: agentCapabilities, Service: strings.TrimPrefix(d.Project+" / "+d.Service, " / "), DeploymentHash: a.deploymentHash(), Available: true, ManagedZLMFlow: d.Mode == "production" || d.Mode == "standalone", Storage: true, BackupRetention: true, AgentVersion: AgentVersion, Mode: d.Mode, Architecture: d.Architecture, OS: d.OS, Verified: d.Verified, MaxUploadBytes: MaxUpload, Source: "本平台签名发布库", Releases: a.catalog(), Task: a.readTask()})
 		return
 	}
 	if r.Method == "GET" && (path == "/tasks" || strings.HasPrefix(path, "/tasks/")) {
@@ -303,6 +317,15 @@ func (a *Agent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if path == "/plan" {
+		if !a.mu.TryLock() {
+			fail(409, "另有维护任务")
+			return
+		}
+		defer a.mu.Unlock()
+		if a.componentBusy() || a.reserved([]ComponentStep{{InstanceID: "platform"}}, "") {
+			fail(409, "视频平台已在组件计划中")
+			return
+		}
 		var plan Plan
 		if json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&plan) != nil || plan.Policy.Validate() != nil || !plan.Policy.AutoInstall || plan.Policy.Version < 1 || plan.Policy.Actor == "" || !idPattern.MatchString(plan.PackageID) || !digestPattern.MatchString(plan.Digest) || !digestPattern.MatchString(plan.ArchiveSHA256) || !plan.ExpiresAt.After(time.Now()) || !a.Deployment.Verified {
 			fail(409, "调度不可用")
@@ -357,7 +380,7 @@ func (a *Agent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			a.mu.Unlock()
 		}
 	}()
-	if a.blocked() {
+	if a.blocked() || a.componentBusy() {
 		fail(409, "有任务执行中或需人工恢复")
 		return
 	}
@@ -386,6 +409,10 @@ func (a *Agent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(200, f.Preflight)
 	case "/installations":
+		if a.reserved([]ComponentStep{{InstanceID: "platform"}}, "") {
+			fail(409, "视频平台已有组件预约")
+			return
+		}
 		f, ok := a.tickets[in.PreflightID]
 		if !ok || f.Actor != actor || f.PackageID != in.PackageID {
 			fail(409, "预检已失效或身份不匹配，请重新预检")
@@ -488,7 +515,7 @@ func (a *Agent) schedule(ctx context.Context, now time.Time) {
 			a.mu.Unlock()
 		}
 	}()
-	if a.blocked() {
+	if a.blocked() || a.componentBusy() || a.reserved([]ComponentStep{{InstanceID: "platform"}}, "") {
 		return
 	}
 	window := start.Format(time.DateOnly)

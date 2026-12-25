@@ -4,6 +4,15 @@
 
 新服务器默认使用[独立三服务部署](#独立三服务部署)。`deploy.sh` 省略模式时按 `standalone` 执行，`down` 必须指定模式。需要定时备份和巡检时选用同样采用三服务的[生产运维部署](#生产运维部署)。详见[部署方式对照表](../../deployments/README.md)。以下均从仓库根目录执行，适用于新安装。已有数据库请先阅读[迁移说明](database.md)。
 
+## 已有站点更名
+
+更换应用镜像不会同步修改宿主机服务、网络、证书或外部调用方。切换前先记录正在使用的 Compose 项目、容器挂载、设备心跳和在线通道数，确认无观看连接、录像写入或升级任务，并保留可恢复的配置、数据库和镜像。
+
+- **公网网关**　同时核对所属平台和独立网关。变更平台 ID 时，同步更新平台配置、网关记录、客户端证书 CN、网关授权配置及持久状态中的平台身份。保持网关 ID 和设备绑定不变。检查 `visionnexus-gateway.service` 的账号、启动路径和写入权限，按[网关运维指南](../../extensions/accessgateway/docs/operations.md)验证双向 TLS 和所属平台重连。
+- **容器和网络**　检查实际入口脚本、健康检查、环境变量及数据库初始化脚本。迁库时先按[数据库迁移指南](database.md)在隔离副本验证恢复。替换外部网络时保留所需的子网、网关和固定地址，并同步检查 Docker、containerd 的 systemd 覆盖配置、防火墙及启动后脚本。
+- **客户端**　[旧版签名兼容](../open-platform/signing-v1.md#旧版请求签名)与 Audience 分别生效。仍有调用时保留原 Audience 和所需的兼容配置。先确认调用方已切换，再关闭兼容。变更 ONVIF 用户名时同步更新使用该账号的客户端。
+- **复核和清理**　按[升级代理登记流程](upgrade-platforms.md#登记与启用)核对变更后的部署。检查 HTTP、宿主机 SIP UDP、设备心跳、在线通道、网关连接和第三方调用。仅清理已停用且无依赖的资源，保留历史业务数据和回退副本。
+
 ## 环境与镜像
 
 - 运行主机使用 Linux、Bash、OpenSSL、Docker Engine 和支持 `host-gateway`、`up --wait` 的 Docker Compose 插件。生产运维还需要 root、systemd、util-linux、GNU tar 和 logrotate。使用本机 Docker 引擎，避免远程 Docker 上下文挂载到错误主机。

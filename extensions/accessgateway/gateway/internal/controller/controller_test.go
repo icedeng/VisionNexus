@@ -164,6 +164,10 @@ func TestRestartClosesUncommittedReceiptsWithoutInventingSuccess(t *testing.T) {
 
 func TestExtensionCapabilitiesRemainCompatibleWithOldA(t *testing.T) {
 	c := testController(t)
+	if slices.Contains(c.Probe(protocol.MaintenanceCapability).Capabilities, protocol.MaintenanceCapability) {
+		t.Fatal("未启用维护通道时不能声明可升级")
+	}
+	c.config.MaintenanceEnabled = true
 	old := c.Probe()
 	for _, cap := range protocol.ExtensionCapabilities {
 		if slices.Contains(old.Capabilities, cap) {
@@ -175,5 +179,83 @@ func TestExtensionCapabilitiesRemainCompatibleWithOldA(t *testing.T) {
 		if !slices.Contains(current.Capabilities, cap) {
 			t.Fatal("新 A 未协商到扩展能力", cap)
 		}
+	}
+}
+
+func TestMaintenanceSurvivesGatewayRestart(t *testing.T) {
+	c := testController(t)
+	p := protocol.MaintenancePlan{PlanID: "test", InstanceID: "gw", GatewayID: "b1", OwnerID: "a", TargetVersion: "v1.1.0", SHA256: strings.Repeat("f", 64), Revision: string(c.revision), Nonce: uuid.NewString()}
+	c.config.MaintenanceEnabled = true
+	if e := c.saveMaintenance(protocol.MaintenanceState{Plan: &p, Phase: "switching"}); e != nil {
+		t.Fatal(e)
+	}
+	restarted, e := New(t.Context(), c.config, c.store)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer restarted.Close()
+	if !restarted.draining || restarted.maintenanceStatus().State.Phase != "switching" {
+		t.Fatal("maintenance was lost on restart")
+	}
+	if _, err := restarted.execute(t.Context(), lease.Owner{}, transport.Incoming{Payload: &protocol.Resume{ConfigRevision: c.revision}}); err == nil {
+		t.Fatal("ordinary resume bypassed frozen maintenance")
+	}
+	if _, err := restarted.maintenanceLocal(protocol.LocalMaintenance{Action: "resume", Plan: &p}); err == nil {
+		t.Fatal("unverified candidate resumed")
+	}
+}
+
+func TestMaintenanceReservationAndDrainGates(t *testing.T) {
+	c := testController(t)
+	c.config.MaintenanceEnabled = true
+	c.ready, c.maintenanceNegotiated, c.peer = true, true, &transport.Peer{}
+	defer func() { c.peer = nil }()
+	c.owner.Epoch = "1"
+	c.ownerVersion = "v1.0.1"
+	p := protocol.MaintenancePlan{PlanID: "first", InstanceID: "gw", GatewayID: "b1", OwnerID: "a", TargetVersion: "v1.1.0", SHA256: strings.Repeat("f", 64), Revision: string(c.revision), Nonce: uuid.NewString(), NotBefore: time.Now().Add(time.Hour).Unix(), WindowEnd: time.Now().Add(2 * time.Hour).Unix()}
+	local := func(action string, allow bool) {
+		t.Helper()
+		if _, e := c.maintenanceLocal(protocol.LocalMaintenance{Action: action, Plan: &p}); (e == nil) != allow {
+			t.Fatalf("%s allow=%t: %v", action, allow, e)
+		}
+	}
+	grant := func(phase string, allow bool) {
+		t.Helper()
+		g := protocol.MaintenanceGrant{Plan: p, Generation: c.generation, Epoch: "1", OwnerVersion: c.ownerVersion, Phase: phase, Expires: p.WindowEnd, Signature: "checked-by-host"}
+		if _, e := c.maintenanceRemote(protocol.MaintenanceQuery{OwnerVersion: c.ownerVersion, Grant: &g}); (e == nil) != allow {
+			t.Fatalf("%s allow=%t: %v", phase, allow, e)
+		}
+	}
+	local("request", true)
+	p.PlanID = "other"
+	local("request", false)
+	p.PlanID = "first"
+	grant("approved", true)
+	local("begin", false)
+	local("cancel", true)
+	p.NotBefore, p.Nonce = time.Now().Add(-time.Minute).Unix(), uuid.NewString()
+	local("request", true)
+	grant("approved", true)
+	c.owner.Epoch = "2"
+	local("begin", false)
+	c.owner.Epoch = "1"
+	local("begin", true)
+	if e := c.store.Update(func(d *state.Data) error { d.Ports["30001"] = time.Now().Add(time.Minute); return nil }); e != nil {
+		t.Fatal(e)
+	}
+	grant("ready", false)
+	if e := c.store.Update(func(d *state.Data) error { delete(d.Ports, "30001"); return nil }); e != nil {
+		t.Fatal(e)
+	}
+	grant("ready", true)
+	local("commit", true)
+	c.generation = uuid.NewString()
+	grant("verifying", true)
+	local("resume", true)
+	local("abort", false)
+	grant("recovering", true)
+	grant("restored", true)
+	if c.draining {
+		t.Fatal("maintenance did not resume")
 	}
 }
