@@ -148,3 +148,26 @@ func TestCenterSignedIndexAndPolicy(t *testing.T) {
 		t.Fatal("暂停策略未撤销既有授权")
 	}
 }
+
+func TestCenterPlanNoticeAndPolicyCompatibility(t *testing.T) {
+	c := NewCenter(t.TempDir(), "", func(context.Context) Target { return Target{} })
+	p := DefaultPolicy()
+	p.DisableBadge, p.DisableLoginNotice, p.DisableResultNotice = true, true, true
+	if hashValue(p.installPolicy()) != hashValue(DefaultPolicy()) {
+		t.Fatal("提醒设置改变了旧代理使用的安装策略摘要")
+	}
+	c.state.Policy = p
+	plan := ComponentPlan{ID: newID(), Phase: "succeeded", UpdatedAt: time.Now().UTC(), Steps: []ComponentStep{{Name: "宿主机升级代理"}}, Message: "已验证"}
+	c.rememberPlans([]ComponentPlan{plan})
+	c.state.Policy.DisableResultNotice = false
+	c.rememberPlans([]ComponentPlan{plan})
+	if len(c.state.Notifications) != 0 {
+		t.Fatal("关闭结果通知期间的记录被重复推送")
+	}
+	plan.ID, plan.UpdatedAt = newID(), plan.UpdatedAt.Add(time.Second)
+	c.rememberPlans([]ComponentPlan{plan})
+	c.rememberPlans([]ComponentPlan{plan})
+	if len(c.state.Notifications) != 1 {
+		t.Fatal("同一计划只应通知一次")
+	}
+}

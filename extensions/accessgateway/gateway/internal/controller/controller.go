@@ -38,34 +38,37 @@ type cached struct {
 	resourceID string
 }
 type Controller struct {
-	mu         sync.Mutex
-	ctx        context.Context
-	cancel     context.CancelFunc
-	config     config.Config
-	store      *state.Store
-	generation string
-	epoch      int64
-	reserved   bool
-	ready      bool
-	closed     bool
-	peer       *transport.Peer
-	owner      lease.Owner
-	effective  protocol.EffectiveConfig
-	revision   protocol.Decimal
-	configHash string
-	draining   bool
-	prepared   map[string]prepared
-	cache      map[string]*cached
-	Hub        *sip.Hub
-	Registry   *lease.Registry
-	Ports      *media.Ports
-	Media      *media.Manager
-	Budget     *media.Budget
-	Transfers  *transfer.Manager
-	wg         sync.WaitGroup
-	sample     atomic.Int64
-	started    time.Time
-	counters   transport.Counters
+	maintenanceMu         sync.Mutex
+	ownerVersion          string
+	maintenanceNegotiated bool
+	mu                    sync.Mutex
+	ctx                   context.Context
+	cancel                context.CancelFunc
+	config                config.Config
+	store                 *state.Store
+	generation            string
+	epoch                 int64
+	reserved              bool
+	ready                 bool
+	closed                bool
+	peer                  *transport.Peer
+	owner                 lease.Owner
+	effective             protocol.EffectiveConfig
+	revision              protocol.Decimal
+	configHash            string
+	draining              bool
+	prepared              map[string]prepared
+	cache                 map[string]*cached
+	Hub                   *sip.Hub
+	Registry              *lease.Registry
+	Ports                 *media.Ports
+	Media                 *media.Manager
+	Budget                *media.Budget
+	Transfers             *transfer.Manager
+	wg                    sync.WaitGroup
+	sample                atomic.Int64
+	started               time.Time
+	counters              transport.Counters
 }
 
 func New(parent context.Context, c config.Config, store *state.Store) (*Controller, error) {
@@ -76,6 +79,10 @@ func New(parent context.Context, c config.Config, store *state.Store) (*Controll
 		return nil, e
 	}
 	persisted := store.Snapshot()
+	if persisted.Maintenance.Frozen() && !c.MaintenanceEnabled {
+		cancel()
+		return nil, fmt.Errorf("cannot disable maintenance during an unfinished upgrade")
+	}
 	if e := store.Update(func(d *state.Data) error {
 		for i := range d.Transfers {
 			if !d.Transfers[i].Committed {
@@ -124,6 +131,11 @@ func New(parent context.Context, c config.Config, store *state.Store) (*Controll
 	v.Budget = media.NewBudget(a, b)
 	v.Media = media.NewManager(ctx, v.Registry, v.Hub, v.Ports, v.Budget, initial, revision, v.Event)
 	v.Transfers = transfer.New(ctx, v.Registry, v.Hub, v.Ports, v.Budget, store, initial, revision, c.MaxTransferRecords, v.Event)
+	if persisted.Maintenance.Frozen() {
+		v.draining = true
+		v.Media.Drain(true)
+		v.Transfers.Drain(true)
+	}
 	v.Media.Counters = &v.counters
 	v.Registry.Counters = &v.counters
 	v.Transfers.Counters = &v.counters
@@ -132,6 +144,11 @@ func New(parent context.Context, c config.Config, store *state.Store) (*Controll
 func (c *Controller) Start() error {
 	if e := c.Hub.Start(c.config.SIPListen); e != nil {
 		return e
+	}
+	if c.config.MaintenanceEnabled {
+		if e := c.startMaintenance(); e != nil {
+			return e
+		}
 	}
 	c.wg.Add(1)
 	go c.observe()
@@ -153,6 +170,9 @@ func (c *Controller) Close() error {
 }
 func (c *Controller) Capabilities() []string {
 	caps := []string{"gateway_info_v1", "media_inspect_v1", "alarm_spool_v1", "sip_resume_v1", "sip_udp", "sip_tcp", "rtp_udp", "rtp_tcp_passive", "rtp_tcp_active", "rtcp_udp", "rtcp_tcp_mux", "playback", "rtp_download", "voice_duplex", "broadcast", "cascade"}
+	if c.config.MaintenanceEnabled {
+		caps = append(caps, protocol.MaintenanceCapability)
+	}
 	if c.config.Platform.MaxTransferSessions > 0 {
 		caps = append(caps, "raw_tcp_download")
 		if c.config.TaskListen != "" && c.config.TaskPublicBaseURL != nil {
@@ -290,6 +310,8 @@ func (c *Controller) ServeControl(conn *websocket.Conn, fingerprint string, exte
 		return
 	}
 	c.mu.Lock()
+	c.ownerVersion = ""
+	c.maintenanceNegotiated = slices.Contains(reply.Capabilities, protocol.MaintenanceCapability)
 	c.ready = true
 	c.mu.Unlock()
 	workerCtx, stop := context.WithCancel(c.ctx)

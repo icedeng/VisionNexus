@@ -35,6 +35,15 @@ func (a *Agent) pruneBackups(id string, keep int) error {
 			return errors.New("存在未完成或待恢复的任务")
 		}
 	}
+	protected := map[string]bool{}
+	for _, rec := range a.planRecords() {
+		if componentActive(rec.Plan.Phase) {
+			return errors.New("组件维护尚未完成，暂停清理")
+		}
+		if rec.PlatformTask != "" && protectComponentPlan(rec) {
+			protected[rec.PlatformTask] = true
+		}
+	}
 	root, err := os.OpenRoot(a.Root)
 	if err != nil {
 		return err
@@ -47,7 +56,7 @@ func (a *Agent) pruneBackups(id string, keep int) error {
 	defer base.Close()
 	var failures []error
 	for _, task := range tasks {
-		if task.Phase != "succeeded" || task.DeploymentHash != current.DeploymentHash || task.BackupPrunedAt != nil {
+		if task.Phase != "succeeded" || task.DeploymentHash != current.DeploymentHash || task.BackupPrunedAt != nil || protected[task.ID] {
 			continue
 		}
 		// 不完整的备份不占用保留名额。本次备份异常时停止全部清理。

@@ -61,7 +61,7 @@ func (a *Agent) planTaskFiles(p *storagePlan, tasks []Task, successID string) er
 			if err != nil || !info.Mode().IsRegular() {
 				return errors.New("历史任务文件异常")
 			}
-			trim := p.Policy.HistoryKeep > 0 && i > 0 && p.Report.History.Count >= p.Policy.HistoryKeep && (task.Phase == "succeeded" || task.Phase == "skipped" || task.Phase == "failed" && task.Backup == "")
+			trim := !p.ProtectedTasks[task.ID] && p.Policy.HistoryKeep > 0 && i > 0 && p.Report.History.Count >= p.Policy.HistoryKeep && (task.Phase == "succeeded" || task.Phase == "skipped" || task.Phase == "failed" && task.Backup == "")
 			p.Report.History.add(info.Size(), trim)
 			if trim {
 				body, _ := json.MarshalIndent(compactHistory(task), "", "  ")
@@ -86,7 +86,7 @@ func (a *Agent) planTaskFiles(p *storagePlan, tasks []Task, successID string) er
 		remove := false
 		if valid && task.Phase == "succeeded" {
 			kept++
-			remove = p.Policy.BackupKeep > 0 && kept > p.Policy.BackupKeep
+			remove = !p.ProtectedTasks[task.ID] && p.Policy.BackupKeep > 0 && kept > p.Policy.BackupKeep
 			if remove {
 				p.Backups = append(p.Backups, task)
 			}
@@ -149,10 +149,10 @@ func validPackageDir(dir *os.Root) bool {
 
 // 按语义版本对历史在线包去重计数。预检、计划、恢复、离线导入、当前和更新版本均不删除。
 func (a *Agent) planPackages(p *storagePlan, tasks []Task) (map[string]bool, error) {
-	protected := map[string]bool{}
+	protected := a.componentPlatformPackages()
 	images := map[string]bool{}
 	for i, t := range tasks {
-		if i == 0 || t.DeploymentHash != a.deploymentHash() || t.Phase != "succeeded" && t.Phase != "skipped" {
+		if i == 0 || p.ProtectedTasks[t.ID] || t.DeploymentHash != a.deploymentHash() || t.Phase != "succeeded" && t.Phase != "skipped" {
 			protected[t.PackageID] = true
 		}
 	}

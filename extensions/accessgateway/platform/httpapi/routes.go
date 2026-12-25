@@ -33,7 +33,23 @@ func (a *API) Register(router gin.IRouter, admin gin.HandlerFunc) {
 	migrations.POST("", a.createMigration)
 	migrations.GET("/:id", a.getMigration)
 	migrations.POST("/:id/cancel", a.cancelMigration)
+	router.GET("/access_gateway_maintenance", admin, a.ready, func(c *gin.Context) {
+		items, err := a.service.MaintenanceRequests(c.Request.Context())
+		getResult(c, gin.H{"items": items}, err)
+	})
 	r := router.Group("/access_gateways", admin, a.ready)
+	r.POST("/:id/maintenance", func(c *gin.Context) {
+		m, ok := a.mutation(c, true)
+		if !ok {
+			return
+		}
+		var req service.MaintenanceDecision
+		if !decode(c, &req) {
+			return
+		}
+		v, e := a.service.DecideMaintenance(c.Request.Context(), m, c.Param("id"), req)
+		respond(c, v, e)
+	})
 	r.GET("", a.list)
 	r.POST("", a.create)
 	r.POST("/connection-test", a.draftTest)

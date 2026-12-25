@@ -40,6 +40,8 @@ type Environment struct {
 	Policy               Policy              `json:"policy"`
 	CredentialConfigured bool                `json:"credential_configured"`
 	NextWindow           *time.Time          `json:"next_window,omitempty"`
+	LastFullCheck        *time.Time          `json:"last_full_check,omitempty"`
+	NextPlanWindow       *time.Time          `json:"next_plan_window,omitempty"`
 	LastCheckedAt        *time.Time          `json:"last_checked_at,omitempty"`
 	CheckError           string              `json:"check_error,omitempty"`
 	Updates              []Update            `json:"updates"`
@@ -48,18 +50,20 @@ type Environment struct {
 	Downloads            []Download          `json:"downloads"`
 }
 type centerState struct {
-	Policy        Policy
-	Cache         signedIndex
-	Marks         map[string]watermark
-	Checked       *time.Time
-	Failure       string
-	History       []Task
-	Notifications []Notification
-	Attempts      string
-	LastAuto      time.Time
-	Discovered    string
-	Reminders     map[string]reminder
-	PolicyHistory []Policy
+	Policy         Policy
+	Cache          signedIndex
+	Marks          map[string]watermark
+	FullCheck      *time.Time
+	LastPlanNotice time.Time
+	Checked        *time.Time
+	Failure        string
+	History        []Task
+	Notifications  []Notification
+	Attempts       string
+	LastAuto       time.Time
+	Discovered     string
+	Reminders      map[string]reminder
+	PolicyHistory  []Policy
 }
 type Center struct {
 	mu               sync.Mutex
@@ -204,7 +208,7 @@ func (c *Center) remember(t *Task) {
 			next.History = append(next.History, old)
 		}
 	}
-	if !active(t.Phase) {
+	if !active(t.Phase) && t.ComponentPlanID == "" && !next.Policy.DisableResultNotice {
 		next.notify(t.Version + " · " + t.Message)
 	}
 	_ = c.save(next)
@@ -217,7 +221,7 @@ func (c *Center) Environment(ctx context.Context) Environment {
 	defer c.mu.Unlock()
 	s := c.state
 	p := s.Policy
-	e := Environment{Target: t, AgentState: state, AgentVersion: status.AgentVersion, Policy: p, LastCheckedAt: s.Checked, CheckError: s.Failure, Notifications: s.Notifications, History: s.History, Downloads: slices.Clone(c.downloads), Capabilities: map[string]bool{}, BlockedReasons: map[string][]string{}, Updates: []Update{}}
+	e := Environment{Target: t, AgentState: state, AgentVersion: status.AgentVersion, Policy: p, LastCheckedAt: s.Checked, LastFullCheck: s.FullCheck, CheckError: s.Failure, Notifications: s.Notifications, History: s.History, Downloads: slices.Clone(c.downloads), Capabilities: map[string]bool{}, BlockedReasons: map[string][]string{}, Updates: []Update{}}
 	// 离线时管理端会回退到最近任务缓存，避免重新展示超出保留数的历史详情。
 	if p.Storage != nil && p.Storage.HistoryKeep > 0 && len(e.History) > p.Storage.HistoryKeep {
 		e.History = e.History[:p.Storage.HistoryKeep]
@@ -245,9 +249,17 @@ func (c *Center) Environment(ctx context.Context) Environment {
 	can("backup_retention", state == "ready" && status.Verified && status.BackupRetention, "需连接支持备份清理的宿主机升级代理")
 	can("install", install, reason)
 	can("schedule", install, reason)
+	now := time.Now()
+	start, end := p.Window(now)
 	if p.AutoInstall {
-		start, _ := p.Window(time.Now())
-		e.NextWindow = &start
+		current := start
+		e.NextWindow = &current
+	}
+	if !start.After(now) {
+		start, _ = p.Window(end)
+	}
+	if start.After(now) {
+		e.NextPlanWindow = &start
 	}
 	src, err := sourceFor(p, c.key)
 	if c.fault != nil {
@@ -285,6 +297,21 @@ func (c *Center) Authorize(p *Probe) {
 	defer c.mu.Unlock()
 	s := c.state
 	p.PolicyVersion = s.Policy.Version
+	policy := s.Policy
+	policy.Root = ""
+	policy.DisableBadge, policy.DisableLoginNotice, policy.DisableResultNotice = false, false, false
+	p.ComponentPolicy = &policy
+	if src, e := sourceFor(s.Policy, c.key); e == nil && s.Failure == "" && c.fault == nil {
+		if idx, _, err := src.verify(s.Cache, s.Marks[src.domain()]); err == nil {
+			p.PlatformIndexSHA = Digest(s.Cache.Raw)
+			p.PlatformSequence = idx.Sequence
+			for _, u := range idx.Match(p.Target) {
+				if u.Purpose == "agent" && u.BlockedReason == "" {
+					p.PlatformArchives = append(p.PlatformArchives, u.SHA256)
+				}
+			}
+		}
+	}
 	p.BackupKeep = s.Policy.BackupKeep
 	p.Storage = s.Policy.Storage
 	p.PolicyHash = hashValue(s.Policy.installPolicy())
@@ -363,6 +390,7 @@ func (c *Center) persistPolicy(p Policy, actor string) error {
 		next.Discovered = ""
 		next.Cache = signedIndex{}
 		next.Checked = nil
+		next.FullCheck = nil
 		next.Failure = ""
 	}
 	if err := c.save(next); err != nil {
@@ -377,11 +405,11 @@ func (c *Center) Check(ctx context.Context, test *Policy) error {
 		return errors.New("正在检查更新")
 	}
 	defer c.checking.Unlock()
-	return c.check(ctx, test, nil)
+	return c.check(ctx, test, nil, nil)
 }
 
 // 调用方持有 checking。自动触发时再次核对发起检查的策略。
-func (c *Center) check(ctx context.Context, test, expected *Policy) error {
+func (c *Center) check(ctx context.Context, test, expected *Policy, ids []string) (result error) {
 	c.mu.Lock()
 	p := c.state.Policy
 	gen := c.generation
@@ -404,6 +432,15 @@ func (c *Center) check(ctx context.Context, test, expected *Policy) error {
 	defer cancel()
 	stop := context.AfterFunc(gen, cancel)
 	defer stop()
+	if test == nil && c.socket != "" && (len(ids) != 1 || ids[0] != "platform") {
+		done := make(chan error, 1)
+		go func() { done <- c.refreshComponents(ctx, p, ids) }()
+		defer func() {
+			if err := <-done; err != nil && result == nil && expected == nil {
+				result = err
+			}
+		}()
+	}
 	cache, err := src.check(ctx)
 	t := c.target(ctx)
 	c.mu.Lock()
@@ -412,6 +449,10 @@ func (c *Center) check(ctx context.Context, test, expected *Policy) error {
 		return errors.New("更新策略已变化")
 	}
 	next := c.state
+	if test == nil && len(ids) == 0 {
+		now := time.Now().UTC()
+		next.FullCheck = &now
+	}
 	var idx Index
 	var mark watermark
 	if err == nil {

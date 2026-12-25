@@ -83,7 +83,12 @@ class GitHub:
 
     def target(self, key):
         parts = key.split('/')
-        tag = parts[1] if parts[0] == 'releases' else 'channel-' + parts[0]
+        if parts[0] == 'components':
+            tag = parts[3] if parts[2] == 'releases' else f'channel-{parts[1]}-{parts[2]}'
+        elif parts[0] == 'compatibility':
+            tag = 'channel-compatibility-' + parts[1]
+        else:
+            tag = parts[1] if parts[0] == 'releases' else 'channel-' + parts[0]
         return tag, parts[-1]
 
     def read(self, key, dest):
@@ -137,24 +142,84 @@ class Directory:
                 os.replace(staged, target)
 
 
+def check_suite(indexes):
+    docs = {name: index for name, _, index in indexes}
+    if set(docs) != {'platform', 'gateway', 'upgrader', 'compatibility'}:
+        raise ValueError('统一发行需要平台、网关、代理及兼容清单')
+    if len({doc['sequence'] for doc in docs.values()}) != 1:
+        raise ValueError('统一发行的四份索引序号必须一致')
+    versions = set()
+    builds = set()
+    for name in ('platform', 'gateway', 'upgrader'):
+        releases = docs[name]['releases']
+        expected = {(arch, purpose) for arch in ('amd64', 'arm64')
+                    for purpose in (('agent', 'manual') if name == 'platform' else (name,))}
+        actual = set()
+        for item in releases:
+            if item['os'] != 'linux' or name == 'platform' and item['artifact_type'] != 'service':
+                raise ValueError('统一发行只接收 Linux 独立服务')
+            actual.add((item['architecture'], item.get('purpose', name)))
+            versions.add(item['version'])
+            if name != 'platform':
+                builds.add(item['build'])
+        if actual != expected or len(releases) != len(expected):
+            raise ValueError(f'{name} 需要 amd64、arm64 两种架构的完整产物')
+    if len(versions) != 1 or len(builds) != 1:
+        raise ValueError('统一发行的组件版本或构建不一致')
+    version = versions.pop()
+    rows = docs['compatibility']['combinations']
+    for keys in [('platform', 'upgrader'), ('platform', 'upgrader', 'gateway', 'gateway_owner')]:
+        if dict.fromkeys(keys, version) not in rows:
+            raise ValueError('兼容清单缺少全套目标版本组合')
+    print('三组件双架构完整性检查通过', version, builds.pop(), flush=True)
+
+
 def publish(args, tmp):
     tool = tmp / 'release-package'
     run('go', 'build', '-o', tool, './tools/release-package')
     channel = args.channel
     root = args.root.resolve()
 
-    def verify(directory):
-        run(tool, '-verify-index', directory, '-key', args.key, '-channel', channel)
+    def verify(name, directory):
+        if name == 'platform':
+            run(tool, '-verify-index', directory, '-key', args.key, '-channel', channel)
+        else:
+            run(tool, '-verify-components', 'index', '-component', name,
+                '-component-root', directory, '-key', args.key, '-channel', channel)
 
-    verify(root / channel)
-    index_path = channel + '/index.json'
-    sig_path = channel + '/index.sig'
-    index = json.loads((root / index_path).read_bytes())
-    if not index['releases']:
-        raise ValueError('发布索引为空')
-    for item in index['releases']:
-        if digest(root / item['path']) != (item['size'], item['sha256']):
-            raise ValueError('本地发布文件与签名索引不符')
+    # 始终让兼容清单最后生效。没有平台索引的独立批次不更新平台通道。
+    indexes = []
+    items = []
+
+    def include(name, prefix):
+        verify(name, root / prefix)
+        index = json.loads((root / prefix / 'index.json').read_bytes())
+        if name != 'compatibility':
+            if not index['releases']:
+                raise ValueError('发布索引为空')
+            for item in index['releases']:
+                if digest(root / item['path']) != (item['size'], item['sha256']):
+                    raise ValueError('本地发布文件与签名索引不符')
+                items.append(item)
+        indexes.append((name, prefix, index))
+
+    if (root / channel).exists():
+        include('platform', channel)
+    if (root / 'components').exists() or (root / 'compatibility').exists():
+        run(tool, '-verify-components', 'release', '-component-root', root,
+            '-key', args.key, '-channel', channel)
+        for directory in sorted((root / 'components').glob('*/' + channel)):
+            include(directory.parent.name, directory.relative_to(root).as_posix())
+        include('compatibility', f'compatibility/{channel}')
+    if not items:
+        raise ValueError('未找到待发布的签名索引和产物')
+    if args.require_suite:
+        check_suite(indexes)
+    families = {name in ('sightcore', 'sightcore-worker') for name, _, _ in indexes if name != 'compatibility'}
+    if len(families) != 1:
+        raise ValueError('SightCore 组件使用独立公钥和发行目录')
+    if True in families and not args.check and (not args.mirror or args.mirror.rstrip('/') == OFFICIAL.rstrip('/')):
+        raise ValueError('请用 --mirror 指定 SightCore 独立发行根，禁止写入视枢通道')
     if args.check:
         print('本地签名、产物大小和摘要一致')
         return
@@ -162,13 +227,13 @@ def publish(args, tmp):
         targets = [OSS(args.mirror, args.region, args.oss_internal, args.oss_config) if args.mirror.startswith('oss://') else Directory(args.mirror)]
     else:
         targets = [OSS(OFFICIAL, internal=args.oss_internal, config=args.oss_config), GitHub()]
-        for version in {item['version'] for item in index['releases']}:
+        for version in {item['version'] for item in items}:
             ref = run('git', 'rev-parse', '--verify', f'refs/tags/{version}^{{commit}}').strip()
             if run('gh', 'api', f'repos/{REPO}/commits/{version}', '--jq', '.sha').strip() != ref:
                 raise ValueError('GitHub 和本地版本标签的提交不一致')
     fetched = tmp / 'fetched'
 
-    def compare(target, path, immutable):
+    def compare(target, path, immutable, catalog=None):
         fetched.unlink(missing_ok=True)
         if not target.read(path, fetched):
             return False
@@ -176,30 +241,38 @@ def publish(args, tmp):
             return True
         if immutable:
             raise ValueError(f'{target.name} 已存在不同内容的 {path}，拒绝覆盖')
-        if path == index_path and json.loads(fetched.read_bytes())['sequence'] >= index['sequence']:
-            raise ValueError('禁止通道序号回退或同序号覆盖')
+        if catalog is not None:
+            previous = json.loads(fetched.read_bytes())
+            if previous['sequence'] >= catalog['sequence']:
+                raise ValueError('禁止通道序号回退或同序号覆盖')
+            if path.startswith('compatibility/'):
+                if set(previous['indexes']) - set(catalog['indexes']) - {'platform'}:
+                    raise ValueError('需从上一批发行目录复用未改动组件，避免移除既有支持')
         return False
 
-    # 只有所有源上的版本文件均回读成功后才允许推进通道。
     for target in targets:
-        compare(target, index_path, False)
-        for item in index['releases']:
+        for _, prefix, index in indexes:
+            compare(target, prefix + '/index.json', False, index)
+    for target in targets:
+        for item in items:
             path = item['path']
             if not compare(target, path, True):
                 target.write(path, root / path, True)
                 if not compare(target, path, True):
                     raise RuntimeError(f'{target.name} 回读失败，通道未更新')
-    for target in targets:
-        for path in (index_path, sig_path):
-            if not compare(target, path, False):
-                target.write(path, root / path, False)
-        for path in (index_path, sig_path):
-            dest = tmp / Path(path).name
-            dest.unlink(missing_ok=True)
-            if not target.read(path, dest) or digest(dest) != digest(root / path):
-                raise RuntimeError(f'{target.name} 回读通道文件不一致')
-        verify(tmp)
-        print(f"{target.name} {index['channel']} 已验证序号 {index['sequence']}")
+    for name, prefix, index in indexes:
+        pair = (prefix + '/index.json', prefix + '/index.sig')
+        for target in targets:
+            for path in pair:
+                if not compare(target, path, False, index if path == pair[0] else None):
+                    target.write(path, root / path, False)
+            for path in pair:
+                dest = tmp / Path(path).name
+                dest.unlink(missing_ok=True)
+                if not target.read(path, dest) or digest(dest) != digest(root / path):
+                    raise RuntimeError(f'{target.name} 回读通道文件不一致')
+            verify(name, tmp)
+            print(f"{target.name} {name} {index['channel']} 已验证序号 {index['sequence']}")
 
 
 if __name__ == '__main__':
@@ -212,6 +285,7 @@ if __name__ == '__main__':
     parser.add_argument('--oss-internal', action='store_true', help='显式使用同地域 ECS 内网 OSS 节点')
     parser.add_argument('--oss-config', type=Path, help='指定私有 ossutil v2 配置，忽略 OSS_ 环境变量')
     parser.add_argument('--check', action='store_true', help='只校验本地目录，不连接发行端')
+    parser.add_argument('--require-suite', action='store_true', help='要求同版三组件、双架构和完整兼容清单')
     try:
         with TemporaryDirectory() as work:
             publish(parser.parse_args(), Path(work))

@@ -96,7 +96,7 @@ func (h *Host) RecoverLocalSession(ctx context.Context, session core.RecoverySes
 	return h.media.RecoverLocalSession(ctx, session)
 }
 func (h *Host) SupportedGatewayCapabilities(ctx context.Context, config core.DesiredConfig) ([]string, error) {
-	caps := []string{"sip_udp", "sip_tcp", "gateway_info_v1", "media_inspect_v1", "alarm_spool_v1", "sip_resume_v1"}
+	caps := []string{"sip_udp", "sip_tcp", protocol.MaintenanceCapability, "gateway_info_v1", "media_inspect_v1", "alarm_spool_v1", "sip_resume_v1"}
 	if h.media != nil {
 		supported, e := h.media.Capabilities(ctx, config)
 		if e != nil {

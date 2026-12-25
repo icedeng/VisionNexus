@@ -24,6 +24,16 @@
 
 ## 构建与签发
 
+### 默认三组件发行
+
+签名流水线默认使用 `RELEASE_PROFILE=suite`。本机不传目标和组件时也使用该模式。一次构建同一 `VERSION` 的视频平台独立应用镜像、宿主机升级代理、公网接入网关，分别覆盖 Linux AMD64 和 ARM64。平台额外生成两份手动包。兼容清单最后发布，任何一个架构、签名或目标组合缺失都会中止。首次接入独立执行器仍按[运维说明](upgrade-executor.md)操作。
+
+在下方构建环境中设置 `RELEASE_PROFILE=suite`、`RELEASE_GATEWAY_FROM`、`RELEASE_UPGRADER_FROM` 和 `RELEASE_COMBINATIONS`。无需设置 `RELEASE_TARGETS`。组合文件需包含只有平台与代理的目标组合，以及包含网关和所属平台的目标组合。签发前核实来源、切换顺序和回退路径。构建和补传均使用 `--require-suite` 复验。需要保留单组件发行、其他平台目标或不同版本时，明确选择 `RELEASE_PROFILE=custom` 并按下文指定目标。仅原有平台包或单组件补传时，成都技能需加 `--partial`。
+
+升级中心显示「尚未发布」表示该通道的版本索引不存在。缺签名、缺兼容清单或索引不同步显示「发布不完整」。OSS 对缺失对象可能返回占位图片，此时用同一路径的 HEAD 核实。连接失败时检查网络与证书，签名校验失败时核对发行归档和站点公钥，禁止关闭验签。
+
+### 自定义目标
+
 在干净的标签检出目录执行。下例中的 `RELEASE_FROM`、`RELEASE_TARGETS` 和 `RELEASE_SEQUENCE` 需按本次已验收的来源、平台以及两端序号填写。两个通道分别使用严格递增的序号。`RELEASE_ARCHIVE` 为仓库外已存在的绝对路径。
 
 ```sh
@@ -49,6 +59,89 @@ python3 scripts/release-publish.py --root "$RELEASE_DIR" --channel "$RELEASE_CHA
 构建脚本复用一次前端构建和每个系统、架构的一份后端构建。制包器静态读取目标二进制的版本、构建提交、结构版本及禁止自动迁移能力，核对平台与镜像标签。签发使用 `make build/package`，不能使用经过 UPX 处理的程序。格式 2 保持三文件外层结构，`image.tar` 是镜像归档或受限原生文件集。原生文件摘要清单按归档顺序计算并绑定到签名。旧格式仅供兼容验签，缺少结构证明时转人工维护。
 
 每个平台目录均包含代理专用 `.visionnexus-release.tar.gz` 和 `-manual.tar.gz`。手动更新时先验签通道索引，再根据对应 `id` 核对文件长度和 SHA-256。只有 Docker 的手动包可直接交给 `docker load`。原生手动包需先解压到新的版本目录，并按站点流程核验平台签名、设置结构保护及检查服务路径。不要将新版本直接解压到旧服务或数据目录。
+
+## 独立网关和升级代理
+
+`purpose=agent` 仍表示由代理安装的视频平台包。升级代理本身和公网接入网关分别使用 `upgrader`、`gateway` 签名索引，只有已登记、通过维护能力与现场授权检查的实例可以执行。签名机不应为尚未验收的部署、协议或版本组合背书。
+
+首次接入、首次更新不具备自升级能力的老代理、管理员授权与恢复点检查见[宿主机升级代理首次接入](upgrade-executor.md)。执行器和信任公钥由运维单独交付。
+
+### 准备组合并签发
+
+为 `RELEASE_COMBINATIONS` 准备一份已验收的 JSON 数组。每行是一种允许同时运行的精确版本组合。必须包含来源、目标以及按顺序切换和回退会经过的每个中间状态。单独更新代理时给出 `platform`、`upgrader` 两项。计划涉及网关时另列出 `gateway` 和 `gateway_owner`。`platform` 指同机应用，`gateway_owner` 指网关业务所属平台，两者可以不同。以下仅演示字段与顺序。
+
+```json
+[
+  {"platform":"v1.0.0","upgrader":"v1.0.0"},
+  {"platform":"v1.0.0","upgrader":"v1.0.1"},
+  {"platform":"v1.0.0","upgrader":"v1.0.0","gateway":"v1.0.0","gateway_owner":"v1.0.0"},
+  {"platform":"v1.0.0","upgrader":"v1.0.1","gateway":"v1.0.0","gateway_owner":"v1.0.0"},
+  {"platform":"v1.0.0","upgrader":"v1.0.1","gateway":"v1.0.1","gateway_owner":"v1.0.0"}
+]
+```
+
+沿用上述 `RELEASE_DIR`、`RELEASE_KEY`、`RELEASE_CHANNEL`、`RELEASE_SEQUENCE` 及干净标签要求。单独发行组件时清空 `RELEASE_TARGETS`。与平台同批发布时保留平台目标和来源，旧平台通道只允许能独立安装的平台包。构建时按已验收的组件选择 `gateway` 或 `upgrader` 或两者。版本默认取 `VERSION`，可分别指定 `RELEASE_GATEWAY_VERSION`、`RELEASE_UPGRADER_VERSION`。双源同步要求每个版本均已建立对应的 GitHub Release。
+
+```bash
+unset RELEASE_TARGETS
+export RELEASE_COMPONENTS="gateway upgrader"
+export RELEASE_COMPONENT_ARCHES="amd64 arm64"
+export RELEASE_COMBINATIONS="${RELEASE_COMBINATIONS:?已验收的组合 JSON 路径}"
+export RELEASE_GATEWAY_FROM="${RELEASE_GATEWAY_FROM:?允许升级的网关版本，逗号分隔}"
+export RELEASE_UPGRADER_FROM="${RELEASE_UPGRADER_FROM:?允许升级的代理版本，逗号分隔}"
+bash scripts/release-build.sh
+python3 scripts/release-publish.py --root "$RELEASE_DIR" --channel "$RELEASE_CHANNEL" \
+  --key "$RELEASE_KEY.public.pem" --check
+```
+
+如只改一个组件，指定 `RELEASE_COMPONENT_BASE` 为上一批已核实的发行目录。脚本复用其他组件的已签名归档和仍有效的索引，过期会停止。每个组件包仅含 `manifest.json`、`manifest.sig` 和 `program`，归档后缀为 `.visionnexus-component.tar.gz`。制包器核对程序入口、版本、构建、目标系统和架构，签名绑定来源版本、协议、状态格式、部署类型、最低执行器版本和影响说明。严禁打包服务配置、启动脚本、证书或私钥。
+
+发布时仍使用下文同步命令。先上传并回读 `components/<组件>/releases/<版本>/linux-<架构>/` 下的不可变文件，再推进 `components/<组件>/<通道>/index.json` 及签名，最后推进 `compatibility/<通道>/index.json` 及签名。兼容清单记录所引用索引的序号和 SHA-256，有效期取最早到期时间。GitHub 索引对应 `channel-<组件>-<通道>` 和 `channel-compatibility-<通道>`。补传保留原签名文件，同名不同内容、索引倒退或删除现有组件引用均会拒绝。
+
+### 纯离线交付组件
+
+在发行端选择受信目录、目标架构和组件。导出的 ZIP 包含原签名清单、选定的索引和 `packages/` 下的组件包，包内无私钥。只需代理时传 `-components upgrader`。同时构建适用于接收端架构的独立工具，通过受信渠道交付并复核工具本身。
+
+```bash
+go run ./tools/component-offline -export "$RELEASE_DIR" -channel "$RELEASE_CHANNEL" \
+  -components gateway,upgrader -arch "${SITE_ARCH:?amd64 或 arm64}" \
+  -key "$RELEASE_KEY.public.pem" -bundle "${BUNDLE:?新的 ZIP 路径}"
+CGO_ENABLED=0 GOOS=linux GOARCH="$SITE_ARCH" go build -trimpath \
+  -o "${OFFLINE_TOOL:?接收端工具输出路径}" ./tools/component-offline
+```
+
+接收端在无发布任务时运行，使用站点既有 `upgrader/release-public.pem`，不从介质导入新密钥。
+
+```bash
+./component-offline -import "${SITE_ROOT:?站点绝对根目录}" \
+  -channel "${RELEASE_CHANNEL:?stable 或 beta}" -bundle "${BUNDLE:?离线 ZIP 路径}"
+```
+
+接收工具持发布锁复核签名、通道、时效、序号和索引引用，只把元数据写入 `upgrader/offline/<通道>/{compatibility,upgrader,gateway,platform}/` 中对应的目录。对同一站点需要的组件应一次选全，旧批次留在 `offline/` 下的 `.import-*.previous` 目录。管理员在升级中心选择纯离线和对应通道，再单独上传 ZIP 内 `packages/` 下所需的签名包，按预检提示执行。导入工具不会自动切换任何程序或启动服务。
+
+## SightCore 独立签发
+
+在 SightCore 受控签名环境使用独立 Ed25519 密钥、发行根、递增序号和实际构建提交。视枢的发行私钥不参与。视枢平台分别配置 `VISIONNEXUS_SIGHTCORE_UPDATE_ROOT` 和 `VISIONNEXUS_SIGHTCORE_UPDATE_KEY`，指向单独的 HTTPS 发行根及只读公钥文件。宿主机代理用 `upgrader/sightcore-public.pem` 固定同一公钥，禁止与 `release-public.pem` 相同。三服务模板可将公钥副本放在 `upgrader/socket/sightcore-public.pem`，应用路径为 `/app/upgrader/sightcore-public.pem`。业务连接凭据和维护授权须另行登记。
+
+从实际构建与迁移链生成发行元数据 JSON，填写 `architecture`、`schema_revision`、`controller_protocol`、`runtime` 和 `images`。`images` 是 Compose 服务名到完整 `sha256:<64位小写十六进制>` 镜像 ID 的映射，取自 `docker image inspect` 中的 `.Id`。`sightcore` 必须恰含 `api`、`controller`、`admin-ui`，`sightcore-worker` 只含 `worker`。从实际镜像 ID 导出对应架构的单个无标签 `docker image save` 归档，最大 6 GiB。禁止夹带数据库、首次初始化服务、模型、密钥与站点配置。仅签发结构修订、控制协议、运行时均匹配且无需迁移的已演练组合。
+
+每个架构先运行一次 `package`，同一组件的归档齐全后再运行一次 `index`。每个组件完成后统一签发 `compatibility`。兼容组合 JSON 数组每行仅含 `platform`、`upgrader`、`sightcore`、`sightcore-worker` 四个语义版本，覆盖来源、中间状态、目标和回退。
+
+```bash
+base=(-component-root "${SC_RELEASE:?新的独立目录}" -channel "${SC_CHANNEL:?stable 或 beta}" \
+  -key "${SC_KEY:?独立签名密钥路径}" -sequence "${SC_SEQUENCE:?递增序号}")
+go run ./tools/release-package "${base[@]}" -components package \
+  -component "${SC_COMPONENT:?sightcore 或 sightcore-worker}" -program "${SC_TAR:?镜像归档}" \
+  -image-metadata "${SC_META:?元数据 JSON 文件}" -build "${SC_COMMIT:?实际 Git 提交}" \
+  -component-version "${SC_VERSION:?SightCore 版本}" -from "${SC_FROM:?允许的来源版本}"
+go run ./tools/release-package "${base[@]}" -components index -component "$SC_COMPONENT"
+go run ./tools/release-package "${base[@]}" -components compatibility \
+  -combinations "${SC_COMBINATIONS:?已演练的组合文件}"
+python3 scripts/release-publish.py --root "$SC_RELEASE" --channel "$SC_CHANNEL" \
+  --key "$SC_KEY.public.pem" --check
+```
+
+授权发布后将 `--check` 换成 `--mirror "$SC_MIRROR"`，指定独立静态目录或独立 OSS 前缀。离线交付复用上节命令，在导出和导入两端均加 `-sightcore`，指定独立发行目录、公钥、通道、ZIP 和选定的 SightCore 组件。接收端用 `upgrader/offline-sightcore/<通道>/` 单独存放签名索引。不同签名域不可共用一个 ZIP。
 
 ## 制作完整首装包
 
@@ -125,7 +218,7 @@ python3 scripts/release-publish.py --root "$RELEASE_DIR" --channel "$RELEASE_CHA
 ```sh
 PATH="$PWD/.local-only/release/bin:$PATH" python3 scripts/release-publish.py \
   --root "$RELEASE_DIR" --channel "$RELEASE_CHANNEL" --key "$RELEASE_KEY.public.pem" \
-  --mirror oss://ux-assets/VisionNexus/ --region cn-chengdu --oss-config .local-only/release/ossutil.ini
+  --require-suite --mirror oss://ux-assets/VisionNexus/ --region cn-chengdu --oss-config .local-only/release/ossutil.ini
 ```
 
 在已安装技能的发布机上，可以单独复核站点是否可通过外网默认域名匿名读取所有文件。以下命令不会上传文件或更改桶权限。
@@ -148,3 +241,5 @@ release-package -verify-package "${OFFLINE_PACKAGE:?}" -key "$PUBLIC_KEY"
 `.github/workflows/build-release.yml` 默认保留已有 Linux 发行任务。在 GitHub 仓库变量显式启用 `VISIONNEXUS_SIGNED_RELEASE=true` 后，由带 `visionnexus-release` 标签的专用自托管运行器执行签名发行。请保护同名环境与发行标签，仅允许已审核的标签运行。设置 `RELEASE_ARCHIVE`、`RELEASE_KEY_PATH`、`RELEASE_TARGETS`、`RELEASE_FROM`、`RELEASE_SEQUENCE` 和适用的维护参数。私钥路径变量只填写文件路径。不要将私钥内容、OSS 密钥写进变量或仓库。
 
 预发布版使用 `beta`，正式版使用 `stable`。首次运行生成并保留签名产物，重跑只从同一提交的归档目录补传。签名未完成时应先在受控签名机核查目录和失败原因。工作流失败会标记“同步未完成”，由发布负责人通过现有 CI 失败通知跟进。私有 Git 的发行任务可在相同标签调用上述两个脚本，避免两套任务同时构建同一版本。
+
+组件发行使用同名 `RELEASE_COMPONENTS`、`RELEASE_COMPONENT_ARCHES`、`RELEASE_COMBINATIONS`、`RELEASE_COMPONENT_BASE` 和相应 `RELEASE_GATEWAY_*`、`RELEASE_UPGRADER_*` 仓库变量。组合文件与原发行目录须在自托管运行器上可读。未配置组件时沿用原平台发布流程。所有 `channel-` 前缀的索引标签均跳过构建。

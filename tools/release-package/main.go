@@ -48,9 +48,14 @@ func main() {
 	offline := flag.String("verify-package", "", "使用公钥离线复验发布包，输出已签名的清单")
 	verify := flag.String("verify-index", "", "使用公钥检查指定目录下的 index.json 和 index.sig")
 	build := flag.String("build", "", "核对构建号")
+	components := componentFlags()
 	flag.Parse()
 	if *keyPath == "" {
 		log.Fatal("必须指定-key")
+	}
+	if components.verify != "" {
+		components.check(*keyPath, *channel)
+		return
 	}
 	if *initKey {
 		pub, priv, err := ed25519.GenerateKey(rand.Reader)
@@ -98,6 +103,10 @@ func main() {
 	priv, ok := key.(ed25519.PrivateKey)
 	if !ok {
 		log.Fatal("私钥必须为Ed25519")
+	}
+	if components.action != "" {
+		components.sign(priv, *channel, *sequence, *expires, *build, *from, *notes, *impact)
+		return
 	}
 	if *renew != "" {
 		renewIndex(priv, *renew, *out, *channel, *sequence, *expires)

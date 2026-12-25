@@ -63,7 +63,7 @@ func NewAccessGatewayModule(ctx context.Context, cfg *conf.Bootstrap, db *gorm.D
 	if !filepath.IsAbs(dir) {
 		dir = filepath.Join(cfg.ConfigDir, dir)
 	}
-	config := agcore.Config{Enabled: c.Enabled, PlatformID: c.PlatformID, CredentialDir: dir, MaxConnections: c.MaxConnections, MaxMediaSessions: c.MaxMediaSessions, MaxTransferSessions: c.MaxTransferSessions}
+	config := agcore.Config{BuildVersion: cfg.BuildVersion, Enabled: c.Enabled, PlatformID: c.PlatformID, CredentialDir: dir, MaxConnections: c.MaxConnections, MaxMediaSessions: c.MaxMediaSessions, MaxTransferSessions: c.MaxTransferSessions}
 	m, e := agplatform.New(ctx, config, db, host, host, host.BindRuntime)
 	if e != nil {
 		return nil, nil, e

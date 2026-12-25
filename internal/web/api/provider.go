@@ -67,18 +67,19 @@ var (
 )
 
 type Usecase struct {
-	upgrade       *upgrader.Center
-	upgradeUntil  atomic.Int64
-	monitor       onvifMonitor
-	AccessGateway *agplatform.Module
-	Conf          *conf.Bootstrap
-	DB            *gorm.DB
-	Version       versionapi.API
-	SMSAPI        SmsAPI
-	WebHookAPI    WebHookAPI
-	UniqueID      uniqueid.Core
-	GB28181API    IPCAPI
-	ConfigAPI     ConfigAPI
+	sightInventory sightInventory
+	upgrade        *upgrader.Center
+	upgradeUntil   atomic.Int64
+	monitor        onvifMonitor
+	AccessGateway  *agplatform.Module
+	Conf           *conf.Bootstrap
+	DB             *gorm.DB
+	Version        versionapi.API
+	SMSAPI         SmsAPI
+	WebHookAPI     WebHookAPI
+	UniqueID       uniqueid.Core
+	GB28181API     IPCAPI
+	ConfigAPI      ConfigAPI
 
 	AccessGatewayHost *aghost.Host
 	SipServer         *gbs.Server
@@ -93,6 +94,7 @@ type Usecase struct {
 // NewHTTPHandler 生成Gin框架路由内容
 func NewHTTPHandler(uc *Usecase) http.Handler {
 	sightcore := prepareSightCore(uc)
+	uc.sightInventory.store = sightcore.store
 	settings := &uc.Conf.Server
 	if len(settings.HTTP.JwtSecret) == 0 {
 		settings.HTTP.JwtSecret = orm.GenerateRandomString(32)

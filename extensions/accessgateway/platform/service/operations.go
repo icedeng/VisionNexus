@@ -59,6 +59,10 @@ func (s *Service) advance(op store.Operation) {
 	if e != nil {
 		return
 	}
+	if op.Type == "maintenance" {
+		s.advanceMaintenance(ctx, row, op)
+		return
+	}
 	var p pending
 	if e = json.Unmarshal([]byte(op.RequestSnapshot), &p); e != nil {
 		_ = s.progress(ctx, row, op, "failed", "invalid_snapshot", nil, protocol.Failure(protocol.InvalidArgument, "操作快照损坏"), false)

@@ -20,6 +20,7 @@ type Platform struct {
 	MaxToDeviceBPS      int64  `toml:"max_to_device_bps"`
 }
 type Config struct {
+	MaintenanceEnabled  bool     `toml:"maintenance_enabled"`
 	GatewayID           string   `toml:"gateway_id"`
 	Listen              string   `toml:"listen"`
 	PublicIP            string   `toml:"public_ip"`

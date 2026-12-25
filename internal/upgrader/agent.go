@@ -31,6 +31,7 @@ type execution interface {
 }
 
 type Agent struct {
+	observedAgent  *Status // 独立执行器从已核验的代理套接字获取
 	Deployment     Deployment
 	backend        execution
 	token          string
@@ -80,6 +81,11 @@ func (a *Agent) Init() error {
 	tasks, err := a.history()
 	if err != nil {
 		return err
+	}
+	for _, r := range a.planRecords() {
+		if r.Plan.Phase == "restarting" || r.Plan.Phase == "verifying" || r.Plan.Phase == "recovery_required" {
+			return nil
+		}
 	}
 	for _, task := range tasks {
 		if current != nil && task.ID == current.ID && task.UpdatedAt.After(current.UpdatedAt) {
@@ -338,6 +344,9 @@ func (a *Agent) verifyBeforeSwitch(ctx context.Context, t *Task, m Manifest) err
 	if err := a.checkEndpoints(ctx, p); err != nil {
 		return err
 	}
+	if t.ComponentPlanID != "" && !a.platformPlanAllowed(t, p) {
+		return errors.New("切换前组合计划、窗口或签名授权已变化")
+	}
 	if t.PolicyVersion > 0 && !a.authorized(t, p, time.Now()) {
 		return errors.New("维护窗口不足或策略已变更，停止自动安装")
 	}
@@ -477,13 +486,16 @@ func (a *Agent) Resolve(actor, reason string) error {
 func (a *Agent) install(t *Task, rel Release, lock *os.File) {
 	defer a.mu.Unlock()
 	defer unlock(lock)
+	a.installLocked(t, rel, true)
+}
+func (a *Agent) installLocked(t *Task, rel Release, cleanup bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
 	changed := false
 	// 清理独立于切换结果，仅在成功落盘、解除业务冻结后，仍持有发布锁时执行。
 	var retention Probe
 	defer func() {
-		if retention.PolicyVersion > 0 && t.Phase == "succeeded" {
+		if cleanup && retention.PolicyVersion > 0 && t.Phase == "succeeded" {
 			var err error
 			if retention.Storage != nil && *retention.Storage != (StoragePolicy{}) {
 				err = a.autoCleanup(t.ID, retention)

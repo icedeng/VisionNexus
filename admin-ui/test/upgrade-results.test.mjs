@@ -4,19 +4,110 @@ import test from 'node:test'
 import ts from 'typescript'
 import * as vue from 'vue'
 
-function load(name, dependencies, sessionStorage) {
+function load(name, dependencies, sessionStorage, localStorage = { getItem: () => null }) {
   const source = readFileSync(new URL(`../src/features/upgrade/${name}.ts`, import.meta.url), 'utf8')
   const { outputText } = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   })
   const exports = {}
   new Function('exports', 'require', 'localStorage', 'sessionStorage', outputText)(
-    exports, key => dependencies[key], { getItem: () => null }, sessionStorage,
+    exports, key => dependencies[key], localStorage, sessionStorage,
   )
   return exports
 }
 
 const presentation = load('presentation', { '../../utils/format': {} })
+const components = load('componentPresentation', {})
+const agent = {
+  instance_id: 'upgrader', component: 'upgrader', version: 'v1.0.1', latest: 'v1.0.2', artifact_id: 'binary', sha256: 'verified',
+}
+const step = { ...agent, from: agent.version, to: agent.latest }
+
+test('未发布、连接和签名异常显示独立状态，均禁止使用缓存发起升级', () => {
+  for (const [error, label] of [
+    ['当前通道尚未发布版本索引', '尚未发布'],
+    ['当前通道尚未发布兼容清单', '发布不完整'],
+    ['更新源连接失败，请检查网络和证书', '连接失败'],
+    ['组件签名校验失败，请核对更新源和公钥', '签名校验失败'],
+    ['组件更新源不可用或不支持该组件', '检查失败'],
+  ]) {
+    const item = { ...agent, error }
+    assert.equal(components.componentState(item).label, label)
+    assert.equal(components.canUpgrade(item), false)
+  }
+})
+
+test('代理协议号不代表版本，缺少身份、未验签或被阻断的组件不参与计划', () => {
+  assert.equal(components.canSelect(agent), true)
+  for (const change of [{ version: '', protocol: 'v2.0.0' }, { artifact_id: '' }, { error: '签名错误' }, { blocked: ['无授权'] }]) {
+    const item = { ...agent, ...change }
+    assert.equal(components.canSelect(item), false)
+    assert.notEqual(components.componentState(item).label, '已是最新')
+  }
+  assert.equal(components.componentState({ ...agent, latest: agent.version }).label, '待检查')
+  const remote = { ...agent, component: 'sightcore-worker', instance_id: 'sightcore-worker:ai:w1' }
+  assert.equal(components.canSelect(remote), false)
+  assert.equal(components.componentState(remote).label, '只读')
+  assert.equal(components.canSelect({ ...remote, instance_id: 'worker-1' }), true)
+})
+test('组件计划可调整依赖顺序，拒绝扩大范围和替换已选择的摘要', () => {
+  const gateway = { ...agent, component: 'gateway', instance_id: 'public' }
+  const other = { ...step, ...gateway }
+  assert.equal(components.matchesSelection({ steps: [step, other] }, [gateway, agent]), true)
+  assert.equal(components.matchesSelection({ steps: [step, other] }, [agent]), false)
+  assert.equal(components.matchesSelection({ steps: [step, step] }, [gateway, agent]), false)
+  assert.equal(components.matchesSelection({ steps: [{ ...step, sha256: 'new' }] }, [agent]), false)
+  const plan = { phase: 'restarting', steps: [{ ...step, phase: 'restarting' }] }
+  assert.equal(components.cancellable(plan), false)
+  plan.steps.push({ ...other, phase: 'queued' })
+  assert.equal(components.cancellable(plan), true)
+})
+test('组件执行回执丢失后仅允许按原请求重试，刷新恢复计划，重连后清除锁', async t => {
+  const storage = new Map()
+  const calls = []
+  const ready = { id: 'agent-plan', steps: [step], phase: 'ready', digest: 'plan', preflight_id: 'preview', expires_at: new Date(Date.now() + 30000).toISOString() }
+  let phase = 'ready'
+  let completed = 0
+  const cleanups = []
+  const { useComponents } = load('useComponents', {
+    vue: { ...vue, onMounted() {}, onBeforeUnmount(fn) { cleanups.push(fn) } },
+    axios: { isAxiosError: () => false },
+    '../../services/auth': { currentUser: () => 'admin' },
+    '../../services/api': { errorMessage: error => error.message },
+    '../../utils/requestKey': { createRequestKey: () => `request-${calls.length}` },
+    '../../services/http': { http: {
+      defaults: {},
+      get: async () => ({ data: { plans: [{ ...ready, phase }] } }),
+      post: async (...args) => { calls.push(args); throw new Error('timeout') },
+    } },
+    './componentPresentation': components,
+  }, undefined, { setItem: (k, v) => storage.set(k, v), getItem: k => storage.get(k), removeItem: k => storage.delete(k) })
+  t.after(() => cleanups.forEach(fn => fn()))
+  const state = useComponents(() => { completed++ })
+  await state.execute(ready)
+  assert.equal(state.locked, true)
+  await assert.rejects(state.execute(ready))
+  cleanups[0]()
+  const restored = useComponents(() => { completed++ })
+  await restored.refresh()
+  assert.equal(restored.pending.id, ready.id)
+  await restored.execute()
+  assert.equal(calls.length, 2)
+  assert.deepEqual(calls[1], calls[0])
+  phase = 'restarting'
+  await restored.refresh()
+  assert.equal(restored.reconnecting, true)
+  assert.equal(restored.pending, undefined)
+  assert.equal(storage.size, 0)
+  phase = 'succeeded'
+  await restored.refresh()
+  assert.equal(completed, 1)
+  assert.equal(restored.locked, false)
+  assert.equal(restored.result.phase, 'succeeded')
+  const reopened = useComponents(() => { completed++ })
+  await reopened.refresh()
+  assert.equal(reopened.result, undefined)
+})
 test('健康检查后的回退或人工恢复标记原步骤失败，进行中和成功任务不误报', () => {
   for (const next of ['rolling_back', 'manual_recovery', 'rollback_failed', 'failed']) {
     assert.equal(presentation.failedStep('checking', next), true)
@@ -151,4 +242,16 @@ test('手动清理只合计代理返回的可清理项，没有预览凭据时�
   assert.equal(presentation.cleanupCount(), 0)
   assert.equal(presentation.cleanupCount(report), 0)
   assert.equal(presentation.cleanupCount({ ...report, token: 'preview' }), 8)
+})
+
+test('统一检查汇总保留单项失败，已签名的平台更新可在下载前进入向导', () => {
+  const app = { instance_id: 'platform', component: 'platform', version: 'v1.0.0', latest: 'v1.0.1', sha256: 'verified' }
+  assert.equal(components.canUpgrade(app), true)
+  assert.equal(components.canSelect(app), false)
+  assert.equal(components.canUpgrade({ ...app, blocked: ['需维护'] }), false)
+  assert.equal(components.canUpgrade({ ...app, sha256: '' }), false)
+  const failed = { ...agent, error: '更新源不可用' }
+  assert.equal(components.inventorySummary([app, failed]), '共 2 个组件 · 1 个可升级 · 1 个检查失败')
+  assert.equal(components.strategy(app, { auto_install: true, auto_download: true }), 'install')
+  assert.equal(components.strategy({ ...agent, policy: { mode: 'download' } }, { auto_install: true }), 'download')
 })

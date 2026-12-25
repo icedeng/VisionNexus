@@ -2,12 +2,13 @@
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { RefreshCcw, ShieldAlert, Trash2 } from '@lucide/vue'
 import ModalDialog from '../../components/ModalDialog.vue'
+import ComponentStorage from './ComponentStorage.vue'
 import { errorMessage } from '../../services/api'
 import { http } from '../../services/http'
 import { bytes, cleanupCount, stamp, storageFields, storageLimit, storagePolicy } from './presentation'
 import type { CleanupResult, Environment, Policy, StorageReport } from './types'
 
-const props = defineProps<{ environment: Environment; disabled: boolean; revision: number }>()
+const props = defineProps<{ environment: Environment; active: boolean; disabled: boolean; revision: number }>()
 const emit = defineEmits<{ changed: [] }>()
 const policy = computed(() => props.environment.policy)
 const limits = computed(() => storagePolicy(policy.value))
@@ -58,12 +59,12 @@ watch(() => policy.value.version, () => {
     failure.value = '策略已变化，请重新核对后再操作。'
   }
 })
-watch([supported, () => props.disabled, () => props.revision], () => {
+watch([supported, () => props.active, () => props.disabled, () => props.revision], () => {
   if (!submitting.value && dialog.value === 'cleanup') {
     dialog.value = ''
     failure.value = '状态已变化，请重新核对后再操作。'
   }
-  void scan()
+  if (props.active) void scan()
 }, { immediate: true })
 function edit() {
   failure.value = notice.value = ''
@@ -115,7 +116,7 @@ async function submit() {
 <template>
   <section class="card card-pad storage" aria-labelledby="storage-heading">
     <div class="card-head">
-      <h2 id="storage-heading" class="card-title">存储与清理策略</h2>
+      <h2 id="storage-heading" class="card-title">保留数量与存储占用</h2>
       <div class="button-row">
         <button v-if="supported" class="btn btn-ghost" :disabled="disabled || loading || submitting" @click="scan()">
           <RefreshCcw :class="{ 'animate-spin': loading }" />{{ loading ? '正在统计…' : '刷新统计' }}
@@ -136,6 +137,7 @@ async function submit() {
         </dd>
       </div>
     </dl>
+    <ComponentStorage v-if="report?.components?.length" :items="report.components" />
     <p v-if="compatibility" class="warning-box"><ShieldAlert />{{ compatibility }}</p>
     <p v-if="report?.warning" class="warning-box" role="status"><ShieldAlert />{{ report.warning }}</p>
     <p v-if="report" class="card-sub">
@@ -157,7 +159,7 @@ async function submit() {
             <span class="card-sub">{{ native && item.key === 'image_keep' ? '原生部署不适用' : `0 至 ${item.max}，推荐 ${item.recommended}` }}</span>
           </label>
         </div>
-        <p class="card-sub">升级备份按成功任务计数，包含本次升级前的备份。失败和回滚任务的备份、日备份和周备份不参与清理。</p>
+        <p class="card-sub">平台升级备份按成功任务计数，包含本次升级前的备份。失败和回滚任务的备份、日备份和周备份不参与清理。历史发布包按实例分别计算，保留组件恢复点和组合计划。</p>
       </form>
       <dl v-else-if="dialog === 'review'" class="changes">
         <div v-for="item in changed" :key="item.key">
@@ -173,6 +175,7 @@ async function submit() {
             </div>
           </template>
         </dl>
+        <ComponentStorage v-if="report.components?.length" :items="report.components" />
         <p v-if="report.images.removable" class="card-sub">镜像大小含共享层，实际释放空间可能更少。</p>
         <p v-if="report.warning" class="card-sub">{{ report.warning }}</p>
       </template>

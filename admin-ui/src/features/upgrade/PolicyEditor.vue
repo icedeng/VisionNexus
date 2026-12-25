@@ -24,7 +24,7 @@ const zones = (Intl as typeof Intl & { supportedValuesOf?: (key: string) => stri
 watch(() => props.open, open => {
   if (!open) return
   const p = props.environment.policy
-  draft.value = { ...p, check_schedule: p.check_schedule || (p.auto_check ? 'daily' : 'none') }
+  draft.value = { disable_badge: false, disable_login_notice: false, disable_result_notice: false, ...p, check_schedule: p.check_schedule || (p.auto_check ? 'daily' : 'none') }
   failure.value = checked.value = ''
   review.value = false
 })
@@ -112,15 +112,15 @@ async function save() {
 </script>
 
 <template>
-  <ModalDialog :open="open" size="drawer" scroll-body :title="review ? '确认策略变更' : '编辑更新策略'" @close="!busy && emit('close')">
+  <ModalDialog :open="open" size="drawer" scroll-body :title="review ? '确认策略变更' : '编辑全局设置'" @close="!busy && emit('close')">
     <div v-if="review" class="policy">
-      <p>策略应用于当前部署，更新来源为 {{ sources[draft.source] }}<template v-if="online"> · {{ draft.channel }}</template>。</p>
+      <p>检查设置应用于已接入的组件，平台更新来源为 {{ sources[draft.source] }}<template v-if="online"> · {{ draft.channel }}</template>。</p>
       <p v-if="draft.source === 'private'">{{ draft.root }}</p>
-      <p v-if="online">{{ checkSummary(draft) }}，{{ draft.auto_download ? '自动下载兼容包' : '不自动下载' }}。</p>
+      <p v-if="online">{{ checkSummary(draft) }}，视频平台{{ draft.auto_download ? '自动下载兼容包' : '不自动下载' }}。</p>
       <p v-if="draft.auto_install" class="warning-box"><ShieldAlert />每天 {{ draft.start }} 至 {{ draft.end }}（{{ draft.zone }}）允许代理无人值守安装普通更新。服务可能短暂中断，需通过现场预检。数据升级和重大升级需人工维护。</p>
       <p v-else-if="stopping" class="warning-box"><ShieldAlert />同步停用自动安装。已开始切换的任务仍会完成验证或恢复。</p>
-      <p v-else>自动安装保持关闭。</p>
-      <p class="card-sub">切换来源或通道将取消原计划。纯离线模式会停止联网检查、下载及自动安装。</p>
+      <p v-else>视频平台自动安装保持关闭。</p>
+      <p class="card-sub">切换来源或通道将取消原计划。关闭自动检查会暂停组件自动下载与安装，视频平台将改为仅通知。</p>
     </div>
     <form v-else id="upgrade-policy" @submit.prevent="submit">
       <fieldset class="policy" :disabled="busy">
@@ -157,16 +157,19 @@ async function save() {
           </section>
         </template>
         <p v-else class="card-sub">不访问更新服务器，仍可按本站能力手动维护。</p>
-        <label class="option"><input v-model="draft.notify" type="checkbox" />站内通知<span class="card-sub">新版本角标与登录提醒、跳过安装和执行结果</span></label>
+        <label class="option"><input v-model="draft.notify" type="checkbox" />站内通知</label>
+        <div v-if="draft.notify" class="notice-options">
+          <label class="option"><input v-model="draft.disable_badge" type="checkbox" :true-value="false" :false-value="true" />新版本菜单角标</label>
+          <label class="option"><input v-model="draft.disable_login_notice" type="checkbox" :true-value="false" :false-value="true" />登录时提醒新版本</label>
+          <label class="option"><input v-model="draft.disable_result_notice" type="checkbox" :true-value="false" :false-value="true" />升级结果通知</label>
+        </div>
         <template v-if="online">
-          <label v-if="caps.upload || draft.auto_download" class="option"><input v-model="draft.auto_download" type="checkbox" :disabled="!draft.auto_check && !draft.auto_download" @change="syncOptions" />自动下载兼容包</label>
-          <label v-if="caps.schedule || draft.auto_install" class="option"><input v-model="draft.auto_install" type="checkbox" :disabled="!draft.auto_install && (!draft.auto_download || !caps.schedule)" />自动安装普通更新</label>
           <p v-if="stopping" class="card-sub">保存时将同步停用自动安装。</p>
           <label class="form-group">维护时区<input v-model.trim="draft.zone" list="upgrade-zones" required class="input plain" /><datalist id="upgrade-zones"><option value="UTC" /><option v-for="zone in zones" :key="zone" :value="zone" /></datalist></label>
-          <template v-if="draft.auto_install">
+          <div class="notice-options">
             <div class="window"><label class="form-group">每天开始<input v-model="draft.start" type="time" required class="input plain" /></label><label class="form-group">{{ draft.end < draft.start ? '次日结束' : '结束' }}<input v-model="draft.end" type="time" required class="input plain" /></label></div>
-            <p>下次可安装时间　{{ preview || '待确认' }}<br /><span class="card-sub">仍需通过现场预检，数据升级和重大升级需人工维护。</span></p>
-          </template>
+            <p>维护窗口　{{ preview || '待确认' }}<br /><span class="card-sub">各组件共用维护窗口，实际执行仍需满足各自的授权和业务条件。</span></p>
+          </div>
         </template>
         <p v-if="draft.actor" class="card-sub">上次修改　{{ draft.actor }} · {{ stamp(draft.updated_at) }} · 策略版本 {{ draft.version }}</p>
       </fieldset>
@@ -182,6 +185,7 @@ async function save() {
 
 <style scoped>
 .policy { display: grid; gap: 18px; border: 0; padding: 0; margin: 0; min-width: 0; font-size: 13px; line-height: 1.65; overflow-wrap: anywhere; }
+.notice-options { display: grid; gap: 10px; }
 .check-plan { display: grid; gap: 12px; padding-block: 16px; border-block: 1px solid var(--line); }
 .channel, .window { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr) auto; align-items: end; }
 .window { grid-template-columns: 1fr 1fr; }

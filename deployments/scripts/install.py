@@ -163,10 +163,14 @@ def wait_for(check, seconds):
             time.sleep(2)
 
 
-def agent_status():
+def agent_status(meta):
     require(SOCKET.is_socket(), '未找到升级代理套接字')
     raw = read('curl', '--noproxy', '*', '-fsS', '--max-time', '5', '--unix-socket', SOCKET, 'http://upgrader/status')
-    require(json.loads(raw).get('available'), '升级代理未就绪')
+    status = json.loads(raw)
+    require(status.get('available') and status.get('binary_version') and
+            'self_update_v1' in status.get('capabilities', []) and
+            status.get('binary_sha256') == meta['files'][f"build/linux_{meta['architecture']}/visionnexus-upgrader"],
+            '升级代理未就绪或与安装包构建不符')
 
 
 def request(path, token=None):
@@ -219,7 +223,10 @@ def install(args):
     if not args.resume:
         prepare(args.ip, meta, identity, db, spec, helper)
     run('systemctl', 'enable', '--now', SERVICE)
-    wait_for(agent_status, 40)
+    wait_for(lambda: agent_status(meta), 40)
+    executor = ROOT / 'visionnexus-upgrade-executor'
+    require(digest(executor) == meta['files'][f"build/linux_{meta['architecture']}/{executor.name}"],
+            '独立执行器与安装包不符')
     run(DEPLOY, 'production', 'check')
     if mode.startswith('external-') and not read('docker', 'ps', '-aq', '--filter', 'name=^/visionnexus-v1-visionnexus-1$'):
         # 续装时若应用尚未创建，仍须在第一次启动前重新核实目标为空库。
@@ -245,6 +252,9 @@ def install(args):
     print('初始口令见 /srv/visionnexus/.env 中的 VISIONNEXUS_ADMIN_PASSWORD，首次登录后请修改。')
     print(f"已配置成都 OSS {meta['channel']} 通道，自动操作关闭。")
     print('完成升级及恢复演练并登记后可在线安装。' if discovery else '当前数据库组合支持检查更新，升级需人工维护。')
+    if discovery:
+        print('代理自升级尚未授权。完成代理登记后先运行 python3 -I /srv/visionnexus/register-executor.py，'
+              '核对后使用 --register --host 主机标识 --actor 管理员用户名 单独授权。')
 
 
 if __name__ == '__main__':

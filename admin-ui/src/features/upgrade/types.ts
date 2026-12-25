@@ -29,6 +29,7 @@ export interface Release {
 }
 
 export interface Package extends Release {
+  archive_sha256?: string
   format: number
   source?: string
   image_sha256?: string
@@ -37,6 +38,7 @@ export interface Package extends Release {
 }
 
 export interface Task {
+  component_plan_id?: string
   id: string
   version: string
   previous_version: string
@@ -75,6 +77,15 @@ export interface CleanupResult {
   message: string
 }
 export interface StorageReport {
+  components?: {
+    instance_id: string
+    name: string
+    backups: StorageUsage
+    programs: StorageUsage
+    packages: StorageUsage
+    history: StorageUsage
+    protected: string[]
+  }[]
   backups: StorageUsage
   packages: StorageUsage
   images: StorageUsage
@@ -101,6 +112,9 @@ export interface Policy {
   backup_keep?: number
   storage?: StoragePolicy
   notify: boolean
+  disable_badge?: boolean
+  disable_login_notice?: boolean
+  disable_result_notice?: boolean
   auto_download: boolean
   auto_install: boolean
   zone: string
@@ -126,6 +140,7 @@ export interface Artifact extends Release {
   sha256: string
 }
 export interface Download {
+  digest?: string
   id: string
   phase: 'downloading' | 'verifying' | 'succeeded' | 'failed'
   bytes: number
@@ -139,6 +154,8 @@ export interface Environment extends Target {
   capabilities: Record<string, boolean>
   blocked_reasons: Record<string, string[]>
   last_checked_at?: string
+  last_full_check?: string
+  next_plan_window?: string
   check_error?: string
   updates?: Artifact[]
   notifications?: { time: string; message: string }[]
@@ -154,3 +171,63 @@ export interface Status {
   task?: Task
 }
 export interface TaskPage { items?: Task[]; total: number }
+
+export type ComponentKind = 'platform' | 'gateway' | 'upgrader' | 'sightcore' | 'sightcore-worker'
+export type ComponentMode = 'notify' | 'download' | 'install'
+export interface UpgradeComponent {
+  instance_id: string
+  component: ComponentKind
+  name: string
+  host_id?: string
+  service?: string
+  owner?: string
+  version?: string
+  build?: string
+  binary_sha256?: string
+  protocol?: string
+  capabilities?: string[]
+  latest?: string
+  artifact_id?: string
+  size?: number
+  notes?: string
+  blocked?: string[]
+  checked_at?: string
+  error?: string
+  policy?: { mode: ComponentMode; revision: number }
+  modes?: ComponentMode[]
+  backup_bytes?: number
+  sha256?: string
+  gateway_id?: string
+  sight_id?: string
+  node_id?: string
+  cached?: boolean
+  owner_version?: string
+}
+export interface PlanStep {
+  instance_id: string
+  component: ComponentKind
+  name: string
+  from: string
+  to: string
+  phase: string
+  message?: string
+  artifact_id: string
+  sha256?: string
+}
+export interface ComponentPlan {
+  id: string
+  actor?: string
+  phase: string
+  message?: string
+  created_at: string
+  updated_at: string
+  scheduled_at?: string
+  preflight_id?: string
+  digest?: string
+  expires_at?: string
+  steps: PlanStep[]
+  blocked?: string[]
+}
+export interface ComponentInventory { items?: UpgradeComponent[]; plans?: ComponentPlan[] }
+
+export type PreparePlatform = (item: UpgradeComponent, signal: AbortSignal, progress: (message: string) => void) => Promise<UpgradeComponent>

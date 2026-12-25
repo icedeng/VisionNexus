@@ -102,6 +102,8 @@ docs/protocols/standards/*.pdf
 !/deployments/scripts/prepare-host.sh
 !/deployments/scripts/install.py
 !/deployments/scripts/installer-db.py
+!/deployments/scripts/build-agent-tools.sh
+!/deployments/scripts/register-executor.py
 !/deployments/sql/
 !/deployments/sql/postgresql/
 !/deployments/sql/postgresql/20261104-recording-query-indexes.sql
@@ -112,6 +114,7 @@ docs/protocols/standards/*.pdf
 !/deployments/systemd/visionnexus-monitor.service
 !/deployments/systemd/visionnexus-monitor.timer
 !/deployments/systemd/visionnexus-upgrader.service
+!/deployments/systemd/visionnexus-upgrade-executor.service
 !/deployments/logrotate/
 !/deployments/logrotate/visionnexus-ffmpeg
 

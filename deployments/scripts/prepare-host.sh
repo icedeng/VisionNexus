@@ -20,12 +20,16 @@ if [[ $# == 1 ]]; then
     *) fail '签名升级仅支持 Linux amd64 和 arm64' ;;
   esac
   agent="$base/../build/linux_$arch/visionnexus-upgrader"
-  [[ -x $agent ]] || fail '请先构建匹配宿主机架构的升级代理'
+  executor="$base/../build/linux_$arch/visionnexus-upgrade-executor"
+  [[ -x $agent && -x $executor ]] || fail '请先构建匹配宿主机架构的升级代理和独立执行器'
   grep -qx -- '-----BEGIN PUBLIC KEY-----' "$1" && ! grep -q 'PRIVATE KEY' "$1" || fail '只允许提供验签公钥'
   openssl pkey -pubin -in "$1" -text -noout | grep -qi ED25519 || fail '需要 Ed25519 公钥'
   [[ ! -e $run/upgrader/release-public.pem && ! -e $run/upgrader/socket/release-public.pem && ! -e $run/visionnexus-upgrader ]] || fail '升级代理或公钥已存在，请单独安排更新'
   grep -qx 'VISIONNEXUS_UPGRADER_SOCKET=' "$run/.env" || fail '请核对升级代理配置'
-  units+=(visionnexus-upgrader.service)
+  for item in visionnexus-upgrade-executor register-executor.py executor.service.template; do
+    [[ ! -e $run/$item && ! -L $run/$item ]] || fail '执行器或接入工具已存在，请核对现有部署'
+  done
+  units+=(visionnexus-upgrader.service visionnexus-upgrade-executor.service)
 fi
 # 不覆盖宿主机已有单元或本地定制，不重启 Docker，不改动防火墙与数据盘。
 for unit in "${units[@]}"; do
@@ -39,6 +43,9 @@ install -m 644 "$base/logrotate/visionnexus-ffmpeg" "$rotation"
 for unit in "${units[@]}"; do install -m 644 "$base/systemd/$unit" /etc/systemd/system/; done
 if [[ $# == 1 ]]; then
   install -m 700 "$agent" "$run/visionnexus-upgrader"
+  install -m 700 "$executor" "$run/visionnexus-upgrade-executor"
+  install -m 600 "$base/scripts/register-executor.py" "$run/register-executor.py"
+  install -m 600 "$base/systemd/visionnexus-upgrade-executor.service" "$run/executor.service.template"
   install -m 600 "$1" "$run/upgrader/release-public.pem"
   install -m 600 "$1" "$run/upgrader/socket/release-public.pem"
   if ! grep -q '^VISIONNEXUS_UPDATE_KEY=' "$run/.env"; then
@@ -48,3 +55,6 @@ if [[ $# == 1 ]]; then
 fi
 systemctl daemon-reload
 printf '模板已安装。按部署文档启动应用并启用所需的定时器和升级服务。\n'
+if [[ $# == 1 ]]; then
+  printf '独立执行器未启用。完成站点验收与升级代理登记后，使用 register-executor.py 预检并单独授权。\n'
+fi

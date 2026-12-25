@@ -56,7 +56,7 @@ func (a *API) admin(g *gin.RouterGroup) {
 			return
 		}
 		if in.AllowOwlSignature == nil {
-			respond(c, nil, op.Fail(400, "INVALID_SIGNATURE_POLICY", "请明确是否兼容旧 Owl 请求签名"))
+			respond(c, nil, op.Fail(400, "INVALID_SIGNATURE_POLICY", "请明确是否兼容旧版请求签名"))
 			return
 		}
 		allow := *in.AllowOwlSignature

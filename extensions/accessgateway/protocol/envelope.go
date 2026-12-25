@@ -9,6 +9,10 @@ import (
 // payloadType 是消息名、方向分类与 Go 类型的唯一字典。
 func payloadType(name string) (string, any, string) {
 	switch name {
+	case "gateway.maintenance":
+		return "request", &MaintenanceQuery{}, "gateway.maintenance.result"
+	case "gateway.maintenance.result":
+		return "response", &MaintenanceStatus{}, ""
 	case "gateway.info":
 		return "request", &GatewayInfoRequest{}, "gateway.info.result"
 	case "gateway.info.result":

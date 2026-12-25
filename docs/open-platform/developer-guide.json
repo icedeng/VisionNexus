@@ -477,7 +477,7 @@
           "code": "Authorization: VISIONNEXUS-HMAC-SHA256 Credential=<AK>,Signature=<HMAC-SHA256小写hex>\nX-VisionNexus-Audience: <固定部署标识>\nX-VisionNexus-Timestamp: <UTC Unix秒十进制>\nX-VisionNexus-Nonce: <至少16随机字节的Base64URL无填充>\nX-VisionNexus-Content-SHA256: <原始body SHA256小写hex>\nContent-Type: application/json\nIdempotency-Key: <写操作幂等键>"
         },
         {
-          "title": "旧 Owl 请求签名",
+          "title": "旧版请求签名",
           "paragraphs": [
             "管理员在「平台管理 → 开放平台」开启兼容后，已迁移的调用方可以沿用原 owl_ak_、SK 和 Audience。Authorization 方案名及签名串首行均使用 OWL-HMAC-SHA256，四个签名头统一使用 X-Owl- 前缀，其余规则不变。",
             "请勿混用两套请求头。新旧签名共用同一凭据、nonce 防重放记录与权限。开关默认关闭，仅影响开放平台业务请求，回调仍使用新版签名。"

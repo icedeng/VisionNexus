@@ -17,6 +17,7 @@ REPO = Path(__file__).resolve().parents[1]
 FILES = '''LICENSE NOTICE.md THIRD_PARTY_NOTICES.md configs/config.example.toml
     deployments/docker/deploy.sh deployments/docker/docker-compose.yml deployments/docker/postgres-init.sh
     deployments/scripts/check-storage.sh deployments/scripts/maintenance.sh deployments/scripts/prepare-host.sh
+    deployments/scripts/register-executor.py deployments/systemd/visionnexus-upgrade-executor.service
     deployments/logrotate/visionnexus-ffmpeg deployments/systemd/visionnexus-upgrader.service
     deployments/systemd/visionnexus-monitor.service deployments/systemd/visionnexus-monitor.timer
     deployments/systemd/visionnexus-backup.service deployments/systemd/visionnexus-backup.timer'''.split()
@@ -94,9 +95,7 @@ def build(args, tmp):
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, dest)
         dest.chmod(0o755 if path.endswith('.sh') and not path.endswith('postgres-init.sh') else 0o644)
-    agent = bundle / f'build/linux_{arch}/visionnexus-upgrader'
-    subprocess.run(['go', 'build', '-trimpath', '-ldflags=-s -w', '-o', agent, './tools/upgrade-agent'],
-                   env=dict(os.environ, CGO_ENABLED='0', GOOS='linux', GOARCH=arch), check=True)
+    subprocess.run(['bash', 'deployments/scripts/build-agent-tools.sh', arch, bundle / f'build/linux_{arch}'], check=True)
     (bundle / 'VERSION').write_text(version + '\n')
     (bundle / 'release-public.pem').write_bytes(public)
     shutil.copyfile('deployments/scripts/install.py', bundle / 'install.py')

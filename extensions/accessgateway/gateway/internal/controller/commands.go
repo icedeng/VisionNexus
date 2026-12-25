@@ -108,6 +108,8 @@ func (c *Controller) execute(ctx context.Context, owner lease.Owner, in transpor
 		return nil, e
 	}
 	switch v := in.Payload.(type) {
+	case *protocol.MaintenanceQuery:
+		return c.maintenanceRemote(*v)
 	case *protocol.GatewayInfoRequest:
 		n, b, e := c.store.AlarmStats()
 		return protocol.GatewayInfo{Build: protocol.GatewayBuild, ProtocolVersion: protocol.Version, AlarmPending: n, AlarmBytes: protocol.Number(b), AlarmStoreError: e != nil}, nil
@@ -202,11 +204,19 @@ func (c *Controller) execute(ctx context.Context, owner lease.Owner, in transpor
 	case *protocol.ResourceClose:
 		closed, e := c.Registry.CloseRef(owner.PlatformID, v.Ref)
 		return protocol.ResourceCloseResult{Ref: v.Ref, Closed: closed, CleanupPending: !closed}, e
-	case *protocol.ConfigPrepare:
-		return c.prepare(*v)
-	case *protocol.ConfigApply:
-		return c.apply(*v)
+	case *protocol.ConfigPrepare, *protocol.ConfigApply:
+		c.maintenanceMu.Lock()
+		defer c.maintenanceMu.Unlock()
+		if c.store.Snapshot().Maintenance.Frozen() {
+			return nil, protocol.Failure(protocol.GatewayDraining, "maintenance in progress")
+		}
+		if req, ok := v.(*protocol.ConfigPrepare); ok {
+			return c.prepare(*req)
+		}
+		return c.apply(*v.(*protocol.ConfigApply))
 	case *protocol.Drain:
+		c.maintenanceMu.Lock()
+		defer c.maintenanceMu.Unlock()
 		c.mu.Lock()
 		c.draining = true
 		c.mu.Unlock()
@@ -214,6 +224,11 @@ func (c *Controller) execute(ctx context.Context, owner lease.Owner, in transpor
 		c.Transfers.Drain(true)
 		return protocol.DrainResult{DrainState: "draining", ActiveResources: c.Registry.Count("all")}, nil
 	case *protocol.Resume:
+		c.maintenanceMu.Lock()
+		defer c.maintenanceMu.Unlock()
+		if c.store.Snapshot().Maintenance.Frozen() {
+			return nil, protocol.Failure(protocol.GatewayDraining, "maintenance in progress")
+		}
 		c.mu.Lock()
 		if v.ConfigRevision != c.revision || c.Ports.CooldownMS() > 0 {
 			c.mu.Unlock()
